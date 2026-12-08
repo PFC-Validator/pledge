@@ -70,6 +70,9 @@ func (k *Keeper) Redeem(ctx sdk.Context, holder, recipient sdk.AccAddress, share
 	if err := k.bank.SendCoinsFromAccountToModule(cache, holder, types.DelegatorAccount, coins); err != nil {
 		return 0, err
 	}
+	if err := k.adjust(cache, func(a *types.Accounting) { a.EscrowedShares = a.EscrowedShares.Add(shares) }); err != nil {
+		return 0, err
+	}
 	if err := k.addToRecord(cache, batch.Id, recipient, shares); err != nil {
 		return 0, err
 	}
@@ -121,6 +124,9 @@ func (k *Keeper) CancelRedeem(ctx sdk.Context, recipient sdk.AccAddress, shares 
 	}
 	coins := sdk.NewCoins(sdk.NewCoin(types.ReceiptDenom, shares))
 	if err := k.bank.SendCoinsFromModuleToAccount(cache, types.DelegatorAccount, recipient, coins); err != nil {
+		return err
+	}
+	if err := k.adjust(cache, func(a *types.Accounting) { a.EscrowedShares = a.EscrowedShares.Sub(shares) }); err != nil {
 		return err
 	}
 	cache.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_cancel_redeem",

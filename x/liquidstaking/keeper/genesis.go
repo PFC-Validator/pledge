@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"cosmossdk.io/math"
 	"errors"
 
 	"cosmossdk.io/collections"
@@ -71,6 +72,25 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 	}
 	if g.Pause.Paused {
 		if err := k.Pause.Set(ctx, g.Pause); err != nil {
+			return err
+		}
+	}
+	acc := g.Accounting
+	for _, total := range []*math.Int{&acc.Supply, &acc.EscrowedShares, &acc.LockedShares, &acc.UnpaidProceeds} {
+		if total.IsNil() {
+			*total = math.ZeroInt()
+		}
+	}
+	if err := k.Accounting.Set(ctx, acc); err != nil {
+		return err
+	}
+	for _, p := range g.Positions {
+		if err := k.Positions.Set(ctx, p.Validator, p); err != nil {
+			return err
+		}
+	}
+	for _, v := range g.Slashed {
+		if err := k.Slashed.Set(ctx, v); err != nil {
 			return err
 		}
 	}
@@ -165,6 +185,21 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 		return nil, err
 	}
 	if g.Pause, err = k.pauseState(ctx); err != nil {
+		return nil, err
+	}
+	if g.Accounting, err = k.accounting(ctx); err != nil {
+		return nil, err
+	}
+	if err := k.Positions.Walk(ctx, nil, func(_ string, p types.Position) (bool, error) {
+		g.Positions = append(g.Positions, p)
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := k.Slashed.Walk(ctx, nil, func(v string) (bool, error) {
+		g.Slashed = append(g.Slashed, v)
+		return false, nil
+	}); err != nil {
 		return nil, err
 	}
 	if g.OpenBatchId, err = k.OpenBatchID.Get(ctx); err != nil {

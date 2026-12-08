@@ -296,6 +296,54 @@ message OperationRecord {
 }
 
 // PauseState stops deposits and donations until governance clears it.
+// Position is the module's own record of one delegation. The invariant check
+// compares it with x/staking.
+message Position {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  // shares is the sum of what the module's delegations and undelegations
+  // added and removed.
+  string shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // rate is the validator's tokens per share when last checked. It falls only
+  // when the validator is slashed.
+  string rate = 3 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Accounting holds the totals the module maintains from its own operations.
+message Accounting {
+  // supply is shares minted less shares burned by the module.
+  string supply = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // escrowed_shares are queued for exit and not yet burned.
+  string escrowed_shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // locked_shares stay in the module permanently.
+  string locked_shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // unpaid_proceeds are completed exit proceeds not yet claimed.
+  string unpaid_proceeds = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
 message PauseState {
   bool paused = 1;
   string reason = 2;

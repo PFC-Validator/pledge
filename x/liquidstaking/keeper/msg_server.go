@@ -138,3 +138,13 @@ func (s msgServer) UpdateParams(goCtx context.Context, msg *types.MsgUpdateParam
 	}
 	return &types.MsgUpdateParamsResponse{}, nil
 }
+
+func (s msgServer) ClearPause(goCtx context.Context, msg *types.MsgClearPause) (*types.MsgClearPauseResponse, error) {
+	if msg.Authority != s.k.authority {
+		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "expected %s, got %s", s.k.authority, msg.Authority)
+	}
+	if err := s.k.ClearPause(sdk.UnwrapSDKContext(goCtx)); err != nil {
+		return nil, err
+	}
+	return &types.MsgClearPauseResponse{}, nil
+}

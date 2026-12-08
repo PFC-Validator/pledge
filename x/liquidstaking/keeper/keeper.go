@@ -32,11 +32,16 @@ type Keeper struct {
 	rewards   sdk.AccAddress
 	claims    sdk.AccAddress
 
-	Schema      collections.Schema
-	Params      collections.Item[types.Params]
-	Epoch       collections.Item[types.EpochState]
-	Settlement  collections.Item[types.SettlementState]
-	Pause       collections.Item[types.PauseState]
+	Schema     collections.Schema
+	Params     collections.Item[types.Params]
+	Epoch      collections.Item[types.EpochState]
+	Settlement collections.Item[types.SettlementState]
+	Pause      collections.Item[types.PauseState]
+	// Positions, Accounting and Slashed are the module's own records, which
+	// the invariant check compares with the bank and staking state.
+	Positions   collections.Map[string, types.Position]
+	Accounting  collections.Item[types.Accounting]
+	Slashed     collections.KeySet[string]
 	OpenBatchID collections.Item[uint64]
 	Revisions   collections.Map[uint64, types.PolicyRevision]
 	Batches     collections.Map[uint64, types.Batch]
@@ -91,6 +96,9 @@ func NewKeeper(
 	k.Checkpoints = collections.NewMap(sb, types.CheckpointsKey, "checkpoints", collections.Uint64Key, codec.CollValue[types.Checkpoint](cdc))
 	k.Reports = collections.NewMap(sb, types.ReportsKey, "reports", collections.Uint64Key, codec.CollValue[types.BoundaryReport](cdc))
 	k.Operations = collections.NewMap(sb, types.OperationsKey, "operations", collections.PairKeyCodec(collections.BytesKey, collections.StringKey), codec.CollValue[types.OperationRecord](cdc))
+	k.Positions = collections.NewMap(sb, types.PositionsKey, "positions", collections.StringKey, codec.CollValue[types.Position](cdc))
+	k.Accounting = collections.NewItem(sb, types.AccountingKey, "accounting", codec.CollValue[types.Accounting](cdc))
+	k.Slashed = collections.NewKeySet(sb, types.SlashedKey, "slashed", collections.StringKey)
 	schema, err := sb.Build()
 	if err != nil {
 		panic(err)
@@ -143,6 +151,9 @@ func (k *Keeper) setPause(ctx sdk.Context, reason string) error {
 		return nil
 	}
 	ctx.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_pause", sdk.NewAttribute("reason", reason)))
+	if len(reason) > maxPauseReason {
+		reason = reason[:maxPauseReason]
+	}
 	return k.Pause.Set(ctx, types.PauseState{Paused: true, Reason: reason, Height: ctx.BlockHeight()})
 }
 

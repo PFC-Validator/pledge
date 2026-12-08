@@ -29,6 +29,9 @@ service Msg {
   rpc SchedulePolicyRevision(MsgSchedulePolicyRevision) returns (MsgSchedulePolicyRevisionResponse);
   // UpdateParams replaces the module parameters.
   rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+
+  // ClearPause lifts the pause after a governance vote, if the invariants pass.
+  rpc ClearPause(MsgClearPause) returns (MsgClearPauseResponse);
 }
 
 // MsgDeposit binds signer, recipient, amount, minimum shares, deadline and
@@ -162,3 +165,14 @@ message MsgUpdateParams {
 
 // MsgUpdateParamsResponse is empty.
 message MsgUpdateParamsResponse {}
+
+// MsgClearPause lifts the pause. It succeeds only when the invariants pass.
+message MsgClearPause {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "liquidstaking/MsgClearPause";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgClearPauseResponse is empty.
+message MsgClearPauseResponse {}

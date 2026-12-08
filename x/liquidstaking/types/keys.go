@@ -44,6 +44,9 @@ var (
 	ReportsKey      = collections.NewPrefix(14)
 	OperationsKey   = collections.NewPrefix(15)
 	BatchEntriesKey = collections.NewPrefix(16)
+	PositionsKey    = collections.NewPrefix(17)
+	AccountingKey   = collections.NewPrefix(18)
+	SlashedKey      = collections.NewPrefix(19)
 )
 
 // Triggers recorded on a settlement checkpoint.
@@ -58,4 +61,6 @@ const (
 	StepSettle   = "settle"
 	StepRetarget = "retarget"
 	StepClose    = "close"
+	// StepInvariants names the block-level invariant check in its diagnostics.
+	StepInvariants = "invariants"
 )

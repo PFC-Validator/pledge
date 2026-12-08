@@ -104,12 +104,8 @@ func (k *Keeper) deposit(
 	zero := math.ZeroInt()
 	fail := func(err error) (math.Int, math.Int, error) { return zero, zero, err }
 
-	pause, err := k.pauseState(ctx)
-	if err != nil {
+	if err := k.preflight(ctx); err != nil {
 		return fail(err)
-	}
-	if pause.Paused {
-		return fail(types.ErrPaused.Wrap(pause.Reason))
 	}
 	// A deadline expires at equality.
 	if deadline != 0 && ctx.BlockHeight() >= deadline {
@@ -230,6 +226,11 @@ func (k *Keeper) deposit(
 	if err := k.bank.MintCoins(ctx, types.DelegatorAccount, sdk.NewCoins(sdk.NewCoin(types.ReceiptDenom, shares))); err != nil {
 		return fail(err)
 	}
+	if err := k.adjust(ctx, func(a *types.Accounting) {
+		a.Supply, a.LockedShares = a.Supply.Add(shares), a.LockedShares.Add(locked)
+	}); err != nil {
+		return fail(err)
+	}
 	// The locked shares of a first deposit stay in the delegator account.
 	if err := k.bank.SendCoinsFromModuleToAccount(ctx, types.DelegatorAccount, recipient, sdk.NewCoins(sdk.NewCoin(types.ReceiptDenom, minted))); err != nil {
 		return fail(err)
@@ -267,12 +268,8 @@ func (k *Keeper) Donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin)
 }
 
 func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin) error {
-	pause, err := k.pauseState(ctx)
-	if err != nil {
+	if err := k.preflight(ctx); err != nil {
 		return err
-	}
-	if pause.Paused {
-		return types.ErrPaused.Wrap(pause.Reason)
 	}
 	denom, err := k.staking.BondDenom(ctx)
 	if err != nil {

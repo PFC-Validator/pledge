@@ -33,6 +33,8 @@ func (k *Keeper) EndBlocker(ctx sdk.Context) (err error) {
 		return nil
 	}
 	k.completeMatured(ctx)
+	// The committed state is checked before any scheduled work touches it.
+	k.runInvariantCheck(ctx)
 	if ctx.BlockTime().Before(epoch.NextBoundary) {
 		return nil
 	}

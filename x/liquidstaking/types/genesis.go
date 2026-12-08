@@ -14,6 +14,14 @@ func DefaultGenesis() *GenesisState {
 		Epoch:       EpochState{SupplyAtBoundary: math.ZeroInt(), Minted: math.ZeroInt()},
 		OpenBatchId: 1,
 		Batches:     []Batch{NewOpenBatch(1)},
+		Accounting:  ZeroAccounting(),
+	}
+}
+
+// ZeroAccounting is the totals of a module that has done nothing.
+func ZeroAccounting() Accounting {
+	return Accounting{
+		Supply: math.ZeroInt(), EscrowedShares: math.ZeroInt(), LockedShares: math.ZeroInt(), UnpaidProceeds: math.ZeroInt(),
 	}
 }
 

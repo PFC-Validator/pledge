@@ -140,6 +140,9 @@ func (k *Keeper) completeEntry(ctx sdk.Context, entry types.UnbondingEntry) erro
 		if err := k.bank.SendCoinsFromModuleToModule(ctx, types.DelegatorAccount, types.ClaimsAccount, sdk.NewCoins(sdk.NewCoin(denom, balance))); err != nil {
 			return err
 		}
+		if err := k.adjust(ctx, func(a *types.Accounting) { a.UnpaidProceeds = a.UnpaidProceeds.Add(balance) }); err != nil {
+			return err
+		}
 	}
 	receipt := types.CompletionReceipt{
 		UnbondingId: entry.UnbondingId, BatchId: entry.BatchId, Validator: entry.Validator,

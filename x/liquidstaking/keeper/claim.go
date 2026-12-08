@@ -60,6 +60,9 @@ func (k *Keeper) Claim(ctx sdk.Context, batchID uint64, recipients []sdk.AccAddr
 			if err := k.bank.SendCoinsFromModuleToAccount(cache, types.ClaimsAccount, recipient, sdk.NewCoins(sdk.NewCoin(denom, amount))); err != nil {
 				return total, err
 			}
+			if err := k.adjust(cache, func(a *types.Accounting) { a.UnpaidProceeds = a.UnpaidProceeds.Sub(amount) }); err != nil {
+				return total, err
+			}
 		}
 		record.Paid, record.PaidAmount = true, amount
 		if err := k.Records.Set(cache, key, record); err != nil {

@@ -314,12 +314,23 @@ func NewTerraAppKeepers(
 	)
 	keepers.BankKeeper.RegisterKeepers(keepers.AllianceKeeper, keepers.StakingKeeper)
 
+	keepers.LiquidStakingKeeper = liquidstakingkeeper.NewKeeper(
+		appCodec,
+		runtime.NewKVStoreService(keys[liquidstakingtypes.StoreKey]),
+		keepers.AccountKeeper,
+		keepers.BankKeeper,
+		keepers.StakingKeeper,
+		keepers.DistrKeeper,
+		govModuleAddress,
+	)
+
 	// NOTE: stakingKeeper above is passed by reference, so that it will contain these hooks
 	keepers.StakingKeeper.SetHooks(
 		stakingtypes.NewMultiStakingHooks(
 			keepers.DistrKeeper.Hooks(),
 			keepers.SlashingKeeper.Hooks(),
 			keepers.AllianceKeeper.StakingHooks(),
+			keepers.LiquidStakingKeeper.Hooks(),
 		),
 	)
 	keepers.TokenFactoryKeeper = tokenfactorykeeper.NewKeeper(
@@ -496,16 +507,6 @@ func NewTerraAppKeepers(
 		// Stake delegated by the liquid staking module does not vote and is
 		// left out of the quorum base.
 		liquidstakingkeeper.NewTally(keepers.StakingKeeper, keepers.AccountKeeper.AddressCodec()),
-	)
-
-	keepers.LiquidStakingKeeper = liquidstakingkeeper.NewKeeper(
-		appCodec,
-		runtime.NewKVStoreService(keys[liquidstakingtypes.StoreKey]),
-		keepers.AccountKeeper,
-		keepers.BankKeeper,
-		keepers.StakingKeeper,
-		keepers.DistrKeeper,
-		govModuleAddress,
 	)
 
 	keepers.FeeShareKeeper = feesharekeeper.NewKeeper(

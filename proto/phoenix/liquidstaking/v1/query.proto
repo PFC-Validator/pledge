@@ -98,6 +98,9 @@ message QueryPoolResponse {
   ];
   SettlementState settlement = 11 [(gogoproto.nullable) = false];
   PauseState pause = 12 [(gogoproto.nullable) = false];
+  // accounting is the module's own totals, which the invariant check compares
+  // with the bank and staking state.
+  Accounting accounting = 13 [(gogoproto.nullable) = false];
 }
 
 // QueryEpochRequest is the request for Query/Epoch.

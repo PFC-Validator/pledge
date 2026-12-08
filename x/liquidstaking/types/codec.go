@@ -16,6 +16,7 @@ func RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 	c.RegisterConcrete(&MsgClaim{}, "liquidstaking/MsgClaim", nil)
 	c.RegisterConcrete(&MsgSchedulePolicyRevision{}, "liquidstaking/MsgSchedulePolicyRevision", nil)
 	c.RegisterConcrete(&MsgUpdateParams{}, "liquidstaking/MsgUpdateParams", nil)
+	c.RegisterConcrete(&MsgClearPause{}, "liquidstaking/MsgClearPause", nil)
 	c.RegisterConcrete(&Params{}, "liquidstaking/Params", nil)
 }
 
@@ -23,7 +24,7 @@ func RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 func RegisterInterfaces(r codectypes.InterfaceRegistry) {
 	r.RegisterImplementations((*sdk.Msg)(nil),
 		&MsgDeposit{}, &MsgDonate{}, &MsgRedeem{}, &MsgCancelRedeem{}, &MsgClaim{},
-		&MsgSchedulePolicyRevision{}, &MsgUpdateParams{},
+		&MsgSchedulePolicyRevision{}, &MsgUpdateParams{}, &MsgClearPause{},
 	)
 	msgservice.RegisterMsgServiceDesc(r, &_Msg_serviceDesc)
 }

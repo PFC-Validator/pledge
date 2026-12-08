@@ -144,6 +144,11 @@ func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, eligible []weig
 	if err := k.bank.BurnCoins(ctx, types.DelegatorAccount, sdk.NewCoins(sdk.NewCoin(types.ReceiptDenom, closing))); err != nil {
 		return out, err
 	}
+	if err := k.adjust(ctx, func(a *types.Accounting) {
+		a.Supply, a.EscrowedShares = a.Supply.Sub(closing), a.EscrowedShares.Sub(closing)
+	}); err != nil {
+		return out, err
+	}
 
 	// Check the delegations x/staking actually left. One base unit per
 	// undelegation is allowed for its share conversion.
@@ -202,6 +207,9 @@ func (k *Keeper) undelegate(ctx sdk.Context, batch uint64, addr sdk.ValAddress, 
 	}
 	completion, returned, err := k.staking.Undelegate(ctx, k.delegator, addr, shares)
 	if err != nil {
+		return entry, err
+	}
+	if err := k.recordShares(ctx, addr, shares.Neg()); err != nil {
 		return entry, err
 	}
 	ubd, err := k.staking.GetUnbondingDelegation(ctx, k.delegator, addr)

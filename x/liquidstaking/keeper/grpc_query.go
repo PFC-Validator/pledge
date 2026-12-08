@@ -57,6 +57,9 @@ func (q queryServer) Pool(goCtx context.Context, _ *types.QueryPoolRequest) (*ty
 	if res.Pause, err = q.k.pauseState(ctx); err != nil {
 		return nil, err
 	}
+	if res.Accounting, err = q.k.accounting(ctx); err != nil {
+		return nil, err
+	}
 	return res, nil
 }
 

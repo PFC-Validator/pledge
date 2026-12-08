@@ -75,7 +75,11 @@ func (k *Keeper) delegate(ctx context.Context, plan []allocation) error {
 		if err := k.faultAt("delegate"); err != nil {
 			return err
 		}
-		if _, err := k.staking.Delegate(ctx, k.delegator, a.amount, stakingtypes.Unbonded, v, true); err != nil {
+		added, err := k.staking.Delegate(ctx, k.delegator, a.amount, stakingtypes.Unbonded, v, true)
+		if err != nil {
+			return err
+		}
+		if err := k.recordShares(ctx, a.addr, added); err != nil {
 			return err
 		}
 	}
