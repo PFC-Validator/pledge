@@ -34,32 +34,42 @@ pkg=github.com/cosmos/cosmos-sdk/version
 commit=$(git rev-parse HEAD)
 name=pledged
 sdk_name=pledged
-overlay=()
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
 if [[ "$mode" == network-daemon ]]; then
   name=terrad
   sdk_name=terra
-else
-  stage=$(mktemp -d)
-  trap 'rm -rf "$stage"' EXIT
-  python3 - "$root" "$stage" <<'PYOVERLAY'
+fi
+# Link the bundled runtime relative to the executable. Upstream CGO directives
+# also add the developer's absolute Go cache path, which is local to the build host.
+python3 - "$root" "$stage" "$wasm_dir" "$name" <<'PYOVERLAY'
 import json, pathlib, shutil, sys
-source, staged = map(pathlib.Path, sys.argv[1:])
-files = ["app/app.go", "cmd/terrad/main.go", "cmd/terrad/root.go"]
-for path in files:
-    (staged / path).parent.mkdir(parents=True, exist_ok=True)
-    shutil.copyfile(source / path, staged / path)
-(staged / "overlay.json").write_text(json.dumps({"Replace": {
-    str(source / path): str(staged / path) for path in files
-}}))
+source, staged, wasm = map(pathlib.Path, sys.argv[1:4])
+overlay = {}
+for path in ("link_mac.go", "link_glibclinux_x86_64.go", "link_glibclinux_aarch64.go"):
+    origin = wasm / "internal/api" / path
+    text = origin.read_text()
+    marker = "-Wl,-rpath,${SRCDIR} "
+    if text.count(marker) != 1:
+        raise SystemExit(f"unexpected wasmvm link directive in {path}")
+    output = staged / path
+    output.write_text(text.replace(marker, ""))
+    overlay[str(origin)] = str(output)
+if sys.argv[4] == "pledged":
+    for path in ("app/app.go", "cmd/terrad/main.go", "cmd/terrad/root.go"):
+        (staged / path).parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(source / path, staged / path)
+        overlay[str(source / path)] = str(staged / path)
+(staged / "overlay.json").write_text(json.dumps({"Replace": overlay}))
 PYOVERLAY
+if [[ "$name" == pledged ]]; then
   (cd "$stage" && GIT_CEILING_DIRECTORIES="$(dirname "$stage")" git apply "$root/scripts/deps/pledged-client.patch")
-  overlay=("-overlay=$stage/overlay.json")
 fi
 flags="-X $pkg.Name=$sdk_name -X $pkg.AppName=$name -X $pkg.Version=$version -X $pkg.Commit=$commit -X $pkg.BuildTags=netgo"
 flags+=" -extldflags=-Wl,-rpath,$origin/$runtime,-rpath,$origin/../$runtime"
 mkdir -p "build/$runtime"
 install -m 755 "$wasm_dir/internal/api/$lib" "build/$runtime/$lib"
-go build -trimpath -mod=readonly ${overlay[@]+"${overlay[@]}"} -tags netgo -ldflags "$flags" -o "build/$name" ./cmd/terrad
+go build -trimpath -mod=readonly -overlay="$stage/overlay.json" -tags netgo -ldflags "$flags" -o "build/$name" ./cmd/terrad
 if [[ "$mode" == install ]]; then
   prefix=${PREFIX:-"$HOME/.local"}
   mkdir -p "$prefix/bin" "$prefix/$runtime"
