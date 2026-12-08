@@ -43,6 +43,7 @@ import (
 	wasm "github.com/CosmWasm/wasmd/x/wasm"
 	terraapp "github.com/terra-money/core/v2/app"
 	"github.com/terra-money/core/v2/app/params"
+	"github.com/terra-money/core/v2/x/liquidstaking"
 )
 
 // NewRootCmd creates a new root command for terrad.
@@ -212,6 +213,7 @@ func queryCommand() *cobra.Command {
 	}
 
 	cmd.AddCommand(
+		liquidstaking.NewQueryCmd(),
 		rpc.ValidatorCommand(),
 		rpc.WaitTxCmd(),
 		server.QueryBlockCmd(),
@@ -236,6 +238,7 @@ func txCommand() *cobra.Command {
 	}
 
 	cmd.AddCommand(
+		liquidstaking.NewTxCmd(),
 		authcmd.GetSignCommand(),
 		authcmd.GetSignBatchCommand(),
 		authcmd.GetMultiSignCommand(),

@@ -6,7 +6,7 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | --- | --- |
 | [upstream/v2.22.1](https://github.com/PFC-Validator/pledge/tree/upstream/v2.22.1) | Unmodified Phoenix Directive Core v2.22.1, commit `acec79e3c2c3f0695dd98d8e4b9f5cf3424b2429`. |
 | [v2.22.1-pledgeway](https://github.com/PFC-Validator/pledge/tree/v2.22.1-pledgeway) | The baseline used by `pledgeway-rehearsal-1`. Its application reports `v2.22.1-pledgeway-genesis1`. |
-| [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes the first native xLUNA keeper. |
+| [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes governance-controlled native xLUNA deposits. |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
 [Container images and Docker commands](containers/pledge/README.md)
@@ -39,12 +39,20 @@ scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terra
 
 ## Exercise xLUNA
 
-The initial native liquid-staking keeper handles delegation, transferable xLUNA receipts, reward collection and slash-adjusted share pricing. The tests exercise those operations with bank, staking and distribution keepers and verify rollback if the final transfer fails.
+The v2.23 store starts with deposits disabled. On an isolated test network, governance can enable them with a `/pledge.liquidstaking.v1.MsgSetParams` proposal. Supply the governance module account as `authority` and `params` with `enabled: true` and a `targets` array. Each target has a bonded validator operator address in `validator` and a positive integer `weight`. Supply up to 16 distinct targets. The module sorts them by validator address before allocating any rounding remainder. The initial roster and its weights are fixed. Governance can pause and resume deposits with the same targets.
+
+Query the switch, roster and module delegator address before staking. In the following example, set `CHAIN_ID`, `RPC`, `WALLET` and a future `DEADLINE_HEIGHT` for the test network:
+
+```sh
+pledged q liquidstaking params --node "$RPC"
+pledged tx liquidstaking stake 1000000uluna 950000 "$DEADLINE_HEIGHT" \
+    --from "$WALLET" --chain-id "$CHAIN_ID" --node "$RPC" --gas auto
+```
+
+The signed transaction above deposits one LUNA and requires at least 950,000 receipt base units. The module delegates the deposit, mints native `uxluna` and sends it to the signer. Each display xLUNA is 1,000,000 base units. The first deposit uses a one-to-one rate. Later deposits use the current bonded value and collected bond rewards. A missed deadline or insufficient share output leaves balances and delegation unchanged. Shares can be transferred. Redemption is still under development, so use test funds.
+
+The scheduled upgrade fixture above enables deposits by governance, broadcasts a signed stake, checks bank supply and the underlying delegation, then restarts the daemon and reads the persisted state. Run the keeper and module checks separately with:
 
 ```sh
 GOTOOLCHAIN="go$(cat .go-version)" GOWORK=off go test -mod=readonly ./x/liquidstaking -count=1
 ```
-
-Wallet-facing deposits still need a signed transaction route, persisted validator targets and upgrade initialization. This branch is for development and upgrade rehearsals.
-
-The original application uses the Apache License 2.0. See [LICENSE](LICENSE) and the upstream licenses shipped with the module sources.
