@@ -66,6 +66,9 @@ fi
 # from our pinned copy at link time and from the relative rpaths at runtime.
 export LIBRARY_PATH="$root/build/$runtime${LIBRARY_PATH:+:$LIBRARY_PATH}"
 go build -trimpath -mod=readonly ${overlay[@]+"${overlay[@]}"} -tags netgo,sys_wasmvm -ldflags "$flags" -o "build/$name" ./cmd/terrad
+if [[ "$mode" != network-daemon ]]; then
+  go build -trimpath -mod=readonly -o build/pledge-hybrid ./cmd/pledge-hybrid
+fi
 if [[ "$mode" == install ]]; then
   prefix=${PREFIX:-"$HOME/.local"}
   mkdir -p "$prefix/bin" "$prefix/$runtime"
@@ -74,5 +77,6 @@ if [[ "$mode" == install ]]; then
     ln -sf "$lib" "$prefix/$runtime/libwasmvm.so"
   fi
   install -m 755 build/pledged "$prefix/bin/pledged"
+  install -m 755 build/pledge-hybrid "$prefix/bin/pledge-hybrid"
   echo "Installed $prefix/bin/pledged ($version)"
 fi

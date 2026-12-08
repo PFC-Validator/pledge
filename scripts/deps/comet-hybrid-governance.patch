@@ -1,0 +1,20 @@
+--- a/types/hybrid.go
++++ b/types/hybrid.go
+@@ -110,6 +110,17 @@
+ 	return nil
+ }
+ 
++// HybridCheckpointMatches reports whether the installed policy agrees with an
++// application's governance-approved activation height and complete public roster.
++func HybridCheckpointMatches(chainID string, height int64, digest string) bool {
++	policy, ok := hybridPolicies.Load(chainID)
++	if !ok {
++		return false
++	}
++	p := policy.(*hybridPolicy)
++	return digest == p.digest && height == p.height
++}
++
+ func HybridActive(chainID string, height int64) bool {
+ 	policy, ok := hybridPolicies.Load(chainID)
+ 	return ok && height >= policy.(*hybridPolicy).height

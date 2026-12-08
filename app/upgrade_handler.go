@@ -9,6 +9,7 @@ import (
 	v2_22 "github.com/terra-money/core/v2/app/upgrades/v2.22"
 	v2_22_1 "github.com/terra-money/core/v2/app/upgrades/v2.22.1"
 	v2_23 "github.com/terra-money/core/v2/app/upgrades/v2.23"
+	v3_0 "github.com/terra-money/core/v2/app/upgrades/v3.0"
 )
 
 // RegisterUpgradeHandlers returns upgrade handlers
@@ -37,6 +38,7 @@ func (app *TerraApp) RegisterUpgradeHandlers() {
 		terraappconfig.Upgrade2_23,
 		v2_23.CreateUpgradeHandler(app.GetModuleManager(), app.GetConfigurator(), app.Keepers),
 	)
+	app.Keepers.UpgradeKeeper.SetUpgradeHandler(v3_0.Name, v3_0.CreateUpgradeHandler(app.GetModuleManager(), app.GetConfigurator()))
 }
 
 func (app *TerraApp) RegisterUpgradeStores() {

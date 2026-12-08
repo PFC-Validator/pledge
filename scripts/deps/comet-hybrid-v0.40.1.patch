@@ -1,0 +1,1573 @@
+diff --git a/cmd/cometbft/commands/light.go b/cmd/cometbft/commands/light.go
+index 490075f..b455c0e 100644
+--- a/cmd/cometbft/commands/light.go
++++ b/cmd/cometbft/commands/light.go
+@@ -15,6 +15,7 @@ import (
+ 
+ 	dbm "github.com/cometbft/cometbft-db"
+ 
++	"github.com/cometbft/cometbft/internal/hybridpolicy"
+ 	"github.com/cometbft/cometbft/libs/log"
+ 	cmtmath "github.com/cometbft/cometbft/libs/math"
+ 	cmtos "github.com/cometbft/cometbft/libs/os"
+@@ -124,6 +125,11 @@ func runProxy(_ *cobra.Command, args []string) error {
+ 		return fmt.Errorf("can't create a db: %w", err)
+ 	}
+ 
++	if err := hybridpolicy.Load(config, db, chainID); err != nil {
++		_ = db.Close()
++		return err
++	}
++
+ 	if primaryAddr == "" { // check to see if we can start from an existing state
+ 		var err error
+ 		primaryAddr, witnessesAddrs, err = checkForExistingProviders(db)
+diff --git a/config/config.go b/config/config.go
+index aa5a806..3d1ffef 100644
+--- a/config/config.go
++++ b/config/config.go
+@@ -226,6 +226,9 @@ type BaseConfig struct {
+ 	// Path to the JSON file containing the initial validator set and other meta data
+ 	Genesis string `mapstructure:"genesis_file"`
+ 
++	// Network-approved SHA-256 of config/hybrid-checkpoint.json.
++	HybridCheckpointSHA256 string `mapstructure:"hybrid_checkpoint_sha256"`
++
+ 	// Path to the JSON file containing the private key to use as a validator in the consensus protocol
+ 	PrivValidatorKey string `mapstructure:"priv_validator_key_file"`
+ 
+diff --git a/config/toml.go b/config/toml.go
+index 493a063..3813709 100644
+--- a/config/toml.go
++++ b/config/toml.go
+@@ -120,6 +120,9 @@ log_format = "{{ .BaseConfig.LogFormat }}"
+ # Path to the JSON file containing the initial validator set and other meta data
+ genesis_file = "{{ js .BaseConfig.Genesis }}"
+ 
++# SHA-256 of the public hybrid consensus policy in config/hybrid-checkpoint.json
++hybrid_checkpoint_sha256 = "{{ .BaseConfig.HybridCheckpointSHA256 }}"
++
+ # Path to the JSON file containing the private key to use as a validator in the consensus protocol
+ priv_validator_key_file = "{{ js .BaseConfig.PrivValidatorKey }}"
+ 
+diff --git a/consensus/state.go b/consensus/state.go
+index 4b569bd..063e0ea 100644
+--- a/consensus/state.go
++++ b/consensus/state.go
+@@ -1275,6 +1275,8 @@ func (cs *State) defaultDecideProposal(height int64, round int32) {
+ 	proposal := types.NewProposal(height, round, cs.ValidRound, propBlockID)
+ 	p := proposal.ToProto()
+ 	if err := cs.privValidator.SignProposal(cs.state.ChainID, p); err == nil {
++		proposal.Timestamp = p.Timestamp
++		proposal.CompanionSignature = p.CompanionSignature
+ 		proposal.Signature = p.Signature
+ 
+ 		// send proposal and block parts on internal msg queue
+@@ -1958,9 +1960,8 @@ func (cs *State) defaultSetProposal(proposal *types.Proposal) error {
+ 	p := proposal.ToProto()
+ 	// Verify signature
+ 	pubKey := cs.Validators.GetProposer().PubKey
+-	if !pubKey.VerifySignature(
+-		types.ProposalSignBytes(cs.state.ChainID, p), proposal.Signature,
+-	) {
++	signBytes := types.ProposalSignBytes(cs.state.ChainID, p)
++	if !pubKey.VerifySignature(signBytes, proposal.Signature) || !types.VerifyCompanion(cs.state.ChainID, p.Height, pubKey, signBytes, p.CompanionSignature) {
+ 		return ErrInvalidProposalSignature
+ 	}
+ 
+diff --git a/evidence/verify.go b/evidence/verify.go
+index 66b2ca9..730233e 100644
+--- a/evidence/verify.go
++++ b/evidence/verify.go
+@@ -214,13 +214,11 @@ func VerifyDuplicateVote(e *types.DuplicateVoteEvidence, chainID string, valSet
+ 			e.TotalVotingPower, valSet.TotalVotingPower())
+ 	}
+ 
+-	va := e.VoteA.ToProto()
+-	vb := e.VoteB.ToProto()
+ 	// Signatures must be valid
+-	if !pubKey.VerifySignature(types.VoteSignBytes(chainID, va), e.VoteA.Signature) {
++	if e.VoteA.Verify(chainID, pubKey) != nil {
+ 		return fmt.Errorf("verifying VoteA: %w", types.ErrVoteInvalidSignature)
+ 	}
+-	if !pubKey.VerifySignature(types.VoteSignBytes(chainID, vb), e.VoteB.Signature) {
++	if e.VoteB.Verify(chainID, pubKey) != nil {
+ 		return fmt.Errorf("verifying VoteB: %w", types.ErrVoteInvalidSignature)
+ 	}
+ 
+diff --git a/internal/hybridpolicy/store.go b/internal/hybridpolicy/store.go
+new file mode 100644
+index 0000000..08c7349
+--- /dev/null
++++ b/internal/hybridpolicy/store.go
+@@ -0,0 +1,33 @@
++// Package hybridpolicy binds a data directory to its approved consensus checkpoint.
++package hybridpolicy
++
++import (
++	"fmt"
++	"path/filepath"
++
++	dbm "github.com/cometbft/cometbft-db"
++	cfg "github.com/cometbft/cometbft/config"
++	"github.com/cometbft/cometbft/types"
++)
++
++// Load verifies the public checkpoint before contacting RPC peers or starting consensus.
++// Retain its digest with trusted state so restarting cannot silently change the schedule.
++func Load(config *cfg.Config, db dbm.DB, chainID string) error {
++	key := []byte("pledge/hybrid-checkpoint-sha256/v1/" + chainID)
++	previous, err := db.Get(key)
++	if err != nil {
++		return err
++	}
++	pin := config.HybridCheckpointSHA256
++	if previous != nil && string(previous) != pin {
++		return fmt.Errorf("hybrid checkpoint pin differs from stored state")
++	}
++	checkpoint := filepath.Join(config.RootDir, cfg.DefaultConfigDir, "hybrid-checkpoint.json")
++	if err := types.LoadHybridCheckpoint(chainID, checkpoint, pin); err != nil {
++		return err
++	}
++	if previous == nil {
++		return db.SetSync(key, []byte(pin))
++	}
++	return nil
++}
+diff --git a/node/node.go b/node/node.go
+index 896d412..fc3b80c 100644
+--- a/node/node.go
++++ b/node/node.go
+@@ -18,6 +18,7 @@ import (
+ 	cfg "github.com/cometbft/cometbft/config"
+ 	cs "github.com/cometbft/cometbft/consensus"
+ 	"github.com/cometbft/cometbft/evidence"
++	"github.com/cometbft/cometbft/internal/hybridpolicy"
+ 	"github.com/cometbft/cometbft/light"
+ 
+ 	"github.com/cometbft/cometbft/libs/log"
+@@ -226,6 +227,10 @@ func BootstrapStateWithGenProvider(ctx context.Context, config *cfg.Config, dbPr
+ 		return err
+ 	}
+ 
++	if err := hybridpolicy.Load(config, stateDB, genState.ChainID); err != nil {
++		return err
++	}
++
+ 	stateProvider, err := statesync.NewLightClientStateProvider(
+ 		ctx,
+ 		genState.ChainID, genState.Version, genState.InitialHeight,
+@@ -327,6 +332,13 @@ func NewNodeWithContext(
+ 		return nil, err
+ 	}
+ 
++	if genDoc.ChainID != state.ChainID {
++		return nil, fmt.Errorf("hybrid checkpoint: genesis and state chain IDs differ")
++	}
++	if err := hybridpolicy.Load(config, stateDB, genDoc.ChainID); err != nil {
++		return nil, err
++	}
++
+ 	csMetrics, p2pMetrics, memplMetrics, smMetrics, abciMetrics, bsMetrics, ssMetrics := metricsProvider(genDoc.ChainID)
+ 
+ 	// Create the proxyApp and establish connections to the ABCI app (consensus, mempool, query).
+diff --git a/privval/file.go b/privval/file.go
+index a4d024e..a72dd05 100644
+--- a/privval/file.go
++++ b/privval/file.go
+@@ -5,12 +5,14 @@ import (
+ 	"errors"
+ 	"fmt"
+ 	"os"
++	"path/filepath"
+ 	"time"
+ 
+ 	"github.com/cosmos/gogoproto/proto"
+ 
+ 	"github.com/cometbft/cometbft/crypto"
+ 	"github.com/cometbft/cometbft/crypto/ed25519"
++	"github.com/cometbft/cometbft/crypto/mldsa65"
+ 	cmtbytes "github.com/cometbft/cometbft/libs/bytes"
+ 	cmtjson "github.com/cometbft/cometbft/libs/json"
+ 	cmtos "github.com/cometbft/cometbft/libs/os"
+@@ -45,9 +47,11 @@ func voteToStep(vote *cmtproto.Vote) int8 {
+ 
+ // FilePVKey stores the immutable part of PrivValidator.
+ type FilePVKey struct {
+-	Address types.Address  `json:"address"`
+-	PubKey  crypto.PubKey  `json:"pub_key"`
+-	PrivKey crypto.PrivKey `json:"priv_key"`
++	companionKey *mldsa65.PrivKey
++	refs         *signerKeyRefs
++	Address      types.Address  `json:"address"`
++	PubKey       crypto.PubKey  `json:"pub_key"`
++	PrivKey      crypto.PrivKey `json:"priv_key"`
+ 
+ 	filePath string
+ }
+@@ -59,7 +63,11 @@ func (pvKey FilePVKey) Save() {
+ 		panic("cannot save PrivValidator key: filePath not set")
+ 	}
+ 
+-	jsonBytes, err := cmtjson.MarshalIndent(pvKey, "", "  ")
++	var document any = pvKey
++	if pvKey.refs != nil {
++		document = pvKey.refs
++	}
++	jsonBytes, err := cmtjson.MarshalIndent(document, "", "  ")
+ 	if err != nil {
+ 		panic(err)
+ 	}
+@@ -199,8 +207,7 @@ func loadFilePV(keyFilePath, stateFilePath string, loadState bool) *FilePV {
+ 	if err != nil {
+ 		cmtos.Exit(err.Error())
+ 	}
+-	pvKey := FilePVKey{}
+-	err = cmtjson.Unmarshal(keyJSONBytes, &pvKey)
++	pvKey, err := decodeSignerKey(keyFilePath, keyJSONBytes)
+ 	if err != nil {
+ 		cmtos.Exit(fmt.Sprintf("Error reading PrivValidator key from %v: %v\n", keyFilePath, err))
+ 	}
+@@ -235,7 +242,7 @@ func loadFilePV(keyFilePath, stateFilePath string, loadState bool) *FilePV {
+ // or else generates a new one and saves it to the filePaths.
+ func LoadOrGenFilePV(keyFilePath, stateFilePath string) *FilePV {
+ 	var pv *FilePV
+-	if cmtos.FileExists(keyFilePath) {
++	if filepath.Base(keyFilePath) == SignerKeyRefsFilename || cmtos.FileExists(keyFilePath) {
+ 		pv = LoadFilePV(keyFilePath, stateFilePath)
+ 	} else {
+ 		pv = GenFilePV(keyFilePath, stateFilePath)
+@@ -262,6 +269,19 @@ func (pv *FilePV) SignVote(chainID string, vote *cmtproto.Vote) error {
+ 	if err := pv.signVote(chainID, vote); err != nil {
+ 		return fmt.Errorf("error signing vote: %v", err)
+ 	}
++	// FilePV has now persisted its H/R/S decision and restored the timestamp on retry.
++	vote.CompanionSignature = nil
++	if types.HybridActive(chainID, vote.Height) {
++		if pv.Key.companionKey == nil {
++			return errors.New("missing companion signing key")
++		}
++		sig, err := pv.Key.companionKey.Sign(types.VoteSignBytes(chainID, vote))
++		if err != nil {
++			return err
++		}
++		vote.CompanionSignature = sig
++	}
++
+ 	return nil
+ }
+ 
+@@ -271,6 +291,19 @@ func (pv *FilePV) SignProposal(chainID string, proposal *cmtproto.Proposal) erro
+ 	if err := pv.signProposal(chainID, proposal); err != nil {
+ 		return fmt.Errorf("error signing proposal: %v", err)
+ 	}
++	// FilePV has now persisted its H/R/S decision and restored the timestamp on retry.
++	proposal.CompanionSignature = nil
++	if types.HybridActive(chainID, proposal.Height) {
++		if pv.Key.companionKey == nil {
++			return errors.New("missing companion signing key")
++		}
++		sig, err := pv.Key.companionKey.Sign(types.ProposalSignBytes(chainID, proposal))
++		if err != nil {
++			return err
++		}
++		proposal.CompanionSignature = sig
++	}
++
+ 	return nil
+ }
+ 
+diff --git a/privval/hybrid_test.go b/privval/hybrid_test.go
+new file mode 100644
+index 0000000..bb8060e
+--- /dev/null
++++ b/privval/hybrid_test.go
+@@ -0,0 +1,85 @@
++package privval
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/cometbft/cometbft/crypto/ed25519"
++	"github.com/cometbft/cometbft/crypto/mldsa65"
++	p "github.com/cometbft/cometbft/proto/tendermint/types"
++	"github.com/cometbft/cometbft/types"
++	"github.com/stretchr/testify/require"
++)
++
++func TestHybridFilePVRetry(t *testing.T) {
++	dir := t.TempDir()
++	keyPath, statePath := filepath.Join(dir, "key"), filepath.Join(dir, "state")
++	pv := NewFilePV(ed25519.GenPrivKey(), keyPath, statePath)
++	key, err := mldsa65.GenPrivKey()
++	require.NoError(t, err)
++	pv.Save()
++	companionPath := filepath.Join(dir, "pq.json")
++	keyBytes, err := json.Marshal(key)
++	require.NoError(t, err)
++	require.NoError(t, os.WriteFile(companionPath, keyBytes, 0600))
++	refsPath := filepath.Join(dir, SignerKeyRefsFilename)
++	refs := []byte(`{"ed25519_key_file":"key","ml_dsa_65_key_file":"pq.json"}`)
++	require.NoError(t, os.WriteFile(refsPath, refs, 0600))
++	pv = LoadFilePV(refsPath, statePath)
++	pv.Save()
++	var saved map[string]string
++	data, err := os.ReadFile(refsPath)
++	require.NoError(t, err)
++	require.NoError(t, json.Unmarshal(data, &saved))
++	require.Equal(t, map[string]string{"ed25519_key_file": "key", "ml_dsa_65_key_file": "pq.json"}, saved)
++	chain := t.Name()
++	reg := types.CompanionRegistration{Primary: pv.Key.PubKey.(ed25519.PubKey), Companion: key.PubKey().(mldsa65.PubKey)}
++	enrollment := reg.SignBytes(chain, 3)
++	reg.Authorization, err = pv.Key.PrivKey.Sign(enrollment)
++	require.NoError(t, err)
++	reg.Possession, err = key.Sign(enrollment)
++	require.NoError(t, err)
++	policy, err := json.Marshal(types.HybridCheckpoint{ChainID: chain, Height: 3, Registrations: []types.CompanionRegistration{reg}})
++	require.NoError(t, err)
++	path := filepath.Join(dir, "hybrid-checkpoint.json")
++	require.NoError(t, os.WriteFile(path, policy, 0600))
++	require.NoError(t, types.LoadHybridCheckpoint(chain, path, fmt.Sprintf("%x", sha256.Sum256(policy))))
++	v := p.Vote{Height: 3, Type: p.PrecommitType, Timestamp: time.Now().UTC()}
++	require.NoError(t, pv.SignVote(chain, &v))
++	msg := types.VoteSignBytes(chain, &v)
++	require.True(t, pv.Key.PubKey.VerifySignature(msg, v.Signature))
++	require.True(t, key.PubKey().VerifySignature(msg, v.CompanionSignature))
++	pv = LoadFilePV(refsPath, statePath)
++	retry := v
++	retry.Timestamp = retry.Timestamp.Add(time.Second)
++	retry.Signature = nil
++	retry.CompanionSignature = nil
++	require.NoError(t, pv.SignVote(chain, &retry))
++	require.True(t, retry.Timestamp.Equal(v.Timestamp))
++	require.Equal(t, v.CompanionSignature, retry.CompanionSignature)
++	retry.BlockID.Hash = bytes.Repeat([]byte{1}, 32)
++	require.Error(t, pv.SignVote(chain, &retry))
++}
++
++func TestHybridKeyRefsFailClosed(t *testing.T) {
++	dir := t.TempDir()
++	name := filepath.Join(dir, SignerKeyRefsFilename)
++	pv := GenFilePV(filepath.Join(dir, "ed"), filepath.Join(dir, "state"))
++	pv.Save()
++	for _, refs := range []string{
++		`{}`,
++		`{"ed25519_key_file":"ed"}`,
++		`{"ed25519_key_file":"ed","ml_dsa_65_key_file":"missing"}`,
++		`{"ed25519_key_file":"ed","ml_dsa_65_key_file":"ed"}`,
++		`{"ed25519_key_file":"ed","ml_dsa_65_key_file":"pq","priv_key":"extra"}`,
++	} {
++		_, err := decodeSignerKey(name, []byte(refs))
++		require.Error(t, err)
++	}
++}
+diff --git a/privval/signer_key_refs.go b/privval/signer_key_refs.go
+new file mode 100644
+index 0000000..13dfb39
+--- /dev/null
++++ b/privval/signer_key_refs.go
+@@ -0,0 +1,71 @@
++package privval
++
++import (
++	"encoding/json"
++	"errors"
++	"fmt"
++	"os"
++	"path/filepath"
++
++	"github.com/cometbft/cometbft/crypto/ed25519"
++	"github.com/cometbft/cometbft/crypto/mldsa65"
++	cmtjson "github.com/cometbft/cometbft/libs/json"
++)
++
++const SignerKeyRefsFilename = "priv_validator_key_refs.json"
++
++// Paths can point at independently mounted secrets. Relative paths resolve beside the descriptor.
++type signerKeyRefs struct {
++	Ed25519 string `json:"ed25519_key_file"`
++	MLDSA65 string `json:"ml_dsa_65_key_file"`
++}
++
++func decodeSignerKey(filename string, data []byte) (FilePVKey, error) {
++	var key FilePVKey
++	var fields map[string]json.RawMessage
++	if err := json.Unmarshal(data, &fields); err != nil {
++		return key, err
++	}
++	if _, ok := fields["companion_key"]; ok {
++		return key, errors.New("inline companion key: migrate to separate key files before starting")
++	}
++	if filepath.Base(filename) != SignerKeyRefsFilename && fields["ed25519_key_file"] == nil && fields["ml_dsa_65_key_file"] == nil {
++		err := cmtjson.Unmarshal(data, &key)
++		return key, err
++	}
++	var refs signerKeyRefs
++	if err := json.Unmarshal(data, &refs); err != nil || len(fields) != 2 || refs.Ed25519 == "" || refs.MLDSA65 == "" {
++		return key, errors.New("expected exactly ed25519_key_file and ml_dsa_65_key_file")
++	}
++	read := func(path string) ([]byte, error) {
++		if !filepath.IsAbs(path) {
++			path = filepath.Join(filepath.Dir(filename), path)
++		}
++		return os.ReadFile(path)
++	}
++	primary, err := read(refs.Ed25519)
++	if err != nil {
++		return key, fmt.Errorf("read referenced Ed25519 key: %w", err)
++	}
++	var primaryFields map[string]json.RawMessage
++	if err := json.Unmarshal(primary, &primaryFields); err != nil || primaryFields["companion_key"] != nil {
++		return key, errors.New("expected standalone Ed25519 key file")
++	}
++	if err := cmtjson.Unmarshal(primary, &key); err != nil {
++		return key, errors.New("invalid referenced Ed25519 key file")
++	}
++	if p, ok := key.PrivKey.(ed25519.PrivKey); !ok || len(p) != ed25519.PrivateKeySize {
++		return key, errors.New("expected referenced Ed25519 private key")
++	}
++	companion, err := read(refs.MLDSA65)
++	if err != nil {
++		return key, fmt.Errorf("read referenced ML-DSA-65 key: %w", err)
++	}
++	var pq mldsa65.PrivKey
++	if err := json.Unmarshal(companion, &pq); err != nil {
++		return key, errors.New("invalid referenced ML-DSA-65 key")
++	}
++	key.companionKey = &pq
++	key.refs = &refs
++	return key, nil
++}
+diff --git a/proto/tendermint/types/types.pb.go b/proto/tendermint/types/types.pb.go
+index 514d381..63ebd18 100644
+--- a/proto/tendermint/types/types.pb.go
++++ b/proto/tendermint/types/types.pb.go
+@@ -451,6 +451,7 @@ type Vote struct {
+ 	// consensus for the associated block.
+ 	// Only valid for precommit messages.
+ 	ExtensionSignature []byte `protobuf:"bytes,10,opt,name=extension_signature,json=extensionSignature,proto3" json:"extension_signature,omitempty"`
++	CompanionSignature []byte `protobuf:"bytes,11,opt,name=companion_signature,json=companionSignature,proto3" json:"companion_signature,omitempty"`
+ }
+ 
+ func (m *Vote) Reset()         { *m = Vote{} }
+@@ -556,6 +557,13 @@ func (m *Vote) GetExtensionSignature() []byte {
+ 	return nil
+ }
+ 
++func (m *Vote) GetCompanionSignature() []byte {
++	if m != nil {
++		return m.CompanionSignature
++	}
++	return nil
++}
++
+ // Commit contains the evidence that a block was committed by a set of validators.
+ type Commit struct {
+ 	Height     int64       `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+@@ -627,10 +635,11 @@ func (m *Commit) GetSignatures() []CommitSig {
+ 
+ // CommitSig is a part of the Vote included in a Commit.
+ type CommitSig struct {
+-	BlockIdFlag      BlockIDFlag `protobuf:"varint,1,opt,name=block_id_flag,json=blockIdFlag,proto3,enum=tendermint.types.BlockIDFlag" json:"block_id_flag,omitempty"`
+-	ValidatorAddress []byte      `protobuf:"bytes,2,opt,name=validator_address,json=validatorAddress,proto3" json:"validator_address,omitempty"`
+-	Timestamp        time.Time   `protobuf:"bytes,3,opt,name=timestamp,proto3,stdtime" json:"timestamp"`
+-	Signature        []byte      `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"`
++	BlockIdFlag        BlockIDFlag `protobuf:"varint,1,opt,name=block_id_flag,json=blockIdFlag,proto3,enum=tendermint.types.BlockIDFlag" json:"block_id_flag,omitempty"`
++	ValidatorAddress   []byte      `protobuf:"bytes,2,opt,name=validator_address,json=validatorAddress,proto3" json:"validator_address,omitempty"`
++	Timestamp          time.Time   `protobuf:"bytes,3,opt,name=timestamp,proto3,stdtime" json:"timestamp"`
++	Signature          []byte      `protobuf:"bytes,4,opt,name=signature,proto3" json:"signature,omitempty"`
++	CompanionSignature []byte      `protobuf:"bytes,5,opt,name=companion_signature,json=companionSignature,proto3" json:"companion_signature,omitempty"`
+ }
+ 
+ func (m *CommitSig) Reset()         { *m = CommitSig{} }
+@@ -694,6 +703,13 @@ func (m *CommitSig) GetSignature() []byte {
+ 	return nil
+ }
+ 
++func (m *CommitSig) GetCompanionSignature() []byte {
++	if m != nil {
++		return m.CompanionSignature
++	}
++	return nil
++}
++
+ type ExtendedCommit struct {
+ 	Height             int64               `protobuf:"varint,1,opt,name=height,proto3" json:"height,omitempty"`
+ 	Round              int32               `protobuf:"varint,2,opt,name=round,proto3" json:"round,omitempty"`
+@@ -774,6 +790,7 @@ type ExtendedCommitSig struct {
+ 	Extension []byte `protobuf:"bytes,5,opt,name=extension,proto3" json:"extension,omitempty"`
+ 	// Vote extension signature
+ 	ExtensionSignature []byte `protobuf:"bytes,6,opt,name=extension_signature,json=extensionSignature,proto3" json:"extension_signature,omitempty"`
++	CompanionSignature []byte `protobuf:"bytes,7,opt,name=companion_signature,json=companionSignature,proto3" json:"companion_signature,omitempty"`
+ }
+ 
+ func (m *ExtendedCommitSig) Reset()         { *m = ExtendedCommitSig{} }
+@@ -851,14 +868,22 @@ func (m *ExtendedCommitSig) GetExtensionSignature() []byte {
+ 	return nil
+ }
+ 
++func (m *ExtendedCommitSig) GetCompanionSignature() []byte {
++	if m != nil {
++		return m.CompanionSignature
++	}
++	return nil
++}
++
+ type Proposal struct {
+-	Type      SignedMsgType `protobuf:"varint,1,opt,name=type,proto3,enum=tendermint.types.SignedMsgType" json:"type,omitempty"`
+-	Height    int64         `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
+-	Round     int32         `protobuf:"varint,3,opt,name=round,proto3" json:"round,omitempty"`
+-	PolRound  int32         `protobuf:"varint,4,opt,name=pol_round,json=polRound,proto3" json:"pol_round,omitempty"`
+-	BlockID   BlockID       `protobuf:"bytes,5,opt,name=block_id,json=blockId,proto3" json:"block_id"`
+-	Timestamp time.Time     `protobuf:"bytes,6,opt,name=timestamp,proto3,stdtime" json:"timestamp"`
+-	Signature []byte        `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`
++	Type               SignedMsgType `protobuf:"varint,1,opt,name=type,proto3,enum=tendermint.types.SignedMsgType" json:"type,omitempty"`
++	Height             int64         `protobuf:"varint,2,opt,name=height,proto3" json:"height,omitempty"`
++	Round              int32         `protobuf:"varint,3,opt,name=round,proto3" json:"round,omitempty"`
++	PolRound           int32         `protobuf:"varint,4,opt,name=pol_round,json=polRound,proto3" json:"pol_round,omitempty"`
++	BlockID            BlockID       `protobuf:"bytes,5,opt,name=block_id,json=blockId,proto3" json:"block_id"`
++	Timestamp          time.Time     `protobuf:"bytes,6,opt,name=timestamp,proto3,stdtime" json:"timestamp"`
++	Signature          []byte        `protobuf:"bytes,7,opt,name=signature,proto3" json:"signature,omitempty"`
++	CompanionSignature []byte        `protobuf:"bytes,8,opt,name=companion_signature,json=companionSignature,proto3" json:"companion_signature,omitempty"`
+ }
+ 
+ func (m *Proposal) Reset()         { *m = Proposal{} }
+@@ -943,6 +968,13 @@ func (m *Proposal) GetSignature() []byte {
+ 	return nil
+ }
+ 
++func (m *Proposal) GetCompanionSignature() []byte {
++	if m != nil {
++		return m.CompanionSignature
++	}
++	return nil
++}
++
+ type SignedHeader struct {
+ 	Header *Header `protobuf:"bytes,1,opt,name=header,proto3" json:"header,omitempty"`
+ 	Commit *Commit `protobuf:"bytes,2,opt,name=commit,proto3" json:"commit,omitempty"`
+@@ -1198,89 +1230,91 @@ func init() {
+ func init() { proto.RegisterFile("tendermint/types/types.proto", fileDescriptor_d3a6e55e2345de56) }
+ 
+ var fileDescriptor_d3a6e55e2345de56 = []byte{
+-	// 1309 bytes of a gzipped FileDescriptorProto
+-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xdc, 0x57, 0xcf, 0x6f, 0x1b, 0x45,
+-	0x14, 0xce, 0xda, 0xeb, 0x5f, 0xcf, 0x76, 0xe2, 0x2c, 0x11, 0x75, 0xdd, 0xc6, 0xb1, 0x5c, 0x01,
+-	0xa1, 0xa0, 0x4d, 0x95, 0x22, 0x04, 0x07, 0x0e, 0xf9, 0x45, 0x1b, 0x51, 0x27, 0xd6, 0xda, 0x2d,
+-	0xa2, 0x97, 0xd5, 0xda, 0x3b, 0xb1, 0x97, 0xda, 0x3b, 0xab, 0xdd, 0x71, 0x70, 0xfa, 0x17, 0xa0,
+-	0x9e, 0x7a, 0xe2, 0xd6, 0x13, 0x1c, 0xb8, 0x83, 0xc4, 0x15, 0x71, 0xea, 0xb1, 0x37, 0xb8, 0x50,
+-	0x20, 0x95, 0xf8, 0x3b, 0xd0, 0xbc, 0x99, 0xdd, 0xb5, 0xe3, 0x18, 0xaa, 0xa8, 0x02, 0x89, 0x8b,
+-	0xb5, 0xf3, 0xde, 0xf7, 0xde, 0xbc, 0x79, 0xdf, 0x37, 0xa3, 0x67, 0xb8, 0xca, 0x88, 0x6b, 0x13,
+-	0x7f, 0xe8, 0xb8, 0x6c, 0x83, 0x9d, 0x78, 0x24, 0x10, 0xbf, 0xba, 0xe7, 0x53, 0x46, 0xb5, 0x52,
+-	0xec, 0xd5, 0xd1, 0x5e, 0x59, 0xe9, 0xd1, 0x1e, 0x45, 0xe7, 0x06, 0xff, 0x12, 0xb8, 0xca, 0x5a,
+-	0x8f, 0xd2, 0xde, 0x80, 0x6c, 0xe0, 0xaa, 0x33, 0x3a, 0xda, 0x60, 0xce, 0x90, 0x04, 0xcc, 0x1a,
+-	0x7a, 0x12, 0xb0, 0x3a, 0xb1, 0x4d, 0xd7, 0x3f, 0xf1, 0x18, 0xe5, 0x58, 0x7a, 0x24, 0xdd, 0xb5,
+-	0x99, 0x2a, 0x8e, 0xad, 0x81, 0x63, 0x5b, 0x8c, 0xfa, 0x12, 0x51, 0x9d, 0x40, 0x1c, 0x13, 0x3f,
+-	0x70, 0xa8, 0x3b, 0x59, 0x69, 0xfd, 0x43, 0x28, 0x36, 0x2d, 0x9f, 0xb5, 0x08, 0xbb, 0x4d, 0x2c,
+-	0x9b, 0xf8, 0xda, 0x0a, 0xa4, 0x18, 0x65, 0xd6, 0xa0, 0xac, 0xd4, 0x94, 0xf5, 0xa2, 0x21, 0x16,
+-	0x9a, 0x06, 0x6a, 0xdf, 0x0a, 0xfa, 0xe5, 0x44, 0x4d, 0x59, 0x2f, 0x18, 0xf8, 0x5d, 0xef, 0x83,
+-	0xca, 0x43, 0x79, 0x84, 0xe3, 0xda, 0x64, 0x1c, 0x46, 0xe0, 0x82, 0x5b, 0x3b, 0x27, 0x8c, 0x04,
+-	0x32, 0x44, 0x2c, 0xb4, 0xf7, 0x20, 0x85, 0xf5, 0x97, 0x93, 0x35, 0x65, 0x3d, 0xbf, 0x59, 0xd6,
+-	0x27, 0x1a, 0x25, 0xce, 0xa7, 0x37, 0xb9, 0x7f, 0x5b, 0x7d, 0xfa, 0x7c, 0x6d, 0xc1, 0x10, 0xe0,
+-	0xfa, 0x00, 0x32, 0xdb, 0x03, 0xda, 0x7d, 0xb0, 0xbf, 0x1b, 0x15, 0xa2, 0xc4, 0x85, 0x68, 0x0d,
+-	0x58, 0xf2, 0x2c, 0x9f, 0x99, 0x01, 0x61, 0x66, 0x1f, 0x4f, 0x81, 0x9b, 0xe6, 0x37, 0xd7, 0xf4,
+-	0xb3, 0x3c, 0xe8, 0x53, 0x87, 0x95, 0xbb, 0x14, 0xbd, 0x49, 0x63, 0xfd, 0x4f, 0x15, 0xd2, 0xb2,
+-	0x19, 0x1f, 0x41, 0x46, 0x36, 0x0d, 0x37, 0xcc, 0x6f, 0xae, 0x4e, 0x66, 0x94, 0x2e, 0x7d, 0x87,
+-	0xba, 0x01, 0x71, 0x83, 0x51, 0x20, 0xf3, 0x85, 0x31, 0xda, 0x9b, 0x90, 0xed, 0xf6, 0x2d, 0xc7,
+-	0x35, 0x1d, 0x1b, 0x2b, 0xca, 0x6d, 0xe7, 0x4f, 0x9f, 0xaf, 0x65, 0x76, 0xb8, 0x6d, 0x7f, 0xd7,
+-	0xc8, 0xa0, 0x73, 0xdf, 0xd6, 0x5e, 0x87, 0x74, 0x9f, 0x38, 0xbd, 0x3e, 0xc3, 0xb6, 0x24, 0x0d,
+-	0xb9, 0xd2, 0x3e, 0x00, 0x95, 0x0b, 0xa2, 0xac, 0xe2, 0xde, 0x15, 0x5d, 0xa8, 0x45, 0x0f, 0xd5,
+-	0xa2, 0xb7, 0x43, 0xb5, 0x6c, 0x67, 0xf9, 0xc6, 0x8f, 0x7f, 0x5b, 0x53, 0x0c, 0x8c, 0xd0, 0x76,
+-	0xa0, 0x38, 0xb0, 0x02, 0x66, 0x76, 0x78, 0xdb, 0xf8, 0xf6, 0x29, 0x4c, 0x71, 0x79, 0xb6, 0x21,
+-	0xb2, 0xb1, 0xb2, 0xf4, 0x3c, 0x8f, 0x12, 0x26, 0x5b, 0x5b, 0x87, 0x12, 0x26, 0xe9, 0xd2, 0xe1,
+-	0xd0, 0x61, 0x26, 0xf6, 0x3d, 0x8d, 0x7d, 0x5f, 0xe4, 0xf6, 0x1d, 0x34, 0xdf, 0xe6, 0x0c, 0x5c,
+-	0x81, 0x9c, 0x6d, 0x31, 0x4b, 0x40, 0x32, 0x08, 0xc9, 0x72, 0x03, 0x3a, 0xdf, 0x82, 0xa5, 0x48,
+-	0x95, 0x81, 0x80, 0x64, 0x45, 0x96, 0xd8, 0x8c, 0xc0, 0x1b, 0xb0, 0xe2, 0x92, 0x31, 0x33, 0xcf,
+-	0xa2, 0x73, 0x88, 0xd6, 0xb8, 0xef, 0xde, 0x74, 0xc4, 0x1b, 0xb0, 0xd8, 0x0d, 0x9b, 0x2f, 0xb0,
+-	0x80, 0xd8, 0x62, 0x64, 0x45, 0xd8, 0x65, 0xc8, 0x5a, 0x9e, 0x27, 0x00, 0x79, 0x04, 0x64, 0x2c,
+-	0xcf, 0x43, 0xd7, 0x75, 0x58, 0xc6, 0x33, 0xfa, 0x24, 0x18, 0x0d, 0x98, 0x4c, 0x52, 0x40, 0xcc,
+-	0x12, 0x77, 0x18, 0xc2, 0x8e, 0xd8, 0x6b, 0x50, 0x24, 0xc7, 0x8e, 0x4d, 0xdc, 0x2e, 0x11, 0xb8,
+-	0x22, 0xe2, 0x0a, 0xa1, 0x11, 0x41, 0x6f, 0x43, 0xc9, 0xf3, 0xa9, 0x47, 0x03, 0xe2, 0x9b, 0x96,
+-	0x6d, 0xfb, 0x24, 0x08, 0xca, 0x8b, 0x22, 0x5f, 0x68, 0xdf, 0x12, 0xe6, 0x7a, 0x19, 0xd4, 0x5d,
+-	0x8b, 0x59, 0x5a, 0x09, 0x92, 0x6c, 0x1c, 0x94, 0x95, 0x5a, 0x72, 0xbd, 0x60, 0xf0, 0xcf, 0xfa,
+-	0x0f, 0x49, 0x50, 0xef, 0x51, 0x46, 0xb4, 0x9b, 0xa0, 0x72, 0x9a, 0x50, 0x7d, 0x8b, 0xe7, 0xe9,
+-	0xb9, 0xe5, 0xf4, 0x5c, 0x62, 0x37, 0x82, 0x5e, 0xfb, 0xc4, 0x23, 0x06, 0x82, 0x27, 0xe4, 0x94,
+-	0x98, 0x92, 0xd3, 0x0a, 0xa4, 0x7c, 0x3a, 0x72, 0x6d, 0x54, 0x59, 0xca, 0x10, 0x0b, 0x6d, 0x0f,
+-	0xb2, 0x91, 0x4a, 0xd4, 0x7f, 0x52, 0xc9, 0x12, 0x57, 0x09, 0xd7, 0xb0, 0x34, 0x18, 0x99, 0x8e,
+-	0x14, 0xcb, 0x36, 0xe4, 0xa2, 0xc7, 0x4b, 0xaa, 0xed, 0xe5, 0x04, 0x1b, 0x87, 0x69, 0xef, 0xc0,
+-	0x72, 0xc4, 0x7d, 0xd4, 0x3c, 0xa1, 0xb8, 0x52, 0xe4, 0x90, 0xdd, 0x9b, 0x92, 0x95, 0x29, 0x1e,
+-	0xa0, 0x0c, 0x9e, 0x2b, 0x96, 0xd5, 0x3e, 0xbe, 0x44, 0x57, 0x21, 0x17, 0x38, 0x3d, 0xd7, 0x62,
+-	0x23, 0x9f, 0x48, 0xe5, 0xc5, 0x06, 0xee, 0x25, 0x63, 0x46, 0x5c, 0xbc, 0xe4, 0x42, 0x69, 0xb1,
+-	0x41, 0xdb, 0x80, 0xd7, 0xa2, 0x85, 0x19, 0x67, 0x11, 0x2a, 0xd3, 0x22, 0x57, 0x2b, 0xf4, 0xd4,
+-	0x7f, 0x54, 0x20, 0x2d, 0x2e, 0xc6, 0x04, 0x0d, 0xca, 0xf9, 0x34, 0x24, 0xe6, 0xd1, 0x90, 0xbc,
+-	0x38, 0x0d, 0x5b, 0x00, 0x51, 0x99, 0x41, 0x59, 0xad, 0x25, 0xd7, 0xf3, 0x9b, 0x57, 0x66, 0x13,
+-	0x89, 0x12, 0x5b, 0x4e, 0x4f, 0xde, 0xfb, 0x89, 0xa0, 0xfa, 0xaf, 0x0a, 0xe4, 0x22, 0xbf, 0xb6,
+-	0x05, 0xc5, 0xb0, 0x2e, 0xf3, 0x68, 0x60, 0xf5, 0xa4, 0x14, 0x57, 0xe7, 0x16, 0xf7, 0xf1, 0xc0,
+-	0xea, 0x19, 0x79, 0x59, 0x0f, 0x5f, 0x9c, 0x4f, 0x6b, 0x62, 0x0e, 0xad, 0x53, 0x3a, 0x4a, 0x5e,
+-	0x4c, 0x47, 0x53, 0x8c, 0xab, 0x67, 0x18, 0xaf, 0xff, 0xa1, 0xc0, 0xe2, 0xde, 0x18, 0xcb, 0xb7,
+-	0xff, 0x4b, 0xaa, 0xee, 0x4b, 0x6d, 0xd9, 0xc4, 0x36, 0x67, 0x38, 0xbb, 0x36, 0x9b, 0x71, 0xba,
+-	0xe6, 0x98, 0x3b, 0x2d, 0xcc, 0xd2, 0x8a, 0x39, 0xfc, 0x3e, 0x01, 0xcb, 0x33, 0xf8, 0xff, 0x1f,
+-	0x97, 0xd3, 0xb7, 0x37, 0xf5, 0x92, 0xb7, 0x37, 0x3d, 0xf7, 0xf6, 0x7e, 0x97, 0x80, 0x6c, 0x13,
+-	0x5f, 0x69, 0x6b, 0xf0, 0x6f, 0xbc, 0xbd, 0x57, 0x20, 0xe7, 0xd1, 0x81, 0x29, 0x3c, 0x2a, 0x7a,
+-	0xb2, 0x1e, 0x1d, 0x18, 0x33, 0x32, 0x4b, 0xbd, 0xa2, 0x87, 0x39, 0xfd, 0x0a, 0x48, 0xc8, 0x9c,
+-	0xbd, 0x50, 0x3e, 0x14, 0x44, 0x2b, 0xe4, 0xd4, 0x74, 0x83, 0xf7, 0x00, 0xc7, 0x30, 0x65, 0x76,
+-	0xca, 0x13, 0x65, 0x0b, 0xa4, 0x21, 0x71, 0x3c, 0x42, 0x0c, 0x19, 0x72, 0x70, 0x2b, 0xcf, 0x7b,
+-	0xb1, 0x0c, 0x89, 0xab, 0x7f, 0xa5, 0x00, 0xdc, 0xe1, 0x9d, 0xc5, 0xf3, 0xf2, 0x79, 0x27, 0xc0,
+-	0x12, 0xcc, 0xa9, 0x9d, 0xab, 0xf3, 0x48, 0x93, 0xfb, 0x17, 0x82, 0xc9, 0xba, 0x77, 0xa0, 0x18,
+-	0x6b, 0x3b, 0x20, 0x61, 0x31, 0xe7, 0x24, 0x89, 0xc6, 0x90, 0x16, 0x61, 0x46, 0xe1, 0x78, 0x62,
+-	0x55, 0xff, 0x49, 0x81, 0x1c, 0xd6, 0xd4, 0x20, 0xcc, 0x9a, 0xe2, 0x50, 0xb9, 0x38, 0x87, 0xab,
+-	0x00, 0x22, 0x4d, 0xe0, 0x3c, 0x24, 0x52, 0x59, 0x39, 0xb4, 0xb4, 0x9c, 0x87, 0x44, 0x7b, 0x3f,
+-	0x6a, 0x78, 0xf2, 0xef, 0x1b, 0x2e, 0x5f, 0x8c, 0xb0, 0xed, 0x97, 0x20, 0xe3, 0x8e, 0x86, 0x26,
+-	0x1f, 0x3e, 0x54, 0xa1, 0x56, 0x77, 0x34, 0x6c, 0x8f, 0x83, 0xfa, 0xe7, 0x90, 0x69, 0x8f, 0x71,
+-	0x10, 0xe7, 0x12, 0xf5, 0x29, 0x95, 0xd3, 0x9f, 0x98, 0xba, 0xb3, 0xdc, 0x80, 0xc3, 0x8e, 0x06,
+-	0x2a, 0x1f, 0xf3, 0xc2, 0xbf, 0x05, 0xfc, 0x5b, 0xd3, 0x5f, 0x72, 0xc4, 0x97, 0xc3, 0xfd, 0xf5,
+-	0x9f, 0x15, 0x28, 0x4e, 0xdd, 0x24, 0xed, 0x5d, 0xb8, 0xd4, 0xda, 0xbf, 0x75, 0xb0, 0xb7, 0x6b,
+-	0x36, 0x5a, 0xb7, 0xcc, 0xf6, 0x67, 0xcd, 0x3d, 0xf3, 0xee, 0xc1, 0x27, 0x07, 0x87, 0x9f, 0x1e,
+-	0x94, 0x16, 0x2a, 0x4b, 0x8f, 0x9e, 0xd4, 0xf2, 0x77, 0xdd, 0x07, 0x2e, 0xfd, 0xc2, 0x9d, 0x87,
+-	0x6e, 0x1a, 0x7b, 0xf7, 0x0e, 0xdb, 0x7b, 0x25, 0x45, 0xa0, 0x9b, 0x3e, 0x39, 0xa6, 0x8c, 0x20,
+-	0xfa, 0x06, 0x5c, 0x3e, 0x07, 0xbd, 0x73, 0xd8, 0x68, 0xec, 0xb7, 0x4b, 0x89, 0xca, 0xf2, 0xa3,
+-	0x27, 0xb5, 0x62, 0xd3, 0x27, 0x42, 0x65, 0x18, 0xa1, 0x43, 0x79, 0x36, 0xe2, 0xb0, 0x79, 0xd8,
+-	0xda, 0xba, 0x53, 0xaa, 0x55, 0x4a, 0x8f, 0x9e, 0xd4, 0x0a, 0xe1, 0x93, 0xc1, 0xf1, 0x95, 0xec,
+-	0x97, 0x5f, 0x57, 0x17, 0xbe, 0xfd, 0xa6, 0xaa, 0x6c, 0x37, 0x9e, 0x9e, 0x56, 0x95, 0x67, 0xa7,
+-	0x55, 0xe5, 0xf7, 0xd3, 0xaa, 0xf2, 0xf8, 0x45, 0x75, 0xe1, 0xd9, 0x8b, 0xea, 0xc2, 0x2f, 0x2f,
+-	0xaa, 0x0b, 0xf7, 0x6f, 0xf6, 0x1c, 0xd6, 0x1f, 0x75, 0xf4, 0x2e, 0x1d, 0x6e, 0x74, 0xe9, 0x90,
+-	0xb0, 0xce, 0x11, 0x8b, 0x3f, 0xc4, 0xdf, 0xc4, 0xb3, 0x7f, 0xed, 0x3a, 0x69, 0xb4, 0xdf, 0xfc,
+-	0x2b, 0x00, 0x00, 0xff, 0xff, 0x58, 0xdb, 0xb2, 0x77, 0x7b, 0x0e, 0x00, 0x00,
++	// 1338 bytes of a gzipped FileDescriptorProto
++	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xdc, 0x57, 0xcf, 0x6f, 0x1b, 0xc5,
++	0x17, 0xcf, 0xda, 0xeb, 0x5f, 0xcf, 0x76, 0xe2, 0x4c, 0xa3, 0x6f, 0xb7, 0x6e, 0xe3, 0x58, 0xae,
++	0xbe, 0x10, 0x0a, 0x5a, 0x57, 0x29, 0x42, 0x70, 0xe0, 0x90, 0x5f, 0xb4, 0x16, 0x75, 0x62, 0xad,
++	0xdd, 0x22, 0x7a, 0x59, 0xad, 0xbd, 0x13, 0x7b, 0xa9, 0xbd, 0xb3, 0xda, 0x1d, 0x07, 0xa7, 0x7f,
++	0x01, 0xea, 0x01, 0xf5, 0xc4, 0xad, 0x27, 0x38, 0xf0, 0x67, 0x20, 0x4e, 0x3d, 0xf6, 0x06, 0xa7,
++	0x02, 0x29, 0x20, 0xfe, 0x0c, 0x34, 0x3f, 0x76, 0xed, 0x8d, 0x63, 0x68, 0xab, 0x0a, 0x24, 0x2e,
++	0xd6, 0xcc, 0xe7, 0x7d, 0xde, 0x9b, 0x37, 0xef, 0x7d, 0x76, 0x3c, 0x03, 0x57, 0x28, 0x76, 0x6d,
++	0xec, 0x8f, 0x1c, 0x97, 0xd6, 0xe9, 0x89, 0x87, 0x03, 0xf1, 0xab, 0x7b, 0x3e, 0xa1, 0x04, 0x95,
++	0xa6, 0x56, 0x9d, 0xe3, 0xe5, 0xb5, 0x3e, 0xe9, 0x13, 0x6e, 0xac, 0xb3, 0x91, 0xe0, 0x95, 0x37,
++	0xfa, 0x84, 0xf4, 0x87, 0xb8, 0xce, 0x67, 0xdd, 0xf1, 0x51, 0x9d, 0x3a, 0x23, 0x1c, 0x50, 0x6b,
++	0xe4, 0x49, 0xc2, 0xfa, 0xcc, 0x32, 0x3d, 0xff, 0xc4, 0xa3, 0x84, 0x71, 0xc9, 0x91, 0x34, 0x57,
++	0xe7, 0xb2, 0x38, 0xb6, 0x86, 0x8e, 0x6d, 0x51, 0xe2, 0x4b, 0x46, 0x65, 0x86, 0x71, 0x8c, 0xfd,
++	0xc0, 0x21, 0xee, 0x6c, 0xa6, 0xb5, 0x0f, 0xa0, 0xd8, 0xb2, 0x7c, 0xda, 0xc6, 0xf4, 0x16, 0xb6,
++	0x6c, 0xec, 0xa3, 0x35, 0x48, 0x51, 0x42, 0xad, 0xa1, 0xa6, 0x54, 0x95, 0xcd, 0xa2, 0x21, 0x26,
++	0x08, 0x81, 0x3a, 0xb0, 0x82, 0x81, 0x96, 0xa8, 0x2a, 0x9b, 0x05, 0x83, 0x8f, 0x6b, 0x03, 0x50,
++	0x99, 0x2b, 0xf3, 0x70, 0x5c, 0x1b, 0x4f, 0x42, 0x0f, 0x3e, 0x61, 0x68, 0xf7, 0x84, 0xe2, 0x40,
++	0xba, 0x88, 0x09, 0x7a, 0x17, 0x52, 0x3c, 0x7f, 0x2d, 0x59, 0x55, 0x36, 0xf3, 0x5b, 0x9a, 0x3e,
++	0x53, 0x28, 0xb1, 0x3f, 0xbd, 0xc5, 0xec, 0x3b, 0xea, 0x93, 0x67, 0x1b, 0x4b, 0x86, 0x20, 0xd7,
++	0x86, 0x90, 0xd9, 0x19, 0x92, 0xde, 0xfd, 0xc6, 0x5e, 0x94, 0x88, 0x32, 0x4d, 0x04, 0x35, 0x61,
++	0xc5, 0xb3, 0x7c, 0x6a, 0x06, 0x98, 0x9a, 0x03, 0xbe, 0x0b, 0xbe, 0x68, 0x7e, 0x6b, 0x43, 0x3f,
++	0xdb, 0x07, 0x3d, 0xb6, 0x59, 0xb9, 0x4a, 0xd1, 0x9b, 0x05, 0x6b, 0xbf, 0xab, 0x90, 0x16, 0x43,
++	0xf4, 0x21, 0x64, 0x64, 0xd1, 0xf8, 0x82, 0xf9, 0xad, 0xf5, 0xd9, 0x88, 0xd2, 0xa4, 0xef, 0x12,
++	0x37, 0xc0, 0x6e, 0x30, 0x0e, 0x64, 0xbc, 0xd0, 0x07, 0xbd, 0x01, 0xd9, 0xde, 0xc0, 0x72, 0x5c,
++	0xd3, 0xb1, 0x79, 0x46, 0xb9, 0x9d, 0xfc, 0xe9, 0xb3, 0x8d, 0xcc, 0x2e, 0xc3, 0x1a, 0x7b, 0x46,
++	0x86, 0x1b, 0x1b, 0x36, 0xfa, 0x1f, 0xa4, 0x07, 0xd8, 0xe9, 0x0f, 0x28, 0x2f, 0x4b, 0xd2, 0x90,
++	0x33, 0xf4, 0x3e, 0xa8, 0x4c, 0x10, 0x9a, 0xca, 0xd7, 0x2e, 0xeb, 0x42, 0x2d, 0x7a, 0xa8, 0x16,
++	0xbd, 0x13, 0xaa, 0x65, 0x27, 0xcb, 0x16, 0x7e, 0xf4, 0xd3, 0x86, 0x62, 0x70, 0x0f, 0xb4, 0x0b,
++	0xc5, 0xa1, 0x15, 0x50, 0xb3, 0xcb, 0xca, 0xc6, 0x96, 0x4f, 0xf1, 0x10, 0x97, 0xe6, 0x0b, 0x22,
++	0x0b, 0x2b, 0x53, 0xcf, 0x33, 0x2f, 0x01, 0xd9, 0x68, 0x13, 0x4a, 0x3c, 0x48, 0x8f, 0x8c, 0x46,
++	0x0e, 0x35, 0x79, 0xdd, 0xd3, 0xbc, 0xee, 0xcb, 0x0c, 0xdf, 0xe5, 0xf0, 0x2d, 0xd6, 0x81, 0xcb,
++	0x90, 0xb3, 0x2d, 0x6a, 0x09, 0x4a, 0x86, 0x53, 0xb2, 0x0c, 0xe0, 0xc6, 0x37, 0x61, 0x25, 0x52,
++	0x65, 0x20, 0x28, 0x59, 0x11, 0x65, 0x0a, 0x73, 0xe2, 0x75, 0x58, 0x73, 0xf1, 0x84, 0x9a, 0x67,
++	0xd9, 0x39, 0xce, 0x46, 0xcc, 0x76, 0x37, 0xee, 0xf1, 0x7f, 0x58, 0xee, 0x85, 0xc5, 0x17, 0x5c,
++	0xe0, 0xdc, 0x62, 0x84, 0x72, 0xda, 0x25, 0xc8, 0x5a, 0x9e, 0x27, 0x08, 0x79, 0x4e, 0xc8, 0x58,
++	0x9e, 0xc7, 0x4d, 0xd7, 0x60, 0x95, 0xef, 0xd1, 0xc7, 0xc1, 0x78, 0x48, 0x65, 0x90, 0x02, 0xe7,
++	0xac, 0x30, 0x83, 0x21, 0x70, 0xce, 0xbd, 0x0a, 0x45, 0x7c, 0xec, 0xd8, 0xd8, 0xed, 0x61, 0xc1,
++	0x2b, 0x72, 0x5e, 0x21, 0x04, 0x39, 0xe9, 0x2d, 0x28, 0x79, 0x3e, 0xf1, 0x48, 0x80, 0x7d, 0xd3,
++	0xb2, 0x6d, 0x1f, 0x07, 0x81, 0xb6, 0x2c, 0xe2, 0x85, 0xf8, 0xb6, 0x80, 0x6b, 0x1a, 0xa8, 0x7b,
++	0x16, 0xb5, 0x50, 0x09, 0x92, 0x74, 0x12, 0x68, 0x4a, 0x35, 0xb9, 0x59, 0x30, 0xd8, 0xb0, 0xf6,
++	0x47, 0x12, 0xd4, 0xbb, 0x84, 0x62, 0x74, 0x03, 0x54, 0xd6, 0x26, 0xae, 0xbe, 0xe5, 0xf3, 0xf4,
++	0xdc, 0x76, 0xfa, 0x2e, 0xb6, 0x9b, 0x41, 0xbf, 0x73, 0xe2, 0x61, 0x83, 0x93, 0x67, 0xe4, 0x94,
++	0x88, 0xc9, 0x69, 0x0d, 0x52, 0x3e, 0x19, 0xbb, 0x36, 0x57, 0x59, 0xca, 0x10, 0x13, 0xb4, 0x0f,
++	0xd9, 0x48, 0x25, 0xea, 0xdf, 0xa9, 0x64, 0x85, 0xa9, 0x84, 0x69, 0x58, 0x02, 0x46, 0xa6, 0x2b,
++	0xc5, 0xb2, 0x03, 0xb9, 0xe8, 0xf0, 0xd2, 0x52, 0x2f, 0x21, 0xd8, 0xa9, 0x1b, 0x7a, 0x1b, 0x56,
++	0xa3, 0xde, 0x47, 0xc5, 0x13, 0x8a, 0x2b, 0x45, 0x06, 0x59, 0xbd, 0x98, 0xac, 0x4c, 0x71, 0x00,
++	0x65, 0xf8, 0xbe, 0xa6, 0xb2, 0x6a, 0x30, 0x14, 0x5d, 0x81, 0x5c, 0xe0, 0xf4, 0x5d, 0x8b, 0x8e,
++	0x7d, 0x2c, 0x95, 0x37, 0x05, 0x98, 0x15, 0x4f, 0x28, 0x76, 0xf9, 0x47, 0x2e, 0x94, 0x36, 0x05,
++	0x50, 0x1d, 0x2e, 0x44, 0x13, 0x73, 0x1a, 0x45, 0xa8, 0x0c, 0x45, 0xa6, 0x76, 0x14, 0xae, 0x0e,
++	0x17, 0x7a, 0x64, 0xe4, 0x59, 0x6e, 0xdc, 0x41, 0xa8, 0x0e, 0x45, 0xa6, 0xc8, 0xa1, 0xf6, 0x9d,
++	0x02, 0x69, 0xf1, 0x25, 0xcd, 0xf4, 0x4d, 0x39, 0xbf, 0x6f, 0x89, 0x45, 0x7d, 0x4b, 0xbe, 0x7a,
++	0xdf, 0xb6, 0x01, 0xa2, 0x34, 0x03, 0x4d, 0xad, 0x26, 0x37, 0xf3, 0x5b, 0x97, 0xe7, 0x03, 0x89,
++	0x14, 0xdb, 0x4e, 0x5f, 0x1e, 0x14, 0x33, 0x4e, 0xb5, 0x2f, 0x13, 0x90, 0x8b, 0xec, 0x68, 0x1b,
++	0x8a, 0x61, 0x5e, 0xe6, 0xd1, 0xd0, 0xea, 0x4b, 0xed, 0xae, 0x2f, 0x4c, 0xee, 0xa3, 0xa1, 0xd5,
++	0x37, 0xf2, 0x32, 0x1f, 0x36, 0x39, 0x5f, 0x07, 0x89, 0x05, 0x3a, 0x88, 0x09, 0x2f, 0xf9, 0x6a,
++	0xc2, 0x8b, 0x49, 0x44, 0x3d, 0x2b, 0x91, 0x05, 0x3d, 0x4d, 0x2d, 0xec, 0xe9, 0x2f, 0x0a, 0x2c,
++	0xef, 0x4f, 0xf8, 0x7e, 0xed, 0x7f, 0xb3, 0xb7, 0xf7, 0xa4, 0x7a, 0x6d, 0x6c, 0x9b, 0x73, 0x4d,
++	0xbe, 0x3a, 0x1f, 0x31, 0x9e, 0xf3, 0xb4, 0xd9, 0x28, 0x8c, 0xd2, 0x9e, 0x36, 0xfd, 0xb7, 0x04,
++	0xac, 0xce, 0xf1, 0xff, 0x83, 0xcd, 0x8f, 0x9d, 0x0f, 0xa9, 0x17, 0x3c, 0x1f, 0xd2, 0x2f, 0x7b,
++	0x3e, 0x64, 0x16, 0x6a, 0xe9, 0xd7, 0x04, 0x64, 0x5b, 0xfc, 0x8f, 0xc3, 0x1a, 0xfe, 0x13, 0x7f,
++	0x07, 0x97, 0x21, 0xe7, 0x91, 0xa1, 0x29, 0x2c, 0x2a, 0xb7, 0x64, 0x3d, 0x32, 0x34, 0xe6, 0x74,
++	0x99, 0x7a, 0x4d, 0xff, 0x15, 0xe9, 0xd7, 0xd0, 0xb5, 0xcc, 0x0b, 0x7e, 0xb2, 0xd9, 0x85, 0x65,
++	0xf6, 0xa1, 0x20, 0x6a, 0x27, 0x6f, 0x7e, 0xd7, 0x59, 0xd1, 0xd8, 0x48, 0x53, 0xe6, 0x6f, 0xaa,
++	0x62, 0x9f, 0x82, 0x69, 0xa4, 0x07, 0x91, 0x87, 0xb8, 0x28, 0x69, 0x89, 0x45, 0x1e, 0xe2, 0x3b,
++	0x31, 0x24, 0xaf, 0xf6, 0x95, 0x02, 0x70, 0x9b, 0xb5, 0x82, 0x17, 0x88, 0xdd, 0xd9, 0x02, 0x9e,
++	0x82, 0x19, 0x5b, 0xb9, 0xb2, 0xa8, 0xcb, 0x72, 0xfd, 0x42, 0x30, 0x9b, 0xf7, 0x2e, 0x14, 0xa7,
++	0x5f, 0x4f, 0x80, 0xc3, 0x64, 0xce, 0x09, 0x12, 0x5d, 0xa5, 0xda, 0x98, 0x1a, 0x85, 0xe3, 0x99,
++	0x59, 0xed, 0x7b, 0x05, 0x72, 0x3c, 0xa7, 0x26, 0xa6, 0x56, 0xac, 0xe9, 0xca, 0xab, 0x37, 0x7d,
++	0x1d, 0x40, 0x84, 0x09, 0x9c, 0x07, 0x58, 0x4a, 0x31, 0xc7, 0x91, 0xb6, 0xf3, 0x00, 0xa3, 0xf7,
++	0xa2, 0x82, 0x27, 0xff, 0xba, 0xe0, 0xf2, 0x4c, 0x0a, 0xcb, 0x7e, 0x11, 0x32, 0xee, 0x78, 0x64,
++	0xb2, 0x0b, 0x94, 0x2a, 0xe4, 0xed, 0x8e, 0x47, 0x9d, 0x49, 0x50, 0xfb, 0x0c, 0x32, 0x9d, 0x09,
++	0x7f, 0x4c, 0x30, 0x4d, 0xfb, 0x84, 0xc8, 0x1b, 0xac, 0x78, 0x39, 0x64, 0x19, 0xc0, 0x2f, 0x6c,
++	0x08, 0x54, 0x76, 0x55, 0x0d, 0x9f, 0x36, 0x6c, 0x8c, 0xf4, 0x17, 0x7c, 0xa6, 0xc8, 0x07, 0xca,
++	0xb5, 0x1f, 0x14, 0x28, 0xc6, 0x3e, 0x3d, 0xf4, 0x0e, 0x5c, 0x6c, 0x37, 0x6e, 0x1e, 0xec, 0xef,
++	0x99, 0xcd, 0xf6, 0x4d, 0xb3, 0xf3, 0x69, 0x6b, 0xdf, 0xbc, 0x73, 0xf0, 0xf1, 0xc1, 0xe1, 0x27,
++	0x07, 0xa5, 0xa5, 0xf2, 0xca, 0xc3, 0xc7, 0xd5, 0xfc, 0x1d, 0xf7, 0xbe, 0x4b, 0x3e, 0x77, 0x17,
++	0xb1, 0x5b, 0xc6, 0xfe, 0xdd, 0xc3, 0xce, 0x7e, 0x49, 0x11, 0xec, 0x96, 0x8f, 0x8f, 0x09, 0xc5,
++	0x9c, 0x7d, 0x1d, 0x2e, 0x9d, 0xc3, 0xde, 0x3d, 0x6c, 0x36, 0x1b, 0x9d, 0x52, 0xa2, 0xbc, 0xfa,
++	0xf0, 0x71, 0xb5, 0xd8, 0xf2, 0xb1, 0x50, 0x19, 0xf7, 0xd0, 0x41, 0x9b, 0xf7, 0x38, 0x6c, 0x1d,
++	0xb6, 0xb7, 0x6f, 0x97, 0xaa, 0xe5, 0xd2, 0xc3, 0xc7, 0xd5, 0x42, 0x78, 0xc6, 0x30, 0x7e, 0x39,
++	0xfb, 0xc5, 0xd7, 0x95, 0xa5, 0x6f, 0xbf, 0xa9, 0x28, 0x3b, 0xcd, 0x27, 0xa7, 0x15, 0xe5, 0xe9,
++	0x69, 0x45, 0xf9, 0xf9, 0xb4, 0xa2, 0x3c, 0x7a, 0x5e, 0x59, 0x7a, 0xfa, 0xbc, 0xb2, 0xf4, 0xe3,
++	0xf3, 0xca, 0xd2, 0xbd, 0x1b, 0x7d, 0x87, 0x0e, 0xc6, 0x5d, 0xbd, 0x47, 0x46, 0xf5, 0x1e, 0x19,
++	0x61, 0xda, 0x3d, 0xa2, 0xd3, 0x81, 0x78, 0xea, 0x9e, 0x7d, 0x9e, 0x76, 0xd3, 0x1c, 0xbf, 0xf1,
++	0xe7, 0x00, 0xb2, 0x9d, 0x08, 0xcc, 0x3f, 0x0f, 0x00, 0x00,
+ }
+ 
+ func (m *PartSetHeader) Marshal() (dAtA []byte, err error) {
+@@ -1581,6 +1615,13 @@ func (m *Vote) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if len(m.CompanionSignature) > 0 {
++		i -= len(m.CompanionSignature)
++		copy(dAtA[i:], m.CompanionSignature)
++		i = encodeVarintTypes(dAtA, i, uint64(len(m.CompanionSignature)))
++		i--
++		dAtA[i] = 0x5a
++	}
+ 	if len(m.ExtensionSignature) > 0 {
+ 		i -= len(m.ExtensionSignature)
+ 		copy(dAtA[i:], m.ExtensionSignature)
+@@ -1727,6 +1768,13 @@ func (m *CommitSig) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if len(m.CompanionSignature) > 0 {
++		i -= len(m.CompanionSignature)
++		copy(dAtA[i:], m.CompanionSignature)
++		i = encodeVarintTypes(dAtA, i, uint64(len(m.CompanionSignature)))
++		i--
++		dAtA[i] = 0x2a
++	}
+ 	if len(m.Signature) > 0 {
+ 		i -= len(m.Signature)
+ 		copy(dAtA[i:], m.Signature)
+@@ -1834,6 +1882,13 @@ func (m *ExtendedCommitSig) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if len(m.CompanionSignature) > 0 {
++		i -= len(m.CompanionSignature)
++		copy(dAtA[i:], m.CompanionSignature)
++		i = encodeVarintTypes(dAtA, i, uint64(len(m.CompanionSignature)))
++		i--
++		dAtA[i] = 0x3a
++	}
+ 	if len(m.ExtensionSignature) > 0 {
+ 		i -= len(m.ExtensionSignature)
+ 		copy(dAtA[i:], m.ExtensionSignature)
+@@ -1898,6 +1953,13 @@ func (m *Proposal) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+ 	_ = i
+ 	var l int
+ 	_ = l
++	if len(m.CompanionSignature) > 0 {
++		i -= len(m.CompanionSignature)
++		copy(dAtA[i:], m.CompanionSignature)
++		i = encodeVarintTypes(dAtA, i, uint64(len(m.CompanionSignature)))
++		i--
++		dAtA[i] = 0x42
++	}
+ 	if len(m.Signature) > 0 {
+ 		i -= len(m.Signature)
+ 		copy(dAtA[i:], m.Signature)
+@@ -2313,6 +2375,10 @@ func (m *Vote) Size() (n int) {
+ 	if l > 0 {
+ 		n += 1 + l + sovTypes(uint64(l))
+ 	}
++	l = len(m.CompanionSignature)
++	if l > 0 {
++		n += 1 + l + sovTypes(uint64(l))
++	}
+ 	return n
+ }
+ 
+@@ -2358,6 +2424,10 @@ func (m *CommitSig) Size() (n int) {
+ 	if l > 0 {
+ 		n += 1 + l + sovTypes(uint64(l))
+ 	}
++	l = len(m.CompanionSignature)
++	if l > 0 {
++		n += 1 + l + sovTypes(uint64(l))
++	}
+ 	return n
+ }
+ 
+@@ -2411,6 +2481,10 @@ func (m *ExtendedCommitSig) Size() (n int) {
+ 	if l > 0 {
+ 		n += 1 + l + sovTypes(uint64(l))
+ 	}
++	l = len(m.CompanionSignature)
++	if l > 0 {
++		n += 1 + l + sovTypes(uint64(l))
++	}
+ 	return n
+ }
+ 
+@@ -2440,6 +2514,10 @@ func (m *Proposal) Size() (n int) {
+ 	if l > 0 {
+ 		n += 1 + l + sovTypes(uint64(l))
+ 	}
++	l = len(m.CompanionSignature)
++	if l > 0 {
++		n += 1 + l + sovTypes(uint64(l))
++	}
+ 	return n
+ }
+ 
+@@ -3774,6 +3852,40 @@ func (m *Vote) Unmarshal(dAtA []byte) error {
+ 				m.ExtensionSignature = []byte{}
+ 			}
+ 			iNdEx = postIndex
++		case 11:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field CompanionSignature", wireType)
++			}
++			var byteLen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowTypes
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				byteLen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if byteLen < 0 {
++				return ErrInvalidLengthTypes
++			}
++			postIndex := iNdEx + byteLen
++			if postIndex < 0 {
++				return ErrInvalidLengthTypes
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			m.CompanionSignature = append(m.CompanionSignature[:0], dAtA[iNdEx:postIndex]...)
++			if m.CompanionSignature == nil {
++				m.CompanionSignature = []byte{}
++			}
++			iNdEx = postIndex
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipTypes(dAtA[iNdEx:])
+@@ -4099,6 +4211,40 @@ func (m *CommitSig) Unmarshal(dAtA []byte) error {
+ 				m.Signature = []byte{}
+ 			}
+ 			iNdEx = postIndex
++		case 5:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field CompanionSignature", wireType)
++			}
++			var byteLen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowTypes
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				byteLen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if byteLen < 0 {
++				return ErrInvalidLengthTypes
++			}
++			postIndex := iNdEx + byteLen
++			if postIndex < 0 {
++				return ErrInvalidLengthTypes
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			m.CompanionSignature = append(m.CompanionSignature[:0], dAtA[iNdEx:postIndex]...)
++			if m.CompanionSignature == nil {
++				m.CompanionSignature = []byte{}
++			}
++			iNdEx = postIndex
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipTypes(dAtA[iNdEx:])
+@@ -4492,6 +4638,40 @@ func (m *ExtendedCommitSig) Unmarshal(dAtA []byte) error {
+ 				m.ExtensionSignature = []byte{}
+ 			}
+ 			iNdEx = postIndex
++		case 7:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field CompanionSignature", wireType)
++			}
++			var byteLen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowTypes
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				byteLen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if byteLen < 0 {
++				return ErrInvalidLengthTypes
++			}
++			postIndex := iNdEx + byteLen
++			if postIndex < 0 {
++				return ErrInvalidLengthTypes
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			m.CompanionSignature = append(m.CompanionSignature[:0], dAtA[iNdEx:postIndex]...)
++			if m.CompanionSignature == nil {
++				m.CompanionSignature = []byte{}
++			}
++			iNdEx = postIndex
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipTypes(dAtA[iNdEx:])
+@@ -4718,6 +4898,40 @@ func (m *Proposal) Unmarshal(dAtA []byte) error {
+ 				m.Signature = []byte{}
+ 			}
+ 			iNdEx = postIndex
++		case 8:
++			if wireType != 2 {
++				return fmt.Errorf("proto: wrong wireType = %d for field CompanionSignature", wireType)
++			}
++			var byteLen int
++			for shift := uint(0); ; shift += 7 {
++				if shift >= 64 {
++					return ErrIntOverflowTypes
++				}
++				if iNdEx >= l {
++					return io.ErrUnexpectedEOF
++				}
++				b := dAtA[iNdEx]
++				iNdEx++
++				byteLen |= int(b&0x7F) << shift
++				if b < 0x80 {
++					break
++				}
++			}
++			if byteLen < 0 {
++				return ErrInvalidLengthTypes
++			}
++			postIndex := iNdEx + byteLen
++			if postIndex < 0 {
++				return ErrInvalidLengthTypes
++			}
++			if postIndex > l {
++				return io.ErrUnexpectedEOF
++			}
++			m.CompanionSignature = append(m.CompanionSignature[:0], dAtA[iNdEx:postIndex]...)
++			if m.CompanionSignature == nil {
++				m.CompanionSignature = []byte{}
++			}
++			iNdEx = postIndex
+ 		default:
+ 			iNdEx = preIndex
+ 			skippy, err := skipTypes(dAtA[iNdEx:])
+diff --git a/proto/tendermint/types/types.proto b/proto/tendermint/types/types.proto
+index 409a819..4d0b2fe 100644
+--- a/proto/tendermint/types/types.proto
++++ b/proto/tendermint/types/types.proto
+@@ -107,6 +107,7 @@ message Vote {
+   // consensus for the associated block.
+   // Only valid for precommit messages.
+   bytes extension_signature = 10;
++  bytes companion_signature = 11;
+ }
+ 
+ // Commit contains the evidence that a block was committed by a set of validators.
+@@ -129,6 +130,7 @@ message CommitSig {
+     (gogoproto.stdtime) = true
+   ];
+   bytes signature = 4;
++  bytes companion_signature = 5;
+ }
+ 
+ message ExtendedCommit {
+@@ -156,6 +158,7 @@ message ExtendedCommitSig {
+   bytes extension = 5;
+   // Vote extension signature
+   bytes extension_signature = 6;
++  bytes companion_signature = 7;
+ }
+ 
+ message Proposal {
+@@ -172,6 +175,7 @@ message Proposal {
+     (gogoproto.stdtime) = true
+   ];
+   bytes signature = 7;
++  bytes companion_signature = 8;
+ }
+ 
+ message SignedHeader {
+diff --git a/state/execution.go b/state/execution.go
+index b21acec..36697d8 100644
+--- a/state/execution.go
++++ b/state/execution.go
+@@ -138,6 +138,7 @@ func (blockExec *BlockExecutor) CreateProposalBlock(
+ 	evidence, evSize := blockExec.evpool.PendingEvidence(state.ConsensusParams.Evidence.MaxBytes)
+ 
+ 	// Fetch a limited amount of valid txs
++	maxBytes -= types.HybridCommitOverhead(state.ChainID, height-1, state.Validators.Size())
+ 	maxDataBytes := types.MaxDataBytes(maxBytes, evSize, state.Validators.Size())
+ 	maxReapBytes := maxDataBytes
+ 	if emptyMaxBytes {
+diff --git a/state/tx_filter.go b/state/tx_filter.go
+index 337a7a5..7d4ec97 100644
+--- a/state/tx_filter.go
++++ b/state/tx_filter.go
+@@ -12,6 +12,7 @@ func TxPreCheck(state State) mempl.PreCheckFunc {
+ 	if maxBytes == -1 {
+ 		maxBytes = int64(types.MaxBlockSizeBytes)
+ 	}
++	maxBytes -= types.HybridCommitOverhead(state.ChainID, state.LastBlockHeight, state.Validators.Size())
+ 	maxDataBytes := types.MaxDataBytesNoEvidence(
+ 		maxBytes,
+ 		state.Validators.Size(),
+diff --git a/types/block.go b/types/block.go
+index efdd4b6..b909338 100644
+--- a/types/block.go
++++ b/types/block.go
+@@ -608,10 +608,11 @@ var MaxCommitSigBytes = int64(MaxSignatureSize + 20 + 1 + 14 + maxCommitSigProto
+ 
+ // CommitSig is a part of the Vote included in a Commit.
+ type CommitSig struct {
+-	BlockIDFlag      BlockIDFlag `json:"block_id_flag"`
+-	ValidatorAddress Address     `json:"validator_address"`
+-	Timestamp        time.Time   `json:"timestamp"`
+-	Signature        []byte      `json:"signature"`
++	BlockIDFlag        BlockIDFlag `json:"block_id_flag"`
++	ValidatorAddress   Address     `json:"validator_address"`
++	Timestamp          time.Time   `json:"timestamp"`
++	Signature          []byte      `json:"signature"`
++	CompanionSignature []byte      `json:"companion_signature,omitempty"`
+ }
+ 
+ func MaxCommitBytes(valCount int) int64 {
+@@ -678,7 +679,7 @@ func (cs CommitSig) ValidateBasic() error {
+ 		if !cs.Timestamp.IsZero() {
+ 			return errors.New("time is present")
+ 		}
+-		if len(cs.Signature) != 0 {
++		if len(cs.Signature) != 0 || len(cs.CompanionSignature) != 0 {
+ 			return errors.New("signature is present")
+ 		}
+ 	default:
+@@ -692,6 +693,9 @@ func (cs CommitSig) ValidateBasic() error {
+ 		if len(cs.Signature) == 0 {
+ 			return errors.New("signature is missing")
+ 		}
++		if err := validateCompanionSize(cs.CompanionSignature); err != nil {
++			return err
++		}
+ 		if len(cs.Signature) > MaxSignatureSize {
+ 			return fmt.Errorf("signature is too big (max: %d)", MaxSignatureSize)
+ 		}
+@@ -707,10 +711,11 @@ func (cs *CommitSig) ToProto() *cmtproto.CommitSig {
+ 	}
+ 
+ 	return &cmtproto.CommitSig{
+-		BlockIdFlag:      cmtproto.BlockIDFlag(cs.BlockIDFlag),
+-		ValidatorAddress: cs.ValidatorAddress,
+-		Timestamp:        cs.Timestamp,
+-		Signature:        cs.Signature,
++		BlockIdFlag:        cmtproto.BlockIDFlag(cs.BlockIDFlag),
++		ValidatorAddress:   cs.ValidatorAddress,
++		Timestamp:          cs.Timestamp,
++		Signature:          cs.Signature,
++		CompanionSignature: cs.CompanionSignature,
+ 	}
+ }
+ 
+@@ -721,6 +726,7 @@ func (cs *CommitSig) FromProto(csp cmtproto.CommitSig) error {
+ 	cs.ValidatorAddress = csp.ValidatorAddress
+ 	cs.Timestamp = csp.Timestamp
+ 	cs.Signature = csp.Signature
++	cs.CompanionSignature = csp.CompanionSignature
+ 
+ 	return cs.ValidateBasic()
+ }
+@@ -826,6 +832,7 @@ func (ecs *ExtendedCommitSig) ToProto() *cmtproto.ExtendedCommitSig {
+ 		ValidatorAddress:   ecs.ValidatorAddress,
+ 		Timestamp:          ecs.Timestamp,
+ 		Signature:          ecs.Signature,
++		CompanionSignature: ecs.CompanionSignature,
+ 		Extension:          ecs.Extension,
+ 		ExtensionSignature: ecs.ExtensionSignature,
+ 	}
+@@ -839,6 +846,7 @@ func (ecs *ExtendedCommitSig) FromProto(ecsp cmtproto.ExtendedCommitSig) error {
+ 	ecs.ValidatorAddress = ecsp.ValidatorAddress
+ 	ecs.Timestamp = ecsp.Timestamp
+ 	ecs.Signature = ecsp.Signature
++	ecs.CompanionSignature = ecsp.CompanionSignature
+ 	ecs.Extension = ecsp.Extension
+ 	ecs.ExtensionSignature = ecsp.ExtensionSignature
+ 
+@@ -882,14 +890,15 @@ func (commit *Commit) Clone() *Commit {
+ func (commit *Commit) GetVote(valIdx int32) *Vote {
+ 	commitSig := commit.Signatures[valIdx]
+ 	return &Vote{
+-		Type:             cmtproto.PrecommitType,
+-		Height:           commit.Height,
+-		Round:            commit.Round,
+-		BlockID:          commitSig.BlockID(commit.BlockID),
+-		Timestamp:        commitSig.Timestamp,
+-		ValidatorAddress: commitSig.ValidatorAddress,
+-		ValidatorIndex:   valIdx,
+-		Signature:        commitSig.Signature,
++		Type:               cmtproto.PrecommitType,
++		Height:             commit.Height,
++		Round:              commit.Round,
++		BlockID:            commitSig.BlockID(commit.BlockID),
++		Timestamp:          commitSig.Timestamp,
++		ValidatorAddress:   commitSig.ValidatorAddress,
++		ValidatorIndex:     valIdx,
++		Signature:          commitSig.Signature,
++		CompanionSignature: commitSig.CompanionSignature,
+ 	}
+ }
+ 
+@@ -1166,6 +1175,7 @@ func (ec *ExtendedCommit) GetExtendedVote(valIndex int32) *Vote {
+ 		ValidatorAddress:   ecs.ValidatorAddress,
+ 		ValidatorIndex:     valIndex,
+ 		Signature:          ecs.Signature,
++		CompanionSignature: ecs.CompanionSignature,
+ 		Extension:          ecs.Extension,
+ 		ExtensionSignature: ecs.ExtensionSignature,
+ 	}
+diff --git a/types/hybrid.go b/types/hybrid.go
+new file mode 100644
+index 0000000..0355289
+--- /dev/null
++++ b/types/hybrid.go
+@@ -0,0 +1,146 @@
++package types
++
++import (
++	"bytes"
++	"crypto/sha256"
++	"encoding/hex"
++	"encoding/json"
++	"fmt"
++	"io"
++	"os"
++	"sync"
++
++	"github.com/cometbft/cometbft/crypto"
++	"github.com/cometbft/cometbft/crypto/ed25519"
++	"github.com/cometbft/cometbft/crypto/mldsa65"
++)
++
++type CompanionRegistration struct {
++	Primary       ed25519.PubKey `json:"primary"`
++	Companion     mldsa65.PubKey `json:"companion"`
++	Authorization []byte         `json:"authorization"`
++	Possession    []byte         `json:"possession"`
++}
++
++// SignBytes binds enrollment to one transition and both public keys.
++func (r CompanionRegistration) SignBytes(chainID string, height int64) []byte {
++	return []byte(fmt.Sprintf("cometbft/hybrid-enrollment/v1/%q/%d/%X/%X",
++		chainID, height, r.Primary.Bytes(), r.Companion.Bytes()))
++}
++
++// HybridCheckpoint contains only public enrollment proofs for a fixed committee.
++type HybridCheckpoint struct {
++	ChainID       string                  `json:"chain_id"`
++	Height        int64                   `json:"height"`
++	Registrations []CompanionRegistration `json:"registrations"`
++}
++
++type hybridPolicy struct {
++	digest string
++	height int64
++	keys   map[string]mldsa65.PubKey
++}
++
++// Policies are immutable after installation. A light client can install several
++// independent chains in the same process without changing another chain's rules.
++var hybridPolicies sync.Map // chain ID -> *hybridPolicy
++
++// LoadHybridCheckpoint verifies a separately trusted SHA-256 and installs the
++// public policy for this chain. Call before starting consensus or verifying headers.
++func LoadHybridCheckpoint(chainID, path, digest string) error {
++	rawDigest, err := hex.DecodeString(digest)
++	if err != nil || len(rawDigest) != sha256.Size || digest != hex.EncodeToString(rawDigest) {
++		return fmt.Errorf("hybrid checkpoint requires a lowercase SHA-256 pin")
++	}
++	file, err := os.Open(path)
++	if err != nil {
++		return fmt.Errorf("open hybrid checkpoint: %w", err)
++	}
++	defer file.Close()
++	const maxSize = 16 << 20
++	data, err := io.ReadAll(io.LimitReader(file, maxSize+1))
++	if err != nil {
++		return err
++	}
++	if len(data) > maxSize {
++		return fmt.Errorf("hybrid checkpoint exceeds %d bytes", maxSize)
++	}
++	actual := sha256.Sum256(data)
++	if !bytes.Equal(actual[:], rawDigest) {
++		return fmt.Errorf("hybrid checkpoint SHA-256 mismatch")
++	}
++	if old, ok := hybridPolicies.Load(chainID); ok && old.(*hybridPolicy).digest == digest {
++		return nil
++	}
++	var doc HybridCheckpoint
++	decoder := json.NewDecoder(bytes.NewReader(data))
++	decoder.DisallowUnknownFields()
++	if err := decoder.Decode(&doc); err != nil {
++		return fmt.Errorf("decode hybrid checkpoint: %w", err)
++	}
++	if err := decoder.Decode(new(any)); err != io.EOF {
++		return fmt.Errorf("trailing hybrid checkpoint data")
++	}
++	if chainID == "" || len(chainID) > MaxChainIDLen || doc.ChainID != chainID {
++		return fmt.Errorf("hybrid checkpoint chain ID does not match %q", chainID)
++	}
++	if doc.Height < 1 || len(doc.Registrations) == 0 {
++		return fmt.Errorf("hybrid checkpoint needs positive activation height and enrollments")
++	}
++	next := &hybridPolicy{digest: digest, height: doc.Height, keys: make(map[string]mldsa65.PubKey)}
++	used := make(map[string]bool)
++	for _, r := range doc.Registrations {
++		if len(r.Primary) != ed25519.PubKeySize || len(r.Companion.Bytes()) != mldsa65.PubKeySize {
++			return fmt.Errorf("invalid enrollment key")
++		}
++		msg := r.SignBytes(chainID, doc.Height)
++		if !r.Primary.VerifySignature(msg, r.Authorization) || !r.Companion.VerifySignature(msg, r.Possession) {
++			return fmt.Errorf("invalid enrollment proof")
++		}
++		address, key := r.Primary.Address().String(), string(r.Companion.Bytes())
++		if _, exists := next.keys[address]; exists || used[key] {
++			return fmt.Errorf("duplicate enrollment key")
++		}
++		next.keys[address], used[key] = r.Companion, true
++	}
++	old, _ := hybridPolicies.LoadOrStore(chainID, next)
++	if old.(*hybridPolicy).digest != digest {
++		return fmt.Errorf("conflicting hybrid checkpoint for %q", chainID)
++	}
++	return nil
++}
++
++func HybridActive(chainID string, height int64) bool {
++	policy, ok := hybridPolicies.Load(chainID)
++	return ok && height >= policy.(*hybridPolicy).height
++}
++
++// VerifyCompanion checks the second signature over the original sign bytes.
++func VerifyCompanion(chainID string, height int64, primary crypto.PubKey, msg, sig []byte) bool {
++	if !HybridActive(chainID, height) {
++		return len(sig) == 0
++	}
++	if primary == nil || primary.Type() != ed25519.KeyType || len(sig) != mldsa65.SignatureSize {
++		return false
++	}
++	policy, _ := hybridPolicies.Load(chainID)
++	key, ok := policy.(*hybridPolicy).keys[primary.Address().String()]
++	return ok && key.VerifySignature(msg, sig)
++}
++
++func validateCompanionSize(sig []byte) error {
++	if len(sig) != 0 && len(sig) != mldsa65.SignatureSize {
++		return fmt.Errorf("invalid companion signature size %d", len(sig))
++	}
++	return nil
++}
++
++// HybridCommitOverhead reserves the additional wire space per validator.
++// MaxCommitBytes already budgets an ML-DSA-sized primary signature.
++// The extra Ed25519 field needs one tag, one length byte and 64 bytes.
++func HybridCommitOverhead(chainID string, height int64, validators int) int64 {
++	if HybridActive(chainID, height) {
++		return int64(validators) * (2 + ed25519.SignatureSize)
++	}
++	return 0
++}
+diff --git a/types/hybrid_test.go b/types/hybrid_test.go
+new file mode 100644
+index 0000000..f6673a0
+--- /dev/null
++++ b/types/hybrid_test.go
+@@ -0,0 +1,102 @@
++package types
++
++import (
++	"crypto/sha256"
++	"encoding/json"
++	"fmt"
++	"os"
++	"path/filepath"
++	"testing"
++	"time"
++
++	"github.com/cometbft/cometbft/crypto/ed25519"
++	"github.com/cometbft/cometbft/crypto/mldsa65"
++	p "github.com/cometbft/cometbft/proto/tendermint/types"
++	"github.com/stretchr/testify/require"
++)
++
++func TestHybridVoteBinding(t *testing.T) {
++	// Exercise all vote shapes on both sides of a height boundary.
++	primary := ed25519.GenPrivKey()
++	companion, err := mldsa65.GenPrivKey()
++	require.NoError(t, err)
++	chain := t.Name()
++	const activation = 4
++	hybridPolicies.Store(chain, &hybridPolicy{height: activation, keys: map[string]mldsa65.PubKey{primary.PubKey().Address().String(): companion.PubKey().(mldsa65.PubKey)}})
++	t.Cleanup(func() { hybridPolicies.Delete(chain) })
++	for _, kind := range []p.SignedMsgType{p.PrevoteType, p.PrecommitType} {
++		for _, block := range []BlockID{{}, makeBlockIDRandom()} {
++			v := &Vote{Type: kind, Height: activation, BlockID: block, Timestamp: time.Now().UTC(), ValidatorAddress: primary.PubKey().Address()}
++			msg := VoteSignBytes(chain, v.ToProto())
++			v.Signature, err = primary.Sign(msg)
++			require.NoError(t, err)
++			require.Error(t, v.Verify(chain, primary.PubKey()))
++			v.CompanionSignature, err = companion.Sign(msg)
++			require.NoError(t, err)
++			require.NoError(t, v.Verify(chain, primary.PubKey()))
++			v.Round++
++			v.Signature, err = primary.Sign(VoteSignBytes(chain, v.ToProto()))
++			require.NoError(t, err)
++			require.Error(t, v.Verify(chain, primary.PubKey()))
++			v.Height--
++			v.Signature, err = primary.Sign(VoteSignBytes(chain, v.ToProto()))
++			require.NoError(t, err)
++			require.Error(t, v.Verify(chain, primary.PubKey()))
++			v.CompanionSignature = nil
++			require.NoError(t, v.Verify(chain, primary.PubKey()))
++		}
++	}
++}
++
++func TestHybridCheckpoint(t *testing.T) {
++	primary := ed25519.GenPrivKey()
++	companion, err := mldsa65.GenPrivKey()
++	require.NoError(t, err)
++	chain := t.Name()
++	t.Cleanup(func() { hybridPolicies.Delete(chain) })
++	reg := CompanionRegistration{Primary: primary.PubKey().(ed25519.PubKey), Companion: companion.PubKey().(mldsa65.PubKey)}
++	msg := reg.SignBytes(chain, 8)
++	reg.Authorization, err = primary.Sign(msg)
++	require.NoError(t, err)
++	reg.Possession, err = companion.Sign(msg)
++	require.NoError(t, err)
++	good := HybridCheckpoint{ChainID: chain, Height: 8, Registrations: []CompanionRegistration{reg}}
++	path := filepath.Join(t.TempDir(), "checkpoint.json")
++	install := func(doc HybridCheckpoint) error {
++		raw, err := json.Marshal(doc)
++		require.NoError(t, err)
++		require.NoError(t, os.WriteFile(path, raw, 0600))
++		return LoadHybridCheckpoint(chain, path, fmt.Sprintf("%x", sha256.Sum256(raw)))
++	}
++	for _, edit := range []func(*HybridCheckpoint){
++		func(d *HybridCheckpoint) { d.Height++ },
++		func(d *HybridCheckpoint) { d.ChainID = "another-chain" },
++		func(d *HybridCheckpoint) { d.Registrations = nil },
++		func(d *HybridCheckpoint) { d.Registrations = append(d.Registrations, reg) },
++		func(d *HybridCheckpoint) { d.Registrations[0].Possession = nil },
++		func(d *HybridCheckpoint) { d.Registrations[0].Authorization = nil },
++	} {
++		doc := good
++		doc.Registrations = []CompanionRegistration{reg}
++		edit(&doc)
++		require.Error(t, install(doc))
++		require.False(t, HybridActive(chain, 8))
++	}
++	require.NoError(t, install(good))
++	require.NoError(t, install(good))
++	require.False(t, HybridActive(chain, 7))
++	require.True(t, HybridActive(chain, 8))
++	require.False(t, HybridActive("legacy-elsewhere", 8))
++	// Another independently valid enrollment of the same keys cannot replace
++	// the installed schedule for an active chain in this process.
++	next := good
++	next.Height++
++	msg = reg.SignBytes(chain, next.Height)
++	reg.Authorization, err = primary.Sign(msg)
++	require.NoError(t, err)
++	reg.Possession, err = companion.Sign(msg)
++	require.NoError(t, err)
++	next.Registrations = []CompanionRegistration{reg}
++	require.ErrorContains(t, install(next), "conflicting hybrid checkpoint")
++	require.True(t, HybridActive(chain, 8))
++}
+diff --git a/types/proposal.go b/types/proposal.go
+index b66a0d6..58ac8cc 100644
+--- a/types/proposal.go
++++ b/types/proposal.go
+@@ -23,13 +23,14 @@ var (
+ // a so-called Proof-of-Lock (POL) round, as noted in the POLRound.
+ // If POLRound >= 0, then BlockID corresponds to the block that is locked in POLRound.
+ type Proposal struct {
+-	Type      cmtproto.SignedMsgType
+-	Height    int64     `json:"height"`
+-	Round     int32     `json:"round"`     // there can not be greater than 2_147_483_647 rounds
+-	POLRound  int32     `json:"pol_round"` // -1 if null.
+-	BlockID   BlockID   `json:"block_id"`
+-	Timestamp time.Time `json:"timestamp"`
+-	Signature []byte    `json:"signature"`
++	Type               cmtproto.SignedMsgType
++	Height             int64     `json:"height"`
++	Round              int32     `json:"round"`     // there can not be greater than 2_147_483_647 rounds
++	POLRound           int32     `json:"pol_round"` // -1 if null.
++	BlockID            BlockID   `json:"block_id"`
++	Timestamp          time.Time `json:"timestamp"`
++	Signature          []byte    `json:"signature"`
++	CompanionSignature []byte    `json:"companion_signature,omitempty"`
+ }
+ 
+ // NewProposal returns a new Proposal.
+@@ -73,6 +74,9 @@ func (p *Proposal) ValidateBasic() error {
+ 		return errors.New("signature is missing")
+ 	}
+ 
++	if err := validateCompanionSize(p.CompanionSignature); err != nil {
++		return err
++	}
+ 	if len(p.Signature) > MaxSignatureSize {
+ 		return fmt.Errorf("signature is too big (max: %d)", MaxSignatureSize)
+ 	}
+@@ -147,6 +151,7 @@ func (p *Proposal) ToProto() *cmtproto.Proposal {
+ 	pb.PolRound = p.POLRound
+ 	pb.Timestamp = p.Timestamp
+ 	pb.Signature = p.Signature
++	pb.CompanionSignature = p.CompanionSignature
+ 
+ 	return pb
+ }
+@@ -172,6 +177,7 @@ func ProposalFromProto(pp *cmtproto.Proposal) (*Proposal, error) {
+ 	p.POLRound = pp.PolRound
+ 	p.Timestamp = pp.Timestamp
+ 	p.Signature = pp.Signature
++	p.CompanionSignature = pp.CompanionSignature
+ 
+ 	return p, p.ValidateBasic()
+ }
+diff --git a/types/validation.go b/types/validation.go
+index 4211903..3f99886 100644
+--- a/types/validation.go
++++ b/types/validation.go
+@@ -322,6 +322,9 @@ func verifyCommitBatch(
+ 
+ 		// Validate signature.
+ 		voteSignBytes := commit.VoteSignBytes(chainID, int32(idx))
++		if !VerifyCompanion(chainID, commit.Height, val.PubKey, voteSignBytes, commitSig.CompanionSignature) {
++			return fmt.Errorf("invalid companion signature at index %d", idx)
++		}
+ 
+ 		cacheHit := false
+ 		if verifiedSignatureCache != nil {
+@@ -468,6 +471,9 @@ func verifyCommitSingle(
+ 		}
+ 
+ 		voteSignBytes = commit.VoteSignBytes(chainID, int32(idx))
++		if !VerifyCompanion(chainID, commit.Height, val.PubKey, voteSignBytes, commitSig.CompanionSignature) {
++			return fmt.Errorf("invalid companion signature at index %d", idx)
++		}
+ 
+ 		cacheKey, cacheHit := "", false
+ 		if verifiedSignatureCache != nil {
+diff --git a/types/vote.go b/types/vote.go
+index 7ea9930..ea47784 100644
+--- a/types/vote.go
++++ b/types/vote.go
+@@ -70,6 +70,7 @@ type Vote struct {
+ 	ValidatorAddress   Address                `json:"validator_address"`
+ 	ValidatorIndex     int32                  `json:"validator_index"`
+ 	Signature          []byte                 `json:"signature"`
++	CompanionSignature []byte                 `json:"companion_signature,omitempty"`
+ 	Extension          []byte                 `json:"extension"`
+ 	ExtensionSignature []byte                 `json:"extension_signature"`
+ }
+@@ -97,6 +98,7 @@ func VoteFromProto(pv *cmtproto.Vote) (*Vote, error) {
+ 		ValidatorAddress:   pv.ValidatorAddress,
+ 		ValidatorIndex:     pv.ValidatorIndex,
+ 		Signature:          pv.Signature,
++		CompanionSignature: pv.CompanionSignature,
+ 		Extension:          pv.Extension,
+ 		ExtensionSignature: pv.ExtensionSignature,
+ 	}, nil
+@@ -119,10 +121,11 @@ func (vote *Vote) CommitSig() CommitSig {
+ 	}
+ 
+ 	return CommitSig{
+-		BlockIDFlag:      blockIDFlag,
+-		ValidatorAddress: vote.ValidatorAddress,
+-		Timestamp:        vote.Timestamp,
+-		Signature:        vote.Signature,
++		BlockIDFlag:        blockIDFlag,
++		ValidatorAddress:   vote.ValidatorAddress,
++		Timestamp:          vote.Timestamp,
++		Signature:          vote.Signature,
++		CompanionSignature: vote.CompanionSignature,
+ 	}
+ }
+ 
+@@ -225,7 +228,8 @@ func (vote *Vote) verifyAndReturnProto(chainID string, pubKey crypto.PubKey) (*c
+ 		return nil, ErrVoteInvalidValidatorAddress
+ 	}
+ 	v := vote.ToProto()
+-	if !pubKey.VerifySignature(VoteSignBytes(chainID, v), vote.Signature) {
++	signBytes := VoteSignBytes(chainID, v)
++	if !pubKey.VerifySignature(signBytes, vote.Signature) || !VerifyCompanion(chainID, vote.Height, pubKey, signBytes, vote.CompanionSignature) {
+ 		return nil, ErrVoteInvalidSignature
+ 	}
+ 	return v, nil
+@@ -317,6 +321,9 @@ func (vote *Vote) ValidateBasic() error {
+ 		return errors.New("signature is missing")
+ 	}
+ 
++	if err := validateCompanionSize(vote.CompanionSignature); err != nil {
++		return err
++	}
+ 	if len(vote.Signature) > MaxSignatureSize {
+ 		return fmt.Errorf("signature is too big (max: %d)", MaxSignatureSize)
+ 	}
+@@ -388,6 +395,7 @@ func (vote *Vote) ToProto() *cmtproto.Vote {
+ 		ValidatorAddress:   vote.ValidatorAddress,
+ 		ValidatorIndex:     vote.ValidatorIndex,
+ 		Signature:          vote.Signature,
++		CompanionSignature: vote.CompanionSignature,
+ 		Extension:          vote.Extension,
+ 		ExtensionSignature: vote.ExtensionSignature,
+ 	}
+@@ -425,6 +433,7 @@ func SignAndCheckVote(
+ 		return true, err
+ 	}
+ 	vote.Signature = v.Signature
++	vote.CompanionSignature = v.CompanionSignature
+ 
+ 	isPrecommit := vote.Type == cmtproto.PrecommitType
+ 	if !isPrecommit && extensionsEnabled {

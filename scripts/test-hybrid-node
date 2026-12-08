@@ -1,0 +1,158 @@
+#!/usr/bin/env python3
+"""Run a disposable Pledge application through hybrid activation and restart."""
+import argparse
+import base64
+from contextlib import contextmanager
+import hashlib
+import json
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+from urllib.request import urlopen
+
+
+def endpoint():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return f"tcp://127.0.0.1:{sock.getsockname()[1]}"
+
+
+def run(args, directory):
+    daemon, tool = args.pledged.resolve(), args.tool.resolve()
+    old = args.baseline.resolve() if args.baseline else daemon
+    chain = "pledge-hybrid-smoke"
+    activation = 36 if args.baseline else 4
+    home = Path(directory)
+    rpc, p2p = endpoint(), endpoint()
+    while p2p == rpc:
+        p2p = endpoint()
+
+    def cli(binary, *arguments):
+        proc = subprocess.run([binary, *arguments, "--home", home], capture_output=True, text=True)
+        if proc.returncode:
+            raise RuntimeError(f"{arguments[0]} failed: {proc.stderr[-2400:]}")
+        return proc.stdout.strip()
+
+    cli(old, "init", "validator", "--chain-id", chain)
+    cli(old, "keys", "add", "test", "--keyring-backend", "test")
+    account = cli(old, "keys", "show", "test", "-a", "--keyring-backend", "test")
+    cli(old, "genesis", "add-genesis-account", account, "300000000uluna")
+    cli(old, "genesis", "gentx", "test", "100000000uluna", "--keyring-backend", "test", "--chain-id", chain)
+    cli(old, "genesis", "collect-gentxs")
+    config = home / "config"
+    genesis_file = config / "genesis.json"
+    gen = json.loads(genesis_file.read_bytes())
+    gen["app_state"]["gov"]["params"].update(voting_period="6s", expedited_voting_period="3s")
+    genesis_file.write_text(json.dumps(gen))
+    reg = home / "public-registration.json"
+    checkpoint = config / "hybrid-checkpoint.json"
+    target = ["-chain-id", chain, "-height", str(activation)]
+    subprocess.run([tool, "enroll", *target, "-config", config, "-out", reg], check=True)
+    subprocess.run([tool, "assemble", *target, "-out", checkpoint, reg], check=True)
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+
+    toml = config / "config.toml"
+    text = toml.read_text().replace('timeout_commit = "5s"', 'timeout_commit = "1s"').replace('pprof_laddr = "localhost:6060"', 'pprof_laddr = ""')
+    toml.write_text(text)
+
+    def hybrid_config():
+        contents = toml.read_text()
+        setting = 'hybrid_checkpoint_sha256 = ""'
+        if setting not in contents:
+            contents = setting + "\n" + contents
+        contents = contents.replace(setting, f'hybrid_checkpoint_sha256 = "{digest}"')
+        toml.write_text(contents.replace('priv_validator_key_file = "config/priv_validator_key.json"', 'priv_validator_key_file = "config/priv_validator_key_refs.json"'))
+
+    def result(path):
+        with urlopen(rpc.replace("tcp:", "http:") + "/" + path, timeout=2) as response:
+            return json.load(response).get("result")
+
+    @contextmanager
+    def node(binary):
+        with tempfile.TemporaryFile("w+") as log:
+            proc = subprocess.Popen([binary, "start", "--home", home, "--rpc.laddr", rpc, "--p2p.laddr", p2p,
+                                     "--p2p.pex=false", "--api.enable=false", "--grpc.enable=false",
+                                     "--grpc-web.enable=false", "--minimum-gas-prices", "0uluna"],
+                                    stdout=log, stderr=subprocess.STDOUT)
+            def wait(check):
+                deadline = time.monotonic() + 100
+                while time.monotonic() < deadline:
+                    try:
+                        value = check()
+                        if value:
+                            return value
+                    except OSError:
+                        pass
+                    if proc.poll() is not None:
+                        break
+                    time.sleep(.25)
+                log.seek(0)
+                raise RuntimeError(log.read()[-3000:])
+            try:
+                yield proc, wait
+            finally:
+                if proc.poll() is None:
+                    proc.send_signal(signal.SIGTERM)
+                    proc.wait(timeout=30)
+
+    def bank(binary):
+        return json.loads(cli(binary, "q", "bank", "balances", account, "--node", rpc, "-o", "json"))["balances"]
+
+    if args.baseline:
+        with node(old) as (proc, wait):
+            wait(lambda: result("block?height=1"))
+            plan = {"name": "v3.0", "height": str(activation - 1), "info": json.dumps({"hybrid_checkpoint_sha256": digest})}
+            gov = json.loads(cli(old, "q", "auth", "module-account", "gov", "--node", rpc, "-o", "json"))
+            module_account = gov["account"].get("value", gov["account"])
+            authority = module_account.get("base_account", module_account).get("address")
+            if not authority:
+                raise ValueError(f"cannot find governance module address: {gov}")
+            proposal = home / "proposal.json"
+            proposal.write_text(json.dumps({
+                "messages": [{"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": authority, "plan": plan}],
+                "metadata": "", "deposit": "10000000uluna", "title": "Pledge v3.0",
+                "summary": "Activate the approved hybrid committee", "expedited": False}))
+            for arguments in (["submit-proposal", proposal], ["vote", "1", "yes"]):
+                tx = json.loads(cli(old, "tx", "gov", *arguments, "--from", "test", "--keyring-backend", "test",
+                                    "--node", rpc, "--chain-id", chain, "--gas", "8000000", "-y", "-o", "json"))
+                if tx["code"]:
+                    raise ValueError(tx["raw_log"])
+                included = wait(lambda: result("tx?hash=0x" + tx["txhash"]))
+                if included["tx_result"]["code"]:
+                    raise ValueError(included["tx_result"]["log"])
+            wait(lambda: (home / "data/upgrade-info.json").exists())
+            if json.loads((home / "data/upgrade-info.json").read_text())["name"] != "v3.0":
+                raise ValueError("unexpected upgrade halt")
+
+    hybrid_config()
+    with node(daemon) as (_, wait):
+        before = wait(lambda: result(f"commit?height={activation - 1}"))["signed_header"]["commit"]
+        after = wait(lambda: result(f"commit?height={activation}"))["signed_header"]["commit"]
+        assert len(base64.b64decode(before["signatures"][0]["signature"])) == 64
+        assert not before["signatures"][0].get("companion_signature")
+        for name, size in (("signature", 64), ("companion_signature", 3309)):
+            assert len(base64.b64decode(after["signatures"][0][name])) == size
+        balances = bank(daemon)
+        assert balances
+        if args.baseline:
+            applied = json.loads(cli(daemon, "q", "upgrade", "applied", "v3.0", "--node", rpc, "-o", "json"))
+            assert int(applied["height"]) == activation - 1
+    with node(daemon) as (_, wait):
+        block = wait(lambda: result(f"block?height={activation + 2}"))
+        assert int(block["block"]["header"]["height"]) == activation + 2
+        assert result(f"commit?height={activation}")["signed_header"]["commit"] == after
+        assert bank(daemon) == balances
+    print(json.dumps({"chain_id": chain, "paired_from": activation, "restarted_height": activation + 2,
+                      "scheduled_upgrade": bool(args.baseline), "bank_query": "passed"}))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("pledged", type=Path)
+    parser.add_argument("tool", type=Path)
+    parser.add_argument("--baseline", type=Path, help="test a governance-scheduled transition from a v2.23 binary")
+    with tempfile.TemporaryDirectory(prefix="pledge-hybrid-smoke-") as directory:
+        run(parser.parse_args(), directory)
