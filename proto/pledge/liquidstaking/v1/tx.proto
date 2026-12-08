@@ -11,6 +11,8 @@ service Msg {
   option (cosmos.msg.v1.service) = true;
   rpc Stake(MsgStake) returns (MsgStakeResponse);
   rpc SetParams(MsgSetParams) returns (MsgSetParamsResponse);
+  rpc AddValidator(MsgAddValidator) returns (MsgAddValidatorResponse);
+  rpc RemoveValidator(MsgRemoveValidator) returns (MsgRemoveValidatorResponse);
 }
 
 message ValidatorWeight {
@@ -18,7 +20,7 @@ message ValidatorWeight {
   uint32 weight = 2;
 }
 
-// Targets become immutable when first configured. Governance can pause deposits.
+// Governance configures issuance and manages the weighted validator roster.
 message Params {
   bool enabled = 1;
   repeated ValidatorWeight targets = 2 [(gogoproto.nullable) = false];
@@ -52,3 +54,18 @@ message QueryParamsResponse {
   Params params = 1 [(gogoproto.nullable) = false];
   string pool_address = 2;
 }
+
+message MsgAddValidator {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  string validator = 2;
+  uint32 weight = 3;
+}
+message MsgAddValidatorResponse {}
+
+message MsgRemoveValidator {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1;
+  string validator = 2;
+}
+message MsgRemoveValidatorResponse {}

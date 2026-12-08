@@ -18,7 +18,10 @@ from urllib.request import urlopen
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
 parser.add_argument("sizes", type=int, nargs="+", help="full active set sizes to exercise")
+parser.add_argument("--rotate", action="store_true", help="also vote to replace a funded target (3..32 validators)")
 args = parser.parse_args()
+if args.rotate and any(not 3 <= n <= 32 for n in args.sizes):
+    parser.error("--rotate needs 3..32 validators")
 binary = args.binary.resolve()
 deposit = 100_000_000
 block_gas = 100_000_000
@@ -93,7 +96,10 @@ def trial(home, count):
     bonded_pool = address(hashlib.sha256(b"bonded_tokens_pool").digest()[:20], "Acc")
     bank["balances"].append({"address": bonded_pool, "coins": [coin(total_bond)]})
     bank["supply"] = [coin(1_000_000_000_000 + total_bond)]
-    state["liquidstaking"] = {"enabled": True, "targets": roster}
+    targets = roster[:-1] if args.rotate else roster
+    if args.rotate:
+        state["gov"]["params"].update(voting_period="6s", expedited_voting_period="3s")
+    state["liquidstaking"] = {"enabled": True, "targets": targets}
     genesis["consensus"]["params"]["block"].update(max_gas=str(block_gas), max_bytes="1000000")
     genesis["consensus"]["params"]["evidence"]["max_bytes"] = "100000"
     path.write_text(json.dumps(genesis))
@@ -142,9 +148,9 @@ def trial(home, count):
         assert tx["tx_result"]["code"] == 0, tx["tx_result"]["log"]
         return {"gas": int(tx["tx_result"]["gas_used"]), "height": int(tx["height"]), "tx": result["txhash"]}
 
-    def positions(pool):
+    def positions(pool, expected):
         rows = query("staking", "delegations", pool, "--page-limit", "200")["delegation_responses"]
-        assert {row["delegation"]["validator_address"] for row in rows} == {r["validator"] for r in roster}
+        assert {row["delegation"]["validator_address"] for row in rows} == {r["validator"] for r in expected}
         return [int(row["balance"]["amount"]) for row in rows]
 
     try:
@@ -152,22 +158,60 @@ def trial(home, count):
         assert int(rpc_get("validators?per_page=1")["total"]) == count
         pool = query("liquidstaking", "params")["pool_address"]
         first = stake(100_000_000_000)
-        initial = positions(pool)
+        initial = positions(pool, targets)
         assert sum(initial) == deposit and max(initial) - min(initial) <= 1
         # The first fee creates real distribution rewards at every target in the following blocks.
         wait(lambda: int(rpc_get("status")["sync_info"]["latest_block_height"]) >= first["height"] + 3)
         rewards = query("distribution", "rewards", pool)["rewards"]
         assert {r["validator_address"] for r in rewards if any(c.endswith("uluna") and
-                Decimal(c.removesuffix("uluna")) >= 1 for c in r["reward"])} == {r["validator"] for r in roster}
+                Decimal(c.removesuffix("uluna")) >= 1 for c in r["reward"])} == {r["validator"] for r in targets}
         second = stake(0)
-        amounts = positions(pool)
+        amounts = positions(pool, targets)
         compounded = sum(amounts) - 2 * deposit
         assert compounded > 0 and max(amounts) - min(amounts) <= 2
         supply = int(query("bank", "total-supply-of", "uxluna")["amount"]["amount"])
         balance = int(query("bank", "balance", wallet, "uxluna")["balance"]["amount"])
         assert deposit < supply < 2 * deposit and balance == supply
-        return {"validators": count, "block_gas": block_gas, "first": first, "reward_bearing": second,
+        result = {"validators": count, "block_gas": block_gas, "first": first, "reward_bearing": second,
                 "compounded_uluna": compounded, "uxluna_supply": supply}
+        if args.rotate:
+            # Add a previously unused validator, then remove a funded original target.
+            source, newcomer = targets[0], roster[-1]
+            authority = address(hashlib.sha256(b"gov").digest()[:20], "Acc")
+            def gov_tx(*args):
+                response = json.loads(cli("tx", "gov", *args, "--node", endpoint, "--chain-id", chain,
+                                          "--from", "depositor", "--keyring-backend", "test",
+                                          "--gas", "10000000", "-y", "-o", "json"))
+                assert response["code"] == 0, response["raw_log"]
+                tx = wait(lambda: rpc_get("tx?hash=0x" + response["txhash"]))
+                assert tx["tx_result"]["code"] == 0, tx["tx_result"]["log"]
+                return response["txhash"]
+            messages = [{"@type": "/pledge.liquidstaking.v1.MsgAddValidator", "authority": authority,
+                         "validator": newcomer["validator"], "weight": 1},
+                        {"@type": "/pledge.liquidstaking.v1.MsgRemoveValidator", "authority": authority,
+                         "validator": source["validator"]}]
+            proposal = home / "rotate.json"
+            proposal.write_text(json.dumps({"messages": messages, "metadata": "", "deposit": "10000000uluna",
+                                            "title": "Rotate xLUNA validator", "summary": "Replace one funded target",
+                                            "expedited": False}))
+            result["proposal_tx"] = gov_tx("submit-proposal", proposal)
+            gov_tx("vote", "1", "yes")
+            def passed():
+                status = query("gov", "proposal", "1")["proposal"]["status"]
+                if status in ("PROPOSAL_STATUS_FAILED", "PROPOSAL_STATUS_REJECTED"):
+                    raise ValueError(query("gov", "proposal", "1"))
+                return status == "PROPOSAL_STATUS_PASSED"
+            wait(passed)
+            expected = targets[1:] + [newcomer]
+            current = query("liquidstaking", "params")["params"]
+            assert current["enabled"] and sorted(t["validator"] for t in current["targets"]) == sorted(t["validator"] for t in expected)
+            # The entire pool is already rebalanced before anyone makes a new deposit.
+            rotated = positions(pool, expected)
+            assert sum(rotated) >= sum(amounts) and max(rotated) - min(rotated) <= 2
+            assert int(query("bank", "total-supply-of", "uxluna")["amount"]["amount"]) == supply
+            result["after_rotation"] = stake(0)
+            assert min(positions(pool, expected)) > 0
+        return result
     finally:
         if proc.poll() is None:
             proc.send_signal(signal.SIGTERM)

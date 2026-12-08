@@ -34,7 +34,7 @@ func (AppModuleBasic) RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 	c.RegisterConcrete(&MsgSetParams{}, "pledge/MsgSetLiquidStakingParams", nil)
 }
 func (AppModuleBasic) RegisterInterfaces(r codectypes.InterfaceRegistry) {
-	r.RegisterImplementations((*sdk.Msg)(nil), &MsgStake{}, &MsgSetParams{})
+	r.RegisterImplementations((*sdk.Msg)(nil), &MsgStake{}, &MsgSetParams{}, &MsgAddValidator{}, &MsgRemoveValidator{})
 	msgservice.RegisterMsgServiceDesc(r, &_Msg_serviceDesc)
 }
 func (AppModuleBasic) DefaultGenesis(c codec.JSONCodec) json.RawMessage {
@@ -71,7 +71,7 @@ func (m AppModule) RegisterServices(c module.Configurator) {
 }
 
 // The bank, staking and distribution modules own the backing and supply.
-// This store only needs the frozen roster and the issuance switch.
+// This store only needs the weighted roster and the issuance switch.
 var paramsKey = []byte{1}
 
 func (m AppModule) params(ctx sdk.Context) (Params, error) {
@@ -182,19 +182,15 @@ func (m AppModule) SetParams(goCtx context.Context, msg *MsgSetParams) (*MsgSetP
 	}
 	params := paramsFromTargets(msg.Params.Enabled, targets)
 	if len(prev.Targets) > 0 && !slices.Equal(prev.Targets, params.Targets) {
-		return nil, errors.New("the liquid staking roster and weights are immutable")
+		return nil, errors.New("roster changes require MsgAddValidator or MsgRemoveValidator")
 	}
 	if len(prev.Targets) == 0 && len(targets) > 0 && !m.bank.GetSupply(ctx, ReceiptDenom).IsZero() {
 		return nil, errors.New("receipt denom already has a supply")
 	}
 	if msg.Params.Enabled {
 		for _, t := range targets {
-			v, err := m.staking.GetValidator(ctx, t.Validator)
-			if err != nil {
+			if _, err := m.eligibleValidator(ctx, t.Validator); err != nil {
 				return nil, err
-			}
-			if !v.IsBonded() || v.Jailed || v.InvalidExRate() {
-				return nil, fmt.Errorf("validator %s cannot accept stake", t.Validator)
 			}
 		}
 		if err := m.ensureMetadata(ctx); err != nil {

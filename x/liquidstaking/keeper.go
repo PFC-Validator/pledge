@@ -36,8 +36,7 @@ type Keeper struct {
 	totalWeight int64
 }
 
-// NewKeeper receives the pool's fixed validator roster from the application.
-// Replacing that roster requires migrating its existing delegations first.
+// NewKeeper takes a snapshot of the current weighted roster for one deposit.
 func NewKeeper(bank bankkeeper.Keeper, staking *stakingkeeper.Keeper, rewards distrkeeper.Keeper, targets []Target) (*Keeper, error) {
 	if len(targets) == 0 || len(targets) > MaxTargets {
 		return nil, fmt.Errorf("liquid staking requires between 1 and %d targets", MaxTargets)

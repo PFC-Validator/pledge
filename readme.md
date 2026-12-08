@@ -39,7 +39,31 @@ scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terra
 
 ## Exercise xLUNA
 
-The v2.23 store starts with deposits disabled. On an isolated test network, governance can enable them with a `/pledge.liquidstaking.v1.MsgSetParams` proposal. Supply the governance module account as `authority` and `params` with `enabled: true` and a `targets` array. Each target has a bonded validator operator address in `validator` and a positive integer `weight`. Governance can select up to 32 distinct validators. The module sorts them by validator address before allocating any rounding remainder. The initial roster and its weights are fixed. Governance can pause and resume deposits with the same targets.
+The v2.23 store starts with deposits disabled. On an isolated test network, governance can enable them with a `/pledge.liquidstaking.v1.MsgSetParams` proposal. Supply the governance module account as `authority` and `params` with `enabled: true` and a `targets` array. Each target has a bonded validator operator address in `validator` and a positive integer `weight`. Governance can select up to 32 distinct validators. The module sorts them by validator address before allocating any rounding remainder. Governance can pause and resume deposits with the current targets.
+
+### Change the validator roster by governance
+
+Submit a standard Cosmos governance proposal with the module account for `gov` as its message authority. Both messages execute against the full pool when the proposal passes. Adding a validator takes its operator address and a positive integer weight. Removing one takes its operator address. The pool collects its accrued native rewards and moves stake from overweight to underweight validators according to the resulting roster. A funded pool needs at least one target. An unused pool closes deposits when its final target is removed.
+
+These are example entries for the proposal’s `messages` array. Replace each placeholder with the appropriate address. Each message can also be proposed on its own.
+
+```json
+[
+  {
+    "@type": "/pledge.liquidstaking.v1.MsgAddValidator",
+    "authority": "<gov module account>",
+    "validator": "<new terravaloper address>",
+    "weight": 1
+  },
+  {
+    "@type": "/pledge.liquidstaking.v1.MsgRemoveValidator",
+    "authority": "<gov module account>",
+    "validator": "<outgoing terravaloper address>"
+  }
+]
+```
+
+Use `pledged tx gov submit-proposal proposal.json --from "$WALLET" --chain-id "$CHAIN_ID" --node "$RPC" --gas auto` to submit a proposal with the usual deposit, title and summary. The 32-target limit applies after each message. At a full roster, removing one validator can put all 31 recipients into cooldown, so adding its replacement may have to wait until those incoming redelegations mature. Native staking redelegations preserve source-validator slashing liability. An incoming redelegation can prevent the pool from moving stake out of that validator until maturity. If a move is blocked, the proposal execution fails atomically. A new proposal can be submitted after maturity. To run the signed governance and weighted-balance rehearsal locally, use `scripts/rehearsal/check-xluna-full-set build/pledged 3 --rotate`.
 
 To measure deposits with all 32 target slots filled on a disposable node, build the daemon and run the rehearsal below. It uses equal target weights, one consensus signer with quorum, and real wallet-signed transactions. The first transaction delegates 100 LUNA and pays a large fixture fee to generate rewards on every validator. The second delegates another 100 LUNA and reinvests those rewards. The output includes committed gas, receipt supply and compounded LUNA in base units. The fee used to seed rewards is independent of the measured gas.
 
