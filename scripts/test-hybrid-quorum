@@ -1,0 +1,68 @@
+#!/usr/bin/env python3
+"""Run seven disposable Comet nodes through the Pledge v3 hybrid voting boundary."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import subprocess
+import sys
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+FIXTURES = ROOT / "scripts/rehearsal/testdata/hybrid"
+COMET = "github.com/cometbft/cometbft"
+ENV = {**os.environ, "GOWORK": "off"}
+
+
+def run(argv, cwd=ROOT):
+    subprocess.run(argv, cwd=cwd, env=ENV, check=True)
+
+
+def stock_source(work, version, checksum):
+    record = json.loads(subprocess.check_output(
+        ["go", "mod", "download", "-json", f"{COMET}@{version}"], cwd=work, env=ENV
+    ))
+    if record["Sum"] != checksum:
+        raise ValueError(f"Go module checksum mismatch for CometBFT {version}")
+    return Path(record["Dir"])
+
+
+def rehearse(work, activation):
+    run([ROOT / "scripts/prepare-deps"])
+    lock = dict(line.split() for line in (ROOT / "scripts/deps/modules.lock").read_text().splitlines())
+    classic = stock_source(work, "v0.40.1", lock[f"{COMET}@v0.40.1"])
+    legacy = stock_source(work, "v0.38.21", "h1:qcIJSH9LiwU5s6ZgKR5eRbsLNucbubfraDs5bzgjtOI=")
+    patched = ROOT / ".deps/comet"
+    run(["go", "build", "-mod=readonly", "-o", work / "classic", "./cmd/cometbft"], classic)
+    run(["go", "build", "-mod=readonly", "-o", work / "hybrid", "./cmd/cometbft"], patched)
+    run(["go", "build", "-mod=readonly", "-o", work / "enroll", "./cmd/pledge-hybrid"])
+    run([work / "classic", "testnet", "--home", work / "init", "--v", "7", "--o", work / "net",
+         "--populate-persistent-peers=false"])
+
+    # Use the generated network's chain ID. Each invocation creates new keys and a new committee.
+    genesis = json.loads((work / "net/node0/config/genesis.json").read_bytes())
+    args = ["-chain-id", genesis["chain_id"], "-height", str(activation)]
+    registrations = []
+    for i in range(7):
+        config = work / "net" / f"node{i}" / "config"
+        path = work / f"registration-{i}.json"
+        run([work / "enroll", "enroll", *args, "-config", config, "-out", path])
+        registrations.append(path)
+    checkpoint = work / "enrollment.json"
+    run([work / "enroll", "assemble", *args, "-out", checkpoint, *registrations])
+    digest = hashlib.sha256(checkpoint.read_bytes()).hexdigest()
+    run([sys.executable, FIXTURES / "network.py", work])
+    run(["go", "run", "-mod=readonly", FIXTURES / "verify.go", FIXTURES / "patched.go", work, digest], patched)
+    run(["go", "run", "-mod=readonly", "-tags", "stock", FIXTURES / "verify.go", FIXTURES / "stock.go", work], legacy)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--activation-height", type=int, default=4, help="first paired-signature height (default: 4)")
+    opts = parser.parse_args()
+    if opts.activation_height < 2:
+        parser.error("activation height must be at least two for a preactivation commit")
+    os.umask(0o077)
+    with tempfile.TemporaryDirectory(prefix="pledge-hybrid-quorum-") as tmp:
+        rehearse(Path(tmp).resolve(), opts.activation_height)

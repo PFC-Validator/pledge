@@ -59,4 +59,12 @@ scripts/test-hybrid-node build/pledged build/pledge-hybrid
 scripts/test-hybrid-node build/pledged build/pledge-hybrid --baseline /path/to/v2.23/pledged
 ```
 
+Run the seven-validator consensus test from the same checkout:
+
+```sh
+scripts/test-hybrid-quorum
+```
+
+The runner builds stock CometBFT v0.40.1, the patched engine from this checkout and the public `pledge-hybrid` tool. It enrolls seven fresh local FilePV pairs and runs the persistent key-value app on loopback. With four paired voters and one stock voter online, the patched nodes must stop at activation. A fifth paired voter must finalize the next block. After all seven catch up, the test restarts one node, verifies their common block hash, and feeds the stored activation headers to both the patched light verifier and stock v0.38.21. Removing one companion signature must fail patched verification while preserving legacy verification. Temporary homes and keys are removed when the runner exits. Use `--activation-height 5` to exercise another boundary.
+
 The fresh application test finalized its first paired commit at height 4 and retained it after restart at height 6. The upgrade test voted a `v3.0` governance plan on a v2.23 single-validator Pledge chain. The v3 daemon recorded the upgrade at height 35, finalized a dual-signed block at height 36, and restarted to height 38 with that commit and its bank balances intact. The standalone seven-validator Comet engine also verified the activation quorum and compatibility with a stock Ed25519 light client. The seven-validator Pledge application upgrade, remote signing, validator rotation and independent cryptographic review remain open.
