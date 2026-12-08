@@ -9,6 +9,8 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes the first native xLUNA keeper. |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
+[Container images and Docker commands](containers/pledge/README.md)
+
 ## Build and install v2.23
 
 This is the development candidate for the scheduled `v2.23` upgrade. It runs the existing v2.22.1 feature set on Cosmos SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0, wasmd 0.70.6 and wasmvm 3.0.10. It retains ICS-29 fee middleware, async ICQ and capabilities, adds governance-controlled IBC transfer rate limiting, and uses Ed25519 consensus.
