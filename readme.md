@@ -1,107 +1,41 @@
-<p>&nbsp;</p>
-<p align="center">
-    <a href="https://terra.money/"><img src="docs/core_logo.svg" width=500>
-    </a>
-</p>
+# Pledge
 
-<p align="center">
-    The full-node software implementation of the Terra blockchain.
-    <br />
-    <br />
-    <a href="https://codecov.io/gh/terra-money/core">
-        <img src="https://codecov.io/gh/terra-money/core/branch/release/v2.8/graph/badge.svg">
-    </a>
-    <a href="https://goreportcard.com/report/github.com/terra-money/core">
-        <img src="https://goreportcard.com/badge/github.com/terra-money/core">
-    </a>
-    <a href="https://www.repostatus.org/#active"><img src="https://www.repostatus.org/badges/latest/active.svg" alt="Project Status: Active – The project has reached a stable, usable state and is being actively developed." />
-    </a>
-    <a href="https://github.com/terra-money/core/releases"><img alt="GitHub release (latest by date)" src="https://img.shields.io/github/v/release/terra-money/core">
-    </a>
-    <br />
-    <a href="https://terra.money/"><img src="https://docs.terra.money/img/banner.png" width=500>
-    </a>
-</p>
+Pledge is a Phoenix-derived Cosmos chain. This repository contains the application, its upgrade handlers, and the source changes used to build its dependencies. Each development line has its own branch.
 
-<p align="center">
-  <a href="https://docs.terra.money/"><strong>Explore the Docs »</strong></a>
-  <br />
-  <br />
-  <a href="https://docs.terra.money/develop/module-specifications/">Terra Core reference</a>
-  ·
-  <a href="https://docs.terra.money/full-node/">Installation</a>
-  ·
-  <a href="https://pkg.go.dev/github.com/terra-money/core?tab=subdirectories">Go API</a>
-  ·
-  <a href="https://phoenix-lcd.terra.dev/swagger/">Rest API</a>
-  ·
-  <a href="https://finder.terra.money/">Finder</a>
-  ·
-  <a href="https://station.terra.money/">Station</a>
-</p>
+| Branch | What it builds |
+| --- | --- |
+| [upstream/v2.22.1](https://github.com/PFC-Validator/pledge/tree/upstream/v2.22.1) | Unmodified Phoenix Directive Core v2.22.1, commit `acec79e3c2c3f0695dd98d8e4b9f5cf3424b2429`. |
+| [v2.22.1-pledgeway](https://github.com/PFC-Validator/pledge/tree/v2.22.1-pledgeway) | The baseline used by `pledgeway-rehearsal-1`. Its application reports `v2.22.1-pledgeway-genesis1`. |
+| [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes the first native xLUNA keeper. |
+| [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
-<br/>
+## Build and install the baseline
 
-## What is Terra?
+Use macOS or glibc Linux on amd64 or arm64, with Git, Bash, Make, Python 3, a C compiler and Go with toolchain download support. On Linux, install the usual C development headers. On macOS, install the Xcode Command Line Tools. The build selects the Go version in `.go-version`, downloads public Go modules, and installs the matching native wasmvm library beside the executable under the chosen prefix.
 
-[Terra](https://terra.money) is a public, open-source, decentralized blockchain hosting a vibrant ecosystem of decentralized applications and top-tier developer tools. **The Terra Core** is the full-node software implementation of the Terra blockchain, powered by the [Cosmos SDK](https://github.com/cosmos/cosmos-sdk) and [Tendermint](https://github.com/cometbft/cometbft) BFT consensus.
+```sh
+git clone --branch v2.22.1-pledgeway https://github.com/PFC-Validator/pledge.git pledge-baseline
+cd pledge-baseline
+make install PREFIX="$HOME/.local"
+"$HOME/.local/bin/pledged" version
+```
 
-To learn more about Terra, visit the [Terra Docs site](https://docs.terra.money/).
+Expected version: `v2.22.1-pledgeway-genesis1`. Use a separate clone and installation prefix for each version you want to compare. With the default prefix, add `$HOME/.local/bin` to your PATH.
 
-## Install Terra Core
+`make build` creates `build/pledged`. The branded CLI defaults to `~/.pledged`. Operators using the original `terrad` command, flags and home layout can run `make network-daemon` and use `build/terrad`. Both commands use the same application and consensus code. Keep the matching `lib/pledge/` directory with the executable when moving an installation.
 
-For a complete guide on hardware requirements, installing Terra Core, running a full node, and [joining a network](https://docs.terra.money/full-node/run-a-full-terra-node/join-a-network#join-a-public-network), visit the [Terra node tutorial](https://docs.terra.money/full-node/run-a-full-terra-node/).
+## What differs from Phoenix v2.22.1
 
-## Interact with Terra
+The baseline starts at the original v2.22.1 tag. Its CometBFT 0.38.27 patch stores a SHA-256 reference for large genesis application states and verifies the supplied genesis when reopening the database. It keeps the existing storage format for small genesis documents. The Pledge binary also carries the application version above. The public rehearsal container uses the tag `ghcr.io/pfc-developer/pledge:v2.22.1`. Its Linux amd64 digest is `sha256:b8fd6d5d34ef5615b2d445afe8944af4ad1a38c11a6146de66ba7c5d181da133`.
 
-To interact with the Terra blockchain without running a full node, use [Station](https://setup-station.terra.money/), Terra's official interchain wallet.
+To verify the patch locally after a build:
 
-Developers who want to interact with the blockchain directly without running a full node can use [Terrad](https://docs.terra.money/develop/terrad/using-terrad), the Terra blockchain's CLI and node daemon. Visit the Terra Docs for more information on [installing](https://docs.terra.money/develop/terrad/install-terrad) and [using Terrad](https://docs.terra.money/develop/terrad/using-terrad).
+```sh
+GOTOOLCHAIN="go$(cat .go-version)" GOWORK=off go test -mod=readonly github.com/cometbft/cometbft/node -run '^TestGenesisReference' -count=1
+```
 
-## Start Developing
+## Join the rehearsal
 
-To start developing on Terra, visit the [Developer's guide](https://docs.terra.money/develop/get-started/). The [Tool guide](https://docs.terra.money/develop/which-tools) covers Terra's development suite.
+The join guide publishes the chain ID, genesis checksum, archive, persistent peers and RPC. A new full node needs the matching database archive to recover the Phoenix application state. [Public join guide](https://join.pledge.pfc.zone/)
 
-- [Terrain](https://github.com/terra-money/terrain): Terra’s all-in-one development environment, providing front-end and smart contract scaffolding for your dApp.
-- [LocalTerra](https://github.com/terra-money/LocalTerra): A zero-configuration testing environment containerized with Docker.
-- [Feather.js](https://github.com/terra-money/feather.js): JavaScript SDK.
-- [Faucet](https://faucet.terra.money): Get testnet Luna.
-- [Finder](https://finder.terra.money): Block explorer.
-
-## Set up a testing environment
-
-The easiest way to set up a local testing environment is to run [LocalTerra](https://github.com/terra-money/LocalTerra), a zero-configuration complete testing environment. If you want something more sophisticated, use the `make init-test-framework` command which will start two local nodes connected with a relayer.
-
-## Community
-
-<p align="center">
-  <a href="https://terra.money">Official Website</a>
-  ·
-  <a href="https://discord.com/invite/terra-money">Discord</a>
-  ·
-  <a href="https://t.me/terra_announcements">Telegram</a>
-  ·
-  <a href="https://twitter.com/terra_money">Twitter</a>
-  ·
-  <a href="https://setup-station.terra.money/">Station</a>
-  <br/>
-  <a href="https://docs.terra.money/develop/get-started/#terra-discord-server">Developer Discord</a>
-  ·
-  <a href="https://t.me/+gCxCPohmVBkyNDRl">Developer Telegram</a>
-  ·
-  <a href="https://agora.terra.money">Agora Forum</a>
-</p>
-
-## Contributing
-
-If you are interested in contributing to the Terra Core source code, please review the [code of conduct](./CODE_OF_CONDUCT.md).
-
-<p>&nbsp;</p>
-<p align="center">
-    <a href="https://terra.money/"><img src="docs/terra_logo.svg" align="center" width=200/></a>
-    <br />
-    <br />
-    © 2023 Terraform Labs, PTE LTD
-    <br />
-    <a href="LICENSE">This software is licensed under the Apache 2.0 license.</a>
-</p>
+The original application uses the Apache License 2.0. See [LICENSE](LICENSE) and the upstream licenses shipped with the module sources.

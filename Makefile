@@ -10,14 +10,14 @@ SHA256_CMD = sha256sum
 GO_VERSION ?= "1.25.14"
 # don't override user values
 ifeq (,$(VERSION))
-  VERSION := $(shell git describe --tags)
+  VERSION := $(shell cat PLEDGE_VERSION)
   # if VERSION is empty, then populate it with branch's name and raw commit hash
   ifeq (,$(VERSION))
     VERSION := $(BRANCH)-$(COMMIT)
   endif
 endif
 
-TM_VERSION := $(shell go list -m github.com/cometbft/cometbft | sed 's:.* ::')
+TM_VERSION = $(shell go list -m github.com/cometbft/cometbft | sed 's:.* ::')
 
 export GO111MODULE = on
 
@@ -109,12 +109,12 @@ endif
 
 all: install lint test
 
-build: go.sum
-ifeq ($(OS),Windows_NT)
-	exit 1
-else
-	go build -mod=readonly $(BUILD_FLAGS) -o build/terrad ./cmd/terrad
-endif
+.PHONY: build install network-daemon
+build:
+	@scripts/build-pledge build
+
+network-daemon:
+	@scripts/build-pledge network-daemon
 
 build/linux/amd64:
 	GOOS=linux GOARCH=amd64 go build -mod=readonly $(BUILD_FLAGS) -o "$@/terrad" ./cmd/terrad
@@ -184,8 +184,8 @@ build-release-arm64: go.sum $(BUILDDIR)/
 	rm $(BUILDDIR)/release/terrad
 	$(DOCKER) rm -f core-builder
 
-install: go.sum 
-	go install -mod=readonly $(BUILD_FLAGS) ./cmd/terrad
+install:
+	@scripts/build-pledge install
 
 .PHONY: build build-linux install
 

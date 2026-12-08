@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Prepare the checksum-pinned CometBFT source used by the Pledge baseline.
+set -euo pipefail
+root=$(cd "$(dirname "$0")/.." && pwd)
+cd "$root"
+export GOWORK=off
+module=github.com/cometbft/cometbft
+version=v0.38.27
+patch_file="$root/scripts/deps/comet-genesis-reference.patch"
+signature="$version-$(git hash-object "$patch_file")"
+deps="$root/.pledge-deps"
+mkdir -p "$deps"
+dest="$deps/$signature"
+if [[ ! -d "$dest" ]]; then
+  stage=$(mktemp -d "$deps/.stage.XXXXXX")
+  trap 'rm -rf "$stage"' EXIT
+  export GIT_CEILING_DIRECTORIES="$stage"
+  go mod download -json "$module@$version" > "$stage/download.json"
+  src=$(python3 - "$stage/download.json" "$root/go.sum" <<'PY'
+import json, pathlib, sys
+result = json.loads(pathlib.Path(sys.argv[1]).read_text())
+record = f"{result['Path']} {result['Version']} {result['Sum']}"
+if record not in pathlib.Path(sys.argv[2]).read_text().splitlines():
+    raise SystemExit("CometBFT module checksum differs from go.sum")
+print(result['Dir'])
+PY
+)
+  cp -R "$src" "$stage/comet"
+  chmod -R u+w "$stage/comet"
+  (cd "$stage/comet" && git apply "$patch_file")
+  # rename only complete trees. Another build may have finished this one.
+  python3 - "$stage/comet" "$dest" <<'PY'
+import errno, os, sys
+try:
+    os.rename(sys.argv[1], sys.argv[2])
+except OSError as e:
+    if e.errno not in (errno.EEXIST, errno.ENOTEMPTY):
+        raise
+PY
+fi
+python3 - "$deps" "$signature" <<'PY'
+import os, pathlib, sys
+deps = pathlib.Path(sys.argv[1])
+link = deps / f".comet-{os.getpid()}"
+link.symlink_to(sys.argv[2])
+os.replace(link, deps / "comet")
+PY
