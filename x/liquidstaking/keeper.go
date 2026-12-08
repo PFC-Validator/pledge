@@ -20,7 +20,7 @@ import (
 const (
 	ModuleName   = "liquidstaking"
 	ReceiptDenom = "uxluna"
-	MaxTargets   = 100
+	MaxTargets   = 32
 )
 
 type Target struct {
