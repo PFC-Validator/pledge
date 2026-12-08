@@ -100,7 +100,7 @@ def node(binary):
             proc.wait(30)
 
 
-def broadcast(binary, wait, module, *argv):
+def broadcast(binary, wait, module, *argv, expected_error=None):
     r = json.loads(
         cli(
             binary,
@@ -123,10 +123,15 @@ def broadcast(binary, wait, module, *argv):
         )
     )
     if r["code"]:
-        raise ValueError(r["raw_log"])
-    tx = wait(lambda: request("tx?hash=0x" + r["txhash"]))
-    if tx["tx_result"]["code"]:
-        raise ValueError(tx["tx_result"]["log"])
+        failure = r["raw_log"]
+    else:
+        tx = wait(lambda: request("tx?hash=0x" + r["txhash"]))
+        failure = tx["tx_result"]["log"] if tx["tx_result"]["code"] else None
+    if expected_error:
+        assert failure and expected_error in failure, (expected_error, failure)
+    elif failure:
+        raise ValueError(failure)
+    return r["txhash"]
 
 
 with tempfile.TemporaryDirectory() as tmp:
@@ -221,6 +226,31 @@ with tempfile.TemporaryDirectory() as tmp:
         assert query(new, "wasm", "contract-state", "smart", address, '{"sum":{}}')["data"] == {"sum": 12}
         rate_limits = query(new, "ratelimiting", "list-rate-limits")
         assert not rate_limits.get("rate_limits")
+        assert not query(new, "liquidstaking", "params")["params"]["enabled"]
+        broadcast(new, wait, "liquidstaking", "stake", "1000uluna", "1000", "10000",
+                  expected_error="liquid staking deposits are disabled")
+        operator = query(new, "staking", "validators")["validators"][0]["operator_address"]
+        params = {"enabled": True, "targets": [{"validator": operator, "weight": 1}]}
+        proposal.update(messages=[{"@type": "/pledge.liquidstaking.v1.MsgSetParams",
+                                   "authority": msg["authority"], "params": params}],
+                        title="Enable rehearsal deposits", summary="Stake test LUNA with the fixture validator")
+        file.write_text(json.dumps(proposal))
+        broadcast(new, wait, "gov", "submit-proposal", file)
+        broadcast(new, wait, "gov", "vote", "2", "yes")
+        wait(lambda: query(new, "liquidstaking", "params")["params"]["enabled"])
+        stake_tx = broadcast(new, wait, "liquidstaking", "stake", "1000uluna", "1000", "10000")
+        receipt = {"denom": "uxluna", "amount": "1000"}
+        assert query(new, "bank", "balance", account, "uxluna")["balance"] == receipt
+        assert query(new, "bank", "total-supply-of", "uxluna")["amount"] == receipt
+        pool = query(new, "liquidstaking", "params")["pool_address"]
+        position = query(new, "staking", "delegation", pool, operator)["delegation_response"]
+        assert position["balance"] == {"denom": "uluna", "amount": "1000"}
+        assert position["delegation"]["delegator_address"] == pool
+        assert position["delegation"]["validator_address"] == operator
+    with node(new) as wait:
+        wait(lambda: request("status"))
+        assert query(new, "liquidstaking", "params")["params"] == params
+        assert query(new, "bank", "balance", account, "uxluna")["balance"] == receipt
         print(
             json.dumps(
                 {
@@ -235,6 +265,9 @@ with tempfile.TemporaryDirectory() as tmp:
                     "fee_channels": fees,
                     "retained_icq_params": True,
                     "rate_limits": rate_limits,
+                    "xluna_stake_tx": stake_tx,
+                    "xluna_receipt": receipt,
+                    "delegated": position["balance"],
                 }
             )
         )

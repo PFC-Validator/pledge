@@ -44,6 +44,7 @@ import (
 
 	alliancetypes "github.com/terra-money/alliance/x/alliance/types"
 	feesharetypes "github.com/terra-money/core/v2/x/feeshare/types"
+	"github.com/terra-money/core/v2/x/liquidstaking"
 
 	// unnamed import of statik for swagger UI support
 	_ "github.com/terra-money/core/v2/client/docs/statik"
@@ -59,7 +60,7 @@ func (keepers *TerraAppKeepers) GenerateKeys() {
 		icahosttypes.StoreKey, icacontrollertypes.StoreKey, packetforwardtypes.StoreKey,
 		consensusparamtypes.StoreKey, tokenfactorytypes.StoreKey, wasmtypes.StoreKey,
 		ibchookstypes.StoreKey, crisistypes.StoreKey, ratelimittypes.StoreKey,
-		alliancetypes.StoreKey, feesharetypes.StoreKey,
+		alliancetypes.StoreKey, feesharetypes.StoreKey, liquidstaking.ModuleName,
 	)
 
 	keepers.memKeys = storetypes.NewMemoryStoreKeys(capabilitytypes.MemStoreKey)
