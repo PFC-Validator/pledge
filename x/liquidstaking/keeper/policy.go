@@ -75,18 +75,45 @@ func (k *Keeper) retarget(ctx sdk.Context, number uint64) error {
 			return err
 		}
 	}
+	hadTarget := make(map[string]bool, len(epoch.Eligible))
+	for _, w := range epoch.Eligible {
+		hadTarget[w.Validator] = true
+	}
 	epoch.Eligible = nil
 	if epoch.ActiveRevision != 0 {
 		active, err := k.Revisions.Get(ctx, epoch.ActiveRevision)
 		if err != nil {
 			return err
 		}
+		b, err := k.readBacking(ctx)
+		if err != nil {
+			return err
+		}
+		g, err := k.readGates(ctx, active, b)
+		if err != nil {
+			return err
+		}
+		params, err := k.Params.Get(ctx)
+		if err != nil {
+			return err
+		}
+		// A validator without a target must rank inside the entry margin.
+		// One that has a target keeps it while it ranks within the set size.
+		entry := g.size - int(params.EntryMargin)
 		for _, w := range active.Weights {
 			addr, err := sdk.ValAddressFromBech32(w.Validator)
 			if err != nil {
 				return err
 			}
-			if k.canReceive(ctx, addr) {
+			v, err := k.staking.GetValidator(ctx, addr)
+			if err != nil {
+				continue
+			}
+			limit := entry
+			if hadTarget[w.Validator] {
+				limit = g.size
+			}
+			if g.refuse(v, limit) == "" {
 				epoch.Eligible = append(epoch.Eligible, w)
 			}
 		}

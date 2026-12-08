@@ -110,15 +110,35 @@ func (q queryServer) Targets(goCtx context.Context, _ *types.QueryTargetsRequest
 	if err != nil {
 		return nil, err
 	}
-	eligible, err := q.k.eligibleNow(ctx, epoch)
+	eligible, err := q.k.eligibleNow(ctx, epoch, b)
+	if err != nil {
+		return nil, err
+	}
+	g, err := q.k.activeGates(ctx, epoch, b)
 	if err != nil {
 		return nil, err
 	}
 	res := &types.QueryTargetsResponse{}
 	for _, s := range buildSlots(b.floor, eligible, b) {
-		res.Targets = append(res.Targets, types.ValidatorTarget{
-			Validator: s.addr.String(), Weight: s.weight, Eligible: s.eligible, Delegated: s.current, Target: s.target,
-		})
+		operator := s.addr.String()
+		row := types.ValidatorTarget{
+			Validator: operator, Weight: s.weight, Eligible: s.eligible, Delegated: s.current, Target: s.target,
+			OutsideStake: math.ZeroInt(), OutsideRank: uint32(g.rank[operator]),
+		}
+		if stake, ok := g.outside[operator]; ok {
+			row.OutsideStake = stake
+		}
+		// A position at a validator that would not be in the set on outside
+		// stake alone is pinned there by the module's own delegation.
+		row.Pinned = s.current.IsPositive() && (row.OutsideRank == 0 || int(row.OutsideRank) > g.size)
+		if !s.eligible {
+			if v, err := q.k.staking.GetValidator(ctx, s.addr); err != nil {
+				row.Reason = "unknown validator"
+			} else if row.Reason = g.refuse(v, g.size); row.Reason == "" {
+				row.Reason = "no target in this epoch"
+			}
+		}
+		res.Targets = append(res.Targets, row)
 	}
 	return res, nil
 }

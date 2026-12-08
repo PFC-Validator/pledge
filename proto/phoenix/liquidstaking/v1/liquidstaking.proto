@@ -54,6 +54,9 @@ message Params {
   uint32 completion_retry_interval = 11;
   // max_claims_per_tx bounds the records one claim message may pay.
   uint32 max_claims_per_tx = 12;
+  // entry_margin is how many places inside the active-set size, ranked by
+  // outside stake, a validator without a target must be to receive one.
+  uint32 entry_margin = 13;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.
@@ -68,6 +71,13 @@ message PolicyRevision {
   uint64 version = 1;
   uint64 first_epoch = 2;
   repeated ValidatorWeight weights = 3 [(gogoproto.nullable) = false];
+  // max_commission_rate is the commission ceiling gate. A validator charging
+  // more receives no target and no stake. Empty means no ceiling.
+  string max_commission_rate = 4 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // EpochState is the schedule and the per-epoch counters.

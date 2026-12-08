@@ -171,7 +171,7 @@ func (k *Keeper) deposit(
 	if err != nil {
 		return fail(err)
 	}
-	eligible, err := k.eligibleNow(ctx, epoch)
+	eligible, err := k.eligibleNow(ctx, epoch, before)
 	if err != nil {
 		return fail(err)
 	}
@@ -296,7 +296,7 @@ func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin)
 	if err != nil {
 		return err
 	}
-	eligible, err := k.eligibleNow(ctx, epoch)
+	eligible, err := k.eligibleNow(ctx, epoch, before)
 	if err != nil {
 		return err
 	}

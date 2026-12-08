@@ -2,6 +2,7 @@ package types
 
 import (
 	"bytes"
+	"cosmossdk.io/math"
 	"sort"
 
 	errorsmod "cosmossdk.io/errors"
@@ -34,13 +35,26 @@ func (r PolicyRevision) Validate() error {
 		}
 		seen[string(addr)] = true
 	}
+	if c := r.MaxCommissionRate; !c.IsNil() && (c.IsNegative() || c.GT(math.LegacyOneDec())) {
+		return errorsmod.Wrapf(ErrInvalidRevision, "commission ceiling %s is not between 0 and 1", c)
+	}
 	return nil
+}
+
+// CommissionCeiling is the revision's commission gate. The second result is
+// false when the revision sets none: an empty or zero rate means no ceiling.
+func (r PolicyRevision) CommissionCeiling() (math.LegacyDec, bool) {
+	if r.MaxCommissionRate.IsNil() || r.MaxCommissionRate.IsZero() {
+		return math.LegacyZeroDec(), false
+	}
+	return r.MaxCommissionRate, true
 }
 
 // Canonical returns the revision with its table in validator-address byte
 // order, so stored state does not depend on the order governance wrote.
 func (r PolicyRevision) Canonical() PolicyRevision {
 	out := PolicyRevision{Version: r.Version, FirstEpoch: r.FirstEpoch, Weights: append([]ValidatorWeight(nil), r.Weights...)}
+	out.MaxCommissionRate, _ = r.CommissionCeiling()
 	sort.SliceStable(out.Weights, func(i, j int) bool {
 		a, _ := sdk.ValAddressFromBech32(out.Weights[i].Validator)
 		b, _ := sdk.ValAddressFromBech32(out.Weights[j].Validator)

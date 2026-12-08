@@ -110,7 +110,11 @@ func (k *Keeper) runBoundary(ctx sdk.Context, epoch types.EpochState) error {
 		return err
 	}
 	closeStep := k.runStep(ctx, types.StepClose, params.BoundaryStepGas, func(c sdk.Context) error {
-		eligible, err := k.eligibleNow(c, epoch)
+		held, err := k.readBacking(c)
+		if err != nil {
+			return err
+		}
+		eligible, err := k.eligibleNow(c, epoch, held)
 		if err != nil {
 			return err
 		}

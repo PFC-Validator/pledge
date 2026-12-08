@@ -36,6 +36,9 @@ type StakingKeeper interface {
 	BondDenom(ctx context.Context) (string, error)
 	UnbondingTime(ctx context.Context) (time.Duration, error)
 	MaxEntries(ctx context.Context) (uint32, error)
+	MaxValidators(ctx context.Context) (uint32, error)
+	PowerReduction(ctx context.Context) math.Int
+	GetAllValidators(ctx context.Context) ([]stakingtypes.Validator, error)
 	// TotalValidatorPower is the bonded pool's balance in base units.
 	TotalValidatorPower(ctx context.Context) (math.Int, error)
 	GetValidator(ctx context.Context, addr sdk.ValAddress) (stakingtypes.Validator, error)

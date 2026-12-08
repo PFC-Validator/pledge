@@ -24,6 +24,7 @@ func DefaultParams() Params {
 		CompletionRetryThreshold: 10,
 		CompletionRetryInterval:  100,
 		MaxClaimsPerTx:           50,
+		EntryMargin:              2,
 	}
 }
 

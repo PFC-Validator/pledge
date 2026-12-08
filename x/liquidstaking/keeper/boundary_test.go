@@ -191,33 +191,33 @@ func TestPolicyRevisions(t *testing.T) {
 }
 
 func TestMintLimitPoolCapAndReplay(t *testing.T) {
-	f := newFixture(t, 1, 9_000, func(p *types.Params) {
-		p.MaxEpochMintBps, p.MaxEpochMintFloor = 1_000, math.NewInt(1_500)
+	f := newFixture(t, 1, 9_000_000, func(p *types.Params) {
+		p.MaxEpochMintBps, p.MaxEpochMintFloor = 1_000, math.NewInt(1_500_000)
 		p.MaxPoolShareBps = 2_000
 	})
 	alice := f.users[0]
 	f.activate(1)
-	f.mustDeposit(alice, 1_000) // pool 1,000 of 10,000 bonded
+	f.mustDeposit(alice, 1_000_000) // pool 1 of 10 LUNA bonded
 
 	// The allowance is the larger of 10% of the supply at the boundary and
-	// the floor of 1,500 shares.
+	// the floor of 1,500,000 shares.
 	before := f.snapshot(alice)
-	_, err := f.deposit(alice, 600, 0)
+	_, err := f.deposit(alice, 600_000, 0)
 	require.ErrorIs(t, err, types.ErrMintLimit)
 	require.Equal(t, before, f.snapshot(alice))
-	f.mustDeposit(alice, 500)
+	f.mustDeposit(alice, 500_000)
 	_, err = f.deposit(alice, 1, 0)
 	require.ErrorIs(t, err, types.ErrMintLimit)
 	f.boundary()
 	require.True(t, f.epoch().Minted.IsZero())
-	require.EqualValues(t, 1_500, f.epoch().SupplyAtBoundary.Int64())
+	require.EqualValues(t, 1_500_000, f.epoch().SupplyAtBoundary.Int64())
 
-	// 20% cap: 2,625 of 11,625 is above it, 2,250 of 11,250 is exactly it.
+	// 20% cap: 2.625 of 11.625 LUNA is above it, 2.25 of 11.25 is exactly it.
 	before = f.snapshot(alice)
-	_, err = f.deposit(alice, 1_125, 0)
+	_, err = f.deposit(alice, 1_125_000, 0)
 	require.ErrorIs(t, err, types.ErrPoolCap)
 	require.Equal(t, before, f.snapshot(alice))
-	f.mustDeposit(alice, 750)
+	f.mustDeposit(alice, 750_000)
 
 	// A retry under the same operation ID and terms returns the stored
 	// result and moves nothing. Different terms under that ID fail.

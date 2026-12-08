@@ -141,6 +141,21 @@ message ValidatorTarget {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // outside_stake is the validator's tokens less the value of the module's
+  // delegation to it.
+  string outside_stake = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // outside_rank is the validator's place, from 1, among the candidates native
+  // staking would rank on outside stake alone. Zero means it is no candidate.
+  uint32 outside_rank = 7;
+  // pinned is set when the module holds stake at a validator that ranks
+  // outside the active-set size on outside stake.
+  bool pinned = 8;
+  // reason says why the validator receives no stake now. Empty when eligible.
+  string reason = 9;
 }
 
 // QueryTargetsResponse is the response for Query/Targets.

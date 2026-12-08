@@ -151,7 +151,7 @@ func (k *Keeper) settle(ctx sdk.Context, trigger string) (settled bool, err erro
 		if err != nil {
 			return false, err
 		}
-		eligible, err := k.eligibleNow(ctx, epoch)
+		eligible, err := k.eligibleNow(ctx, epoch, before)
 		if err != nil {
 			return false, err
 		}

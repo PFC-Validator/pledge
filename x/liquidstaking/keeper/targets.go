@@ -3,11 +3,13 @@ package keeper
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"math/big"
 	"sort"
 
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	"github.com/terra-money/core/v2/x/liquidstaking/types"
 )
@@ -30,26 +32,132 @@ type slot struct {
 func (s slot) deficit() math.Int { return s.target.Sub(s.current) }
 func (s slot) surplus() math.Int { return s.current.Sub(s.target) }
 
-// canReceive reports whether x/staking would accept a delegation that the
-// module is willing to make: the validator is bonded, unjailed and has a
-// valid exchange rate.
-func (k *Keeper) canReceive(ctx context.Context, addr sdk.ValAddress) bool {
-	v, err := k.staking.GetValidator(ctx, addr)
-	return err == nil && v.IsBonded() && !v.IsJailed() && !v.InvalidExRate()
+// gates is what a validator must pass, besides holding weight, to receive
+// stake: its status, the revision's commission ceiling and its rank among
+// the candidates native staking would order by outside stake.
+type gates struct {
+	ceiling    math.LegacyDec
+	hasCeiling bool
+	// size is the active-set size, x/staking's max_validators.
+	size int
+	// rank is each candidate's place from 1; a validator that is jailed or
+	// has no consensus power outside the module is absent. outside is every
+	// validator's tokens less the module's delegation. Both are keyed by
+	// operator address.
+	rank    map[string]int
+	outside map[string]math.Int
+}
+
+// readGates ranks every validator by outside stake: its tokens minus the
+// value of this module's delegation. Candidates and ties follow x/staking:
+// unjailed validators with nonzero consensus power, ordered by power and
+// then by operator address bytes.
+func (k *Keeper) readGates(ctx context.Context, revision types.PolicyRevision, b backing) (gates, error) {
+	g := gates{rank: make(map[string]int), outside: make(map[string]math.Int)}
+	g.ceiling, g.hasCeiling = revision.CommissionCeiling()
+	size, err := k.staking.MaxValidators(ctx)
+	if err != nil {
+		return g, err
+	}
+	g.size = int(size)
+	held := make(map[string]math.Int, len(b.positions))
+	for _, p := range b.positions {
+		held[p.addr.String()] = p.tokens
+	}
+	validators, err := k.staking.GetAllValidators(ctx)
+	if err != nil {
+		return g, err
+	}
+	reduction := k.staking.PowerReduction(ctx)
+	type candidate struct {
+		operator string
+		addr     sdk.ValAddress
+		power    int64
+	}
+	candidates := make([]candidate, 0, len(validators))
+	for _, v := range validators {
+		stake := v.Tokens
+		if own, ok := held[v.OperatorAddress]; ok {
+			stake = math.MaxInt(stake.Sub(own), math.ZeroInt())
+		}
+		g.outside[v.OperatorAddress] = stake
+		power := sdk.TokensToConsensusPower(stake, reduction)
+		if v.Jailed || power == 0 {
+			continue
+		}
+		addr, err := sdk.ValAddressFromBech32(v.OperatorAddress)
+		if err != nil {
+			return g, err
+		}
+		candidates = append(candidates, candidate{operator: v.OperatorAddress, addr: addr, power: power})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].power != candidates[j].power {
+			return candidates[i].power > candidates[j].power
+		}
+		return bytes.Compare(candidates[i].addr, candidates[j].addr) < 0
+	})
+	for i, c := range candidates {
+		g.rank[c.operator] = i + 1
+	}
+	return g, nil
+}
+
+// refuse says why a validator may not receive stake, or returns "" when it
+// may. limit is the lowest outside-stake rank accepted.
+func (g gates) refuse(v stakingtypes.Validator, limit int) string {
+	switch rank, ranked := g.rank[v.OperatorAddress]; {
+	case v.IsJailed():
+		return "jailed"
+	case !v.IsBonded():
+		return "not bonded"
+	case v.InvalidExRate():
+		return "invalid exchange rate"
+	case g.hasCeiling && v.Commission.Rate.GT(g.ceiling):
+		return fmt.Sprintf("commission %s is above the ceiling %s", v.Commission.Rate, g.ceiling)
+	case !ranked:
+		return "no consensus power outside the module"
+	case rank > limit:
+		return fmt.Sprintf("ranks %d by outside stake; the limit is %d", rank, limit)
+	}
+	return ""
+}
+
+// activeGates reads the gates of the revision in force.
+func (k *Keeper) activeGates(ctx context.Context, epoch types.EpochState, b backing) (gates, error) {
+	var revision types.PolicyRevision
+	if epoch.ActiveRevision != 0 {
+		var err error
+		if revision, err = k.Revisions.Get(ctx, epoch.ActiveRevision); err != nil {
+			return gates{}, err
+		}
+	}
+	return k.readGates(ctx, revision, b)
 }
 
 // eligibleNow rechecks the table fixed at the epoch cutoff against current
-// validator status. The check precedes every incoming delegation.
-func (k *Keeper) eligibleNow(ctx context.Context, epoch types.EpochState) ([]weighted, error) {
+// validator status, commission and outside-stake rank. A validator with a
+// target stays eligible while it ranks within the active-set size. The
+// check precedes every incoming delegation.
+func (k *Keeper) eligibleNow(ctx context.Context, epoch types.EpochState, b backing) ([]weighted, error) {
 	out := make([]weighted, 0, len(epoch.Eligible))
+	if len(epoch.Eligible) == 0 {
+		return out, nil
+	}
+	g, err := k.activeGates(ctx, epoch, b)
+	if err != nil {
+		return nil, err
+	}
 	for _, w := range epoch.Eligible {
 		addr, err := sdk.ValAddressFromBech32(w.Validator)
 		if err != nil {
 			return nil, err
 		}
-		if w.Weight > 0 && k.canReceive(ctx, addr) {
-			out = append(out, weighted{addr: addr, weight: w.Weight})
+		v, err := k.staking.GetValidator(ctx, addr)
+		if err != nil || w.Weight == 0 || g.refuse(v, g.size) != "" {
+			continue
 		}
+		out = append(out, weighted{addr: addr, weight: w.Weight})
 	}
 	sort.Slice(out, func(i, j int) bool { return bytes.Compare(out[i].addr, out[j].addr) < 0 })
 	return out, nil
