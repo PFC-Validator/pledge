@@ -100,6 +100,9 @@ def trial(home, count):
                             settlement_interval="1s", boundary_step_gas=str(block_gas))
     module["revisions"] = [{"version": "1", "first_epoch": "0", "weights": roster}]
     module["epoch"].update(active_revision="1", eligible=roster)
+    # Only one validator signs. A long window keeps the rest from being jailed
+    # and slashed for downtime while the fixture fills every position.
+    state["slashing"]["params"]["signed_blocks_window"] = "100000"
     genesis["consensus"]["params"]["block"].update(max_gas=str(block_gas), max_bytes="1000000")
     genesis["consensus"]["params"]["evidence"]["max_bytes"] = "100000"
     path.write_text(json.dumps(genesis))
