@@ -46,6 +46,8 @@ jobs:
             actual=$(docker run --rm --network none --read-only --tmpfs /tmp --entrypoint "/bin/$cmd" "$ref" version --home /tmp/check)
             test "$actual" = "$version"
           done
+          docker run --rm --network none --read-only --entrypoint /bin/sh "$ref" -ec \
+            'test -s /etc/ssl/certs/ca-certificates.crt'
           if [[ "$GITHUB_REF_NAME" == v3 ]]; then
             docker run --rm --network none --read-only --entrypoint /opt/pledge/bin/pledge-hybrid "$ref" enroll -h
           fi

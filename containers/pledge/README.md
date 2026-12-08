@@ -10,4 +10,6 @@ docker run --rm --entrypoint /opt/pledge/bin/pledge-hybrid ghcr.io/pfc-validator
 
 The runtime runs as UID/GID 65532. Mount a writable home for node data and pass its path using `--home`. Both `/bin/terrad` and `/bin/pledged` are available. The v3 image includes the offline enrollment tool.
 
+The image includes Debian's system CA bundle at `/etc/ssl/certs/ca-certificates.crt` so CometBFT state sync and other HTTPS clients can verify ordinary public certificate chains. The publication workflow fails closed if that bundle is missing or empty.
+
 Maintainers publish a selected branch through the **Publish Pledge container** workflow. Each native runner compiles the checked-out commit and executes the two daemon entry points inside the image before publication. The image index joins both platforms; the source revision is recorded in OCI labels and in the `sha-<commit>` tag.
