@@ -20,7 +20,7 @@ git clone --branch v3 https://github.com/PFC-Validator/pledge.git pledge-hybrid
 cd pledge-hybrid
 make install PREFIX="$HOME/.local/pledge-v3"
 "$HOME/.local/pledge-v3/bin/pledged" version
-"$HOME/.local/pledge-v3/bin/pledge-hybrid" help
+"$HOME/.local/pledge-v3/bin/pledge-hybrid" enroll -h
 ```
 
 Expected daemon version: `v3.0.0-dev`. The installer includes the native Wasm runtime and the offline enrollment tool. `make build` writes both executables under `build/`. Operators using an original Terra CLI and home layout can build `build/terrad` with `make network-daemon`. Explicitly select a separate home for each network.
