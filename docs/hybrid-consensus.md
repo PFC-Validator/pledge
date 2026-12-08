@@ -55,8 +55,8 @@ Run the enrollment tests and the Pledge application smoke tests with disposable 
 
 ```sh
 go test -mod=readonly ./cmd/pledge-hybrid
-scripts/test-hybrid-node /path/to/v3/pledged ./pledge-hybrid
-scripts/test-hybrid-node /path/to/v3/pledged ./pledge-hybrid --baseline /path/to/v2.23/pledged
+scripts/test-hybrid-node build/pledged build/pledge-hybrid
+scripts/test-hybrid-node build/pledged build/pledge-hybrid --baseline /path/to/v2.23/pledged
 ```
 
 The fresh application test finalized its first paired commit at height 4 and retained it after restart at height 6. The upgrade test voted a `v3.0` governance plan on a v2.23 single-validator Pledge chain. The v3 daemon recorded the upgrade at height 35, finalized a dual-signed block at height 36, and restarted to height 38 with that commit and its bank balances intact. The standalone seven-validator Comet engine also verified the activation quorum and compatibility with a stock Ed25519 light client. The seven-validator Pledge application upgrade, remote signing, validator rotation and independent cryptographic review remain open.
