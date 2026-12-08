@@ -47,6 +47,11 @@ var (
 	PositionsKey    = collections.NewPrefix(17)
 	AccountingKey   = collections.NewPrefix(18)
 	SlashedKey      = collections.NewPrefix(19)
+	MovementKey     = collections.NewPrefix(20)
+	FlowsKey        = collections.NewPrefix(21)
+	DepartedKey     = collections.NewPrefix(22)
+	ChargedKey      = collections.NewPrefix(23)
+	LocksKey        = collections.NewPrefix(24)
 )
 
 // Triggers recorded on a settlement checkpoint.
@@ -63,4 +68,7 @@ const (
 	StepClose    = "close"
 	// StepInvariants names the block-level invariant check in its diagnostics.
 	StepInvariants = "invariants"
+	// StepPlan plans the epoch's redelegations. StepMove executes one page.
+	StepPlan = "plan"
+	StepMove = "move"
 )

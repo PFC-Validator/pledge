@@ -47,6 +47,11 @@ service Query {
   rpc Checkpoints(QueryCheckpointsRequest) returns (QueryCheckpointsResponse) {
     option (google.api.http).get = "/phoenix/liquidstaking/v1/checkpoints";
   }
+  // Movement returns the redelegation plan, the epoch's flows, the departed
+  // stake still liable and the reserve it requires.
+  rpc Movement(QueryMovementRequest) returns (QueryMovementResponse) {
+    option (google.api.http).get = "/phoenix/liquidstaking/v1/movement";
+  }
 }
 
 // QueryParamsRequest is the request for Query/Params.
@@ -227,4 +232,35 @@ message QueryCheckpointsRequest {
 message QueryCheckpointsResponse {
   repeated Checkpoint checkpoints = 1 [(gogoproto.nullable) = false];
   cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryMovementRequest is the request for Query/Movement.
+message QueryMovementRequest {}
+
+// QueryMovementResponse is the response for Query/Movement.
+message QueryMovementResponse {
+  MovementState movement = 1 [(gogoproto.nullable) = false];
+  repeated ValidatorFlow flows = 2 [(gogoproto.nullable) = false];
+  repeated DepartedEntry departed = 3 [(gogoproto.nullable) = false];
+  repeated StakeLock locks = 4 [(gogoproto.nullable) = false];
+  repeated ChargedInfraction charged = 5 [(gogoproto.nullable) = false];
+  // departed_stake is the remaining balance of all unexpired entries.
+  string departed_stake = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // reserve_fraction is the larger of the governed reserve and twice the
+  // largest slash fraction.
+  string reserve_fraction = 7 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // reserve_required is the backing the module must keep.
+  string reserve_required = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }

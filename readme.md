@@ -39,7 +39,7 @@ scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terra
 
 ## Exercise xLUNA
 
-`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Stake the module delegates does not vote and is left out of the governance quorum base. Instant module redelegation with its cooldown and movement budget, slash billing for departed stake and the liability reserve are not in this revision, so stake already delegated moves only through deposits, compounding and exits. Use test funds.
+`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Stake the module delegates does not vote and is left out of the governance quorum base. The module also redelegates its stake toward the policy targets, without the native redelegation wait, and stays liable for stake it moved away from a validator that is later slashed. Use test funds.
 
 The module starts empty: no supply, no policy and so no eligible validator. Governance activates it with one message, `/phoenix.liquidstaking.v1.MsgSchedulePolicyRevision`. Supply the governance module account as `authority` and a `revision` with a `version`, the `first_epoch` it takes effect in and a `weights` table of validator operator addresses and positive integer weights. A revision is never retroactive, so `first_epoch` must be later than the current epoch. A revision may also set `max_commission_rate`; a validator charging more receives no target and no stake. The epoch is `ceil(unbonding_time / max_entries)`, three days with the default staking parameters.
 
@@ -48,6 +48,7 @@ pledged q liquidstaking pool --node "$RPC"      # backing, supply, rate and the 
 pledged q liquidstaking epoch --node "$RPC"     # epoch number, next boundary and the last boundary report
 pledged q liquidstaking policy --node "$RPC"    # active and scheduled revisions
 pledged q liquidstaking targets --node "$RPC"   # each validator's delegation against its target
+pledged q liquidstaking movement --node "$RPC"  # the redelegation plan, this epoch's flows, departed stake and the reserve
 ```
 
 A weight alone does not make a validator eligible. At each epoch cutoff, and again before every delegation, the module ranks all validators by outside stake: a validator's tokens less the module's own delegation to it, ordered as native staking orders consensus power. A validator receives a target only while it is bonded and unjailed, within the commission ceiling, and ranked inside the active-set size. One that has no target yet must rank `entry_margin` places further in. `q liquidstaking targets` shows each validator's outside stake and rank, the reason it receives nothing, and whether the module's own stake is what keeps it bonded.
@@ -70,6 +71,14 @@ The deposit above delegates two LUNA and requires at least 1,900,000 receipt bas
 
 The module keeps its own record of the shares it delegated, the receipts it issued, the shares in escrow and the proceeds it owes. In every block it compares those records with the bank and staking state. A deposit or donation makes the same comparison before it changes anything. If the state does not match, or the check itself fails, the module pauses deposits and donations and stores the reason, which `q liquidstaking pool` shows. Redemptions, closes and claims stay open. A slash of a validator the module delegates to is recorded through the staking hook and does not pause it. Only governance can lift the pause, with `/phoenix.liquidstaking.v1.MsgClearPause`, and the message fails until the state matches again.
 
+After each close the module plans redelegations from validators above their target to eligible validators below it, and executes `movement_page_size` moves in each later block until the next boundary, when the unfinished plan is discarded. A page size of zero switches redelegation off. A deviation smaller than `movement_deadband_bps` of backing is left alone. Each move is cut to what the destination's ceilings allow and to the two budgets, `max_validator_movement_bps` per validator and `max_epoch_movement_bps` in total, both shares of bonded stake at the cutoff and both off at 10000. The per-validator budget also bounds what deposits and compounding add to one validator in an epoch. Moved stake cannot be redelegated again until `module_redelegation_cooldown` has passed since the plan's cutoff; exits may still draw on it. A page is refused while the module is paused.
+
+x/staking gives the module's delegator account a redelegation with no redelegation record, so the stake could otherwise leave a validator's slash behind. Instead the module records each page's moves as a departed-stake entry at the source, which lasts one unbonding period. When x/staking slashes a validator for an infraction at or before the block an entry was made in, it asks the module first. The module charges each such entry the slash fraction of what left, burns that amount from its current delegations in validator-address order, and x/staking deducts the charge from what the validator's remaining delegators pay, as it does for a native redelegation. Each infraction is charged once. If the charge cannot be settled the slash proceeds without it and the module pauses with the reason.
+
+Backing must cover a reserve for that liability: the departed stake times the larger of `liability_reserve_bps` and twice the larger slashing fraction. A move that would breach the reserve is reduced or skipped, and a close is reduced to what keeps it, with the rest of the queue carried forward. `max_departed_entries` bounds the entries; at the limit, moves wait for old entries to expire. `q liquidstaking movement` lists the plan and its cursor, the last reason a move was skipped, the entries, the charges, the locks and the reserve.
+
+The staking changes are `scripts/deps/sdk-v0.55.2-module-stake.patch`, which `scripts/prepare-deps` applies to the SDK. `SetModuleStaker` names the one account that may call `InstantRedelegate` and `BurnDelegation`; every other caller is refused.
+
 The scheduled upgrade fixture above shortens the unbonding time to 70 seconds, which gives a 10 second epoch. After the upgrade it schedules a revision by governance, deposits, repeats the deposit under the same operation ID, redeems, restarts the daemon, waits for the entry to mature and claims.
 
 To measure deposits with a position at every validator on a disposable node, build the daemon and run the rehearsal below. It uses equal weights, one consensus signer with quorum, and real wallet-signed transactions. It makes one deposit per validator, then measures a deposit that first withdraws and compounds rewards across the whole roster, and one more that prices on the fresh settlement. The output includes committed gas for each, in base units.
@@ -77,6 +86,13 @@ To measure deposits with a position at every validator on a disposable node, bui
 ```sh
 make build
 scripts/rehearsal/check-xluna-full-set build/pledged 32
+```
+
+To watch a slash bill departed stake, run the movement rehearsal. Its node signs alone while 40 other validators never sign. One deposit goes to an idle validator, a second policy revision spreads it across all of them one move a block, and the idle validators are slashed 1% for downtime while the moves are still running. The rehearsal checks that only the stake that left the source in the two blocks between the infraction and the slash was charged, that the amount charged was burned, that the receipt supply did not change and that the module did not pause.
+
+```sh
+make build
+scripts/rehearsal/check-xluna-movement build/pledged
 ```
 
 Run the keeper checks separately with:

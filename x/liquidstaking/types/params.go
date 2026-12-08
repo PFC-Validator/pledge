@@ -28,6 +28,13 @@ func DefaultParams() Params {
 		// No per-validator ceiling until the launch policy sets one.
 		MaxValidatorPoolShareBps:    BasisPoints,
 		MaxValidatorNetworkShareBps: BasisPoints,
+		ModuleRedelegationCooldown:  72 * time.Hour,
+		MovementDeadbandBps:         100,
+		MaxValidatorMovementBps:     BasisPoints,
+		MaxEpochMovementBps:         BasisPoints,
+		MovementPageSize:            8,
+		MaxDepartedEntries:          1_024,
+		LiabilityReserveBps:         1_000,
 	}
 }
 
@@ -60,6 +67,14 @@ func (p Params) Validate() error {
 		return errorsmod.Wrap(ErrInvalidParams, "max_validator_pool_share_bps must be between 1 and 10000")
 	case p.MaxValidatorNetworkShareBps == 0 || p.MaxValidatorNetworkShareBps > BasisPoints:
 		return errorsmod.Wrap(ErrInvalidParams, "max_validator_network_share_bps must be between 1 and 10000")
+	case p.ModuleRedelegationCooldown < 0:
+		return errorsmod.Wrap(ErrInvalidParams, "module_redelegation_cooldown must not be negative")
+	case p.MovementDeadbandBps > BasisPoints || p.LiabilityReserveBps > BasisPoints:
+		return errorsmod.Wrap(ErrInvalidParams, "movement_deadband_bps and liability_reserve_bps must not exceed 10000")
+	case p.MaxValidatorMovementBps > BasisPoints || p.MaxEpochMovementBps > BasisPoints:
+		return errorsmod.Wrap(ErrInvalidParams, "movement budgets must not exceed 10000")
+	case p.MovementPageSize > 0 && p.MaxDepartedEntries == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "max_departed_entries must be positive while movement is enabled")
 	case p.MaxClaimsPerTx == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "max_claims_per_tx must be positive")
 	}

@@ -321,8 +321,13 @@ func NewTerraAppKeepers(
 		keepers.BankKeeper,
 		keepers.StakingKeeper,
 		keepers.DistrKeeper,
+		keepers.SlashingKeeper,
 		govModuleAddress,
 	)
+	// The module's delegator account is the only one that may redelegate
+	// instantly, and the module is billed for stake it moved away from a
+	// validator that is later slashed.
+	keepers.StakingKeeper.SetModuleStaker(keepers.LiquidStakingKeeper.DelegatorAddress(), keepers.LiquidStakingKeeper)
 
 	// NOTE: stakingKeeper above is passed by reference, so that it will contain these hooks
 	keepers.StakingKeeper.SetHooks(

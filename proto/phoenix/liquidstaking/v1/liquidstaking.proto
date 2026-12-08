@@ -64,6 +64,29 @@ message Params {
   // power, counting every delegator, at which a validator may still receive
   // stake from the module. 10000 sets no ceiling.
   uint32 max_validator_network_share_bps = 15;
+  // module_redelegation_cooldown locks stake a validator received by module
+  // redelegation, counted from the cutoff of the plan that moved it.
+  google.protobuf.Duration module_redelegation_cooldown = 16
+      [(gogoproto.stdduration) = true, (gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+  // movement_deadband_bps is the deviation from target, as a share of the
+  // module's delegations, below which a position is left alone.
+  uint32 movement_deadband_bps = 17;
+  // max_validator_movement_bps caps the gross stake the module adds to one
+  // validator in an epoch, and separately the gross stake it redelegates
+  // away, as a share of bonded stake at the cutoff. 10000 sets no cap.
+  uint32 max_validator_movement_bps = 18;
+  // max_epoch_movement_bps caps the total redelegated in an epoch, as a
+  // share of bonded stake at the cutoff. 10000 sets no cap.
+  uint32 max_epoch_movement_bps = 19;
+  // movement_page_size is the number of redelegations one block executes.
+  // Zero disables module redelegation.
+  uint32 movement_page_size = 20;
+  // max_departed_entries bounds the departed-stake entries kept, and so
+  // the work a slash can cause. A page that would exceed it is refused.
+  uint32 max_departed_entries = 21;
+  // liability_reserve_bps is the governed floor of the reserve fraction:
+  // delegations must stay above this share of departed stake.
+  uint32 liability_reserve_bps = 22;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.
@@ -359,10 +382,122 @@ message Accounting {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // departed_stake is the remaining balance of all departed-stake entries.
+  string departed_stake = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 message PauseState {
   bool paused = 1;
   string reason = 2;
   int64 height = 3;
+}
+
+// Move is one planned redelegation.
+message Move {
+  string source = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  string destination = 2 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MovementState is the redelegation plan of the current epoch and what has
+// been executed of it. A new boundary discards it and plans again.
+message MovementState {
+  uint64 epoch = 1;
+  google.protobuf.Timestamp cutoff_time = 2 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  // cutoff_bonded is bonded stake at the cutoff, the base of the movement caps.
+  string cutoff_bonded = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated Move moves = 4 [(gogoproto.nullable) = false];
+  // cursor is the index of the next move to execute.
+  uint32 cursor = 5;
+  // pages counts executed pages. It is the page sequence of departed entries.
+  uint64 pages = 6;
+  // moved is the total redelegated in this epoch.
+  string moved = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // skipped counts moves that could not be executed.
+  uint32 skipped = 8;
+  // last_skip_reason keeps the latest reason a move was skipped.
+  string last_skip_reason = 9;
+}
+
+// ValidatorFlow is the gross stake the module added to and redelegated away
+// from one validator in the current epoch.
+message ValidatorFlow {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  string incoming = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string outgoing = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// DepartedEntry records stake that left a validator by module redelegation.
+// It stays liable for a slash of that validator for one unbonding period.
+message DepartedEntry {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  int64 creation_height = 2;
+  uint64 sequence = 3;
+  google.protobuf.Timestamp creation_time = 4 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  string initial_balance = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string remaining_balance = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // expiry_time is creation time plus the unbonding time then in force.
+  google.protobuf.Timestamp expiry_time = 7 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+}
+
+// ChargedInfraction marks a slash already billed to departed stake.
+message ChargedInfraction {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  int64 infraction_height = 2;
+  int32 reason = 3;
+  google.protobuf.Timestamp expiry_time = 4 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  string charged = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string burned = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// StakeLock is stake a validator received by module redelegation that may
+// not be redelegated again before unlock_time.
+message StakeLock {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  google.protobuf.Timestamp unlock_time = 2 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }

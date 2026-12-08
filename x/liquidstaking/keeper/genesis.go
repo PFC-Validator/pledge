@@ -76,7 +76,7 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 		}
 	}
 	acc := g.Accounting
-	for _, total := range []*math.Int{&acc.Supply, &acc.EscrowedShares, &acc.LockedShares, &acc.UnpaidProceeds} {
+	for _, total := range []*math.Int{&acc.Supply, &acc.EscrowedShares, &acc.LockedShares, &acc.UnpaidProceeds, &acc.DepartedStake} {
 		if total.IsNil() {
 			*total = math.ZeroInt()
 		}
@@ -91,6 +91,36 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 	}
 	for _, v := range g.Slashed {
 		if err := k.Slashed.Set(ctx, v); err != nil {
+			return err
+		}
+	}
+	movement := g.Movement
+	if movement.CutoffBonded.IsNil() {
+		movement.CutoffBonded = math.ZeroInt()
+	}
+	if movement.Moved.IsNil() {
+		movement.Moved = math.ZeroInt()
+	}
+	if err := k.Movement.Set(ctx, movement); err != nil {
+		return err
+	}
+	for _, f := range g.Flows {
+		if err := k.Flows.Set(ctx, f.Validator, f); err != nil {
+			return err
+		}
+	}
+	for _, e := range g.Departed {
+		if err := k.Departed.Set(ctx, newDepartedKey(e.Validator, e.CreationHeight, e.Sequence), e); err != nil {
+			return err
+		}
+	}
+	for _, c := range g.Charged {
+		if err := k.Charged.Set(ctx, collections.Join(c.Validator, collections.Join(c.InfractionHeight, int64(c.Reason))), c); err != nil {
+			return err
+		}
+	}
+	for _, l := range g.Locks {
+		if err := k.Locks.Set(ctx, collections.Join(l.Validator, l.UnlockTime.UnixNano()), l); err != nil {
 			return err
 		}
 	}
@@ -200,6 +230,12 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 		g.Slashed = append(g.Slashed, v)
 		return false, nil
 	}); err != nil {
+		return nil, err
+	}
+	if g.Movement, err = k.movementState(ctx); err != nil {
+		return nil, err
+	}
+	if g.Flows, g.Departed, g.Locks, g.Charged, err = k.movementRecords(ctx); err != nil {
 		return nil, err
 	}
 	if g.OpenBatchId, err = k.OpenBatchID.Get(ctx); err != nil {

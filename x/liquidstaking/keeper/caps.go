@@ -22,10 +22,32 @@ type limits struct {
 	bonded    math.Int
 	tokens    map[string]math.Int
 	reduction math.Int
+	// flowCap is the most the module may add to one validator in an epoch,
+	// nil when there is no cap, and incoming what it has added so far.
+	flowCap  *math.Int
+	incoming map[string]math.Int
 }
 
 func (l limits) active() bool {
-	return l.poolBps < types.BasisPoints || l.networkBps < types.BasisPoints
+	return l.poolBps < types.BasisPoints || l.networkBps < types.BasisPoints || l.flowCap != nil
+}
+
+// shift moves amount between two validators in the projection, after a
+// redelegation executed in the same page.
+func (l limits) shift(source, destination string, amount math.Int) {
+	if stake, ok := l.tokens[source]; ok {
+		l.tokens[source] = stake.Sub(amount)
+	}
+	if stake, ok := l.tokens[destination]; ok {
+		l.tokens[destination] = stake.Add(amount)
+	}
+	if l.incoming != nil {
+		if in, ok := l.incoming[destination]; ok {
+			l.incoming[destination] = in.Add(amount)
+		} else {
+			l.incoming[destination] = amount
+		}
+	}
 }
 
 // readLimits takes validator stake from the gates already read, so the
@@ -38,6 +60,20 @@ func (k *Keeper) readLimits(ctx context.Context, g gates, b backing) (limits, er
 	l := limits{
 		poolBps: params.MaxValidatorPoolShareBps, networkBps: params.MaxValidatorNetworkShareBps,
 		tokens: make(map[string]math.Int, len(g.outside)), reduction: k.staking.PowerReduction(ctx),
+	}
+	if params.MaxValidatorMovementBps < types.BasisPoints {
+		state, err := k.movementState(ctx)
+		if err != nil {
+			return l, err
+		}
+		allowance := state.CutoffBonded.MulRaw(int64(params.MaxValidatorMovementBps)).QuoRaw(int64(types.BasisPoints))
+		l.flowCap, l.incoming = &allowance, make(map[string]math.Int)
+		if err := k.Flows.Walk(ctx, nil, func(operator string, f types.ValidatorFlow) (bool, error) {
+			l.incoming[operator] = f.Incoming
+			return false, nil
+		}); err != nil {
+			return l, err
+		}
 	}
 	if !l.active() {
 		return l, nil
@@ -57,11 +93,12 @@ func (k *Keeper) readLimits(ctx context.Context, g gates, b backing) (limits, er
 	return l, nil
 }
 
-// networkRoom is the most a fresh delegation may add to a validator before
-// its share of bonded consensus power passes the ceiling. A fresh delegation
-// raises the validator and the total together. Both are projected with the
-// chain's power conversion. nil means no ceiling.
-func (l limits) networkRoom(addr sdk.ValAddress) *math.Int {
+// networkRoom is the most that may be added to a validator before its share
+// of bonded consensus power passes the ceiling. A fresh delegation raises
+// the validator and the total together; a redelegation from another bonded
+// validator leaves the total unchanged. Both are projected with the chain's
+// power conversion. nil means no ceiling.
+func (l limits) networkRoom(addr sdk.ValAddress, fresh bool) *math.Int {
 	if l.networkBps >= types.BasisPoints {
 		return nil
 	}
@@ -72,16 +109,24 @@ func (l limits) networkRoom(addr sdk.ValAddress) *math.Int {
 	}
 	within := func(x math.Int) bool {
 		validator := sdk.TokensToConsensusPower(stake.Add(x), l.reduction)
-		total := sdk.TokensToConsensusPower(l.bonded.Add(x), l.reduction)
+		grown := l.bonded
+		if fresh {
+			grown = grown.Add(x)
+		}
+		total := sdk.TokensToConsensusPower(grown, l.reduction)
 		return new(big.Int).Mul(big.NewInt(validator), big.NewInt(int64(types.BasisPoints))).
 			Cmp(new(big.Int).Mul(big.NewInt(total), big.NewInt(int64(l.networkBps)))) <= 0
 	}
-	// In base units: (stake + x) / (bonded + x) <= bps / 10000.
+	// In base units: (stake + x) / (bonded + x) <= bps / 10000 for a fresh
+	// delegation, and (stake + x) / bonded <= bps / 10000 for a redelegation.
 	numerator := l.bonded.MulRaw(int64(l.networkBps)).Sub(stake.MulRaw(int64(types.BasisPoints)))
 	if !numerator.IsPositive() {
 		return &zero
 	}
-	room := numerator.QuoRaw(int64(types.BasisPoints - l.networkBps))
+	room := numerator.QuoRaw(int64(types.BasisPoints))
+	if fresh {
+		room = numerator.QuoRaw(int64(types.BasisPoints - l.networkBps))
+	}
 	// Rounding to whole power units can put the base-unit bound slightly
 	// over. Step back by one power unit until the projection is within.
 	for i := 0; i < 8 && room.IsPositive() && !within(room); i++ {
@@ -95,24 +140,34 @@ func (l limits) networkRoom(addr sdk.ValAddress) *math.Int {
 
 // ceiling is the largest module delegation the validator may hold when the
 // module's stake budget is budget.
-func (l limits) ceiling(s slot, budget math.Int) math.Int {
+func (l limits) ceiling(s slot, budget math.Int, fresh bool) math.Int {
 	c := budget
 	if l.poolBps < types.BasisPoints {
 		c = budget.MulRaw(int64(l.poolBps)).QuoRaw(int64(types.BasisPoints))
 	}
-	if room := l.networkRoom(s.addr); room != nil {
+	if room := l.networkRoom(s.addr, fresh); room != nil {
 		c = math.MinInt(c, s.current.Add(*room))
 	}
 	return c
 }
 
-// headroom is how much more the validator may receive. nil means no limit.
-func (l limits) headroom(budget math.Int) func(slot) *math.Int {
+// headroom is how much more the validator may receive, by fresh delegation
+// or by redelegation: what the ceilings leave and, where the per-validator
+// movement budget is set, what remains of it. nil means no limit.
+func (l limits) headroom(budget math.Int, fresh bool) func(slot) *math.Int {
 	if !l.active() {
 		return unlimitedHeadroom
 	}
 	return func(s slot) *math.Int {
-		room := math.MaxInt(l.ceiling(s, budget).Sub(s.current), math.ZeroInt())
+		room := l.ceiling(s, budget, fresh).Sub(s.current)
+		if l.flowCap != nil {
+			left := *l.flowCap
+			if in, ok := l.incoming[s.addr.String()]; ok {
+				left = left.Sub(in)
+			}
+			room = math.MinInt(room, left)
+		}
+		room = math.MaxInt(room, math.ZeroInt())
 		return &room
 	}
 }
@@ -132,7 +187,7 @@ func capSlots(slots []slot, budget math.Int, l limits) math.Int {
 	ceilings := make([]math.Int, len(slots))
 	capped := make([]bool, len(slots))
 	for i, s := range slots {
-		ceilings[i] = l.ceiling(s, budget)
+		ceilings[i] = l.ceiling(s, budget, true)
 	}
 	for {
 		excess := math.ZeroInt()

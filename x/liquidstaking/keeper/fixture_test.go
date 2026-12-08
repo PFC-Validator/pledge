@@ -85,6 +85,8 @@ func newFixture(t *testing.T, n int, selfStake int64, params func(*types.Params)
 	g.Params.MinInitialDeposit = math.NewInt(1_000)
 	g.Params.MinLockedShares = math.NewInt(100)
 	g.Params.MaxPoolShareBps = types.BasisPoints
+	// Tests of redelegation switch it on; the rest keep stake where deposits put it.
+	g.Params.MovementPageSize = 0
 	if params != nil {
 		params(&g.Params)
 	}

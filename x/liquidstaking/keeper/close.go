@@ -114,6 +114,14 @@ func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, routing plan, f
 		capacity = capacity.Add(s.capacity)
 	}
 
+	// The close may not take backing below the reserve that departed stake
+	// requires. What it cannot close carries forward.
+	required, _, err := k.reserveRequired(ctx)
+	if err != nil {
+		return out, err
+	}
+	capacity = math.MinInt(capacity, math.MaxInt(before.floor.Sub(required), math.ZeroInt()))
+
 	closing, value := closeAmounts(queued, before.floor, supply, capacity)
 	if !closing.IsPositive() || !value.IsPositive() {
 		return out, nil

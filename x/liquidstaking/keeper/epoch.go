@@ -36,6 +36,8 @@ func (k *Keeper) EndBlocker(ctx sdk.Context) (err error) {
 	// The committed state is checked before any scheduled work touches it.
 	k.runInvariantCheck(ctx)
 	if ctx.BlockTime().Before(epoch.NextBoundary) {
+		// Between boundaries, each block executes one page of the plan.
+		k.runMovementPage(ctx)
 		return nil
 	}
 	cache, commit := ctx.CacheContext()
@@ -95,6 +97,11 @@ func (k *Keeper) runBoundary(ctx sdk.Context, epoch types.EpochState) error {
 	number := epoch.Number + 1
 	report := types.BoundaryReport{Epoch: number, Height: ctx.BlockHeight(), Time: ctx.BlockTime()}
 
+	// The old plan and the unused movement budget end here.
+	if err := k.resetMovement(ctx, number); err != nil {
+		return err
+	}
+
 	settle := k.runStep(ctx, types.StepSettle, params.BoundaryStepGas, func(c sdk.Context) error {
 		settled, err := k.settle(c, types.TriggerBoundary)
 		if err == nil && !settled {
@@ -124,7 +131,11 @@ func (k *Keeper) runBoundary(ctx sdk.Context, epoch types.EpochState) error {
 		}
 		return err
 	})
-	report.Steps = []types.StepResult{settle, retarget, closeStep}
+	// Plan the epoch's redelegations from what the close left.
+	planStep := k.runStep(ctx, types.StepPlan, params.BoundaryStepGas, func(c sdk.Context) error {
+		return k.planMovement(c, epoch)
+	})
+	report.Steps = []types.StepResult{settle, retarget, closeStep, planStep}
 
 	epoch.Number = number
 	epoch.NextBoundary = ctx.BlockTime().Add(length)

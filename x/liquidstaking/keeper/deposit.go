@@ -177,7 +177,7 @@ func (k *Keeper) deposit(
 	}
 	budget := before.floor.Add(amount.Amount)
 	slots, _ := routing.slots(budget, before)
-	plan, err := planDeposit(amount.Amount, slots, params.MaxDepositTargets, routing.limits.headroom(budget))
+	plan, err := planDeposit(amount.Amount, slots, params.MaxDepositTargets, routing.limits.headroom(budget, true))
 	if err != nil {
 		return fail(err)
 	}
@@ -304,7 +304,7 @@ func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin)
 	}
 	budget := before.floor.Add(amount.Amount)
 	slots, _ := routing.slots(budget, before)
-	plan, err := planDeposit(amount.Amount, slots, params.MaxDepositTargets, routing.limits.headroom(budget))
+	plan, err := planDeposit(amount.Amount, slots, params.MaxDepositTargets, routing.limits.headroom(budget, true))
 	if err != nil {
 		return err
 	}

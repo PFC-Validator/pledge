@@ -7,6 +7,7 @@ import (
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 )
 
@@ -53,6 +54,15 @@ type StakingKeeper interface {
 	GetAllUnbondingDelegations(ctx context.Context, delegator sdk.AccAddress) ([]stakingtypes.UnbondingDelegation, error)
 	PutUnbondingOnHold(ctx context.Context, id uint64) error
 	UnbondingCanComplete(ctx context.Context, id uint64) error
+	// InstantRedelegate and BurnDelegation are added to x/staking by this
+	// repository's SDK patch and serve the module's delegator account only.
+	InstantRedelegate(ctx context.Context, delAddr sdk.AccAddress, valSrcAddr, valDstAddr sdk.ValAddress, sharesAmount math.LegacyDec) (math.Int, math.LegacyDec, error)
+	BurnDelegation(ctx context.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress, amount math.Int) (math.Int, math.LegacyDec, error)
+}
+
+// SlashingKeeper supplies the slash fractions the liability reserve reads.
+type SlashingKeeper interface {
+	GetParams(ctx context.Context) (slashingtypes.Params, error)
 }
 
 // DistrKeeper is the part of x/distribution the module uses.

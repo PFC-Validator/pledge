@@ -1,0 +1,217 @@
+#!/usr/bin/env python3
+"""Redelegate module stake on a disposable node and let a downtime slash bill the stake that left."""
+import argparse
+import base64
+import hashlib
+import json
+import re
+import signal
+import socket
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.error import URLError
+from urllib.request import urlopen
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("binary", type=Path)
+parser.add_argument("--idle", type=int, default=40, help="validators that never sign and are slashed for downtime")
+args = parser.parse_args()
+binary = args.binary.resolve()
+deposit = 3_000_000_000
+window = 40  # blocks until the idle validators are slashed for downtime
+idle_stake = 100_000_000
+
+
+def coin(amount):
+    return {"denom": "uluna", "amount": str(amount)}
+
+
+def port():
+    with socket.socket() as sock:
+        sock.bind(("127.0.0.1", 0))
+        return sock.getsockname()[1]
+
+
+def trial(home, idle):
+    chain = "xluna-movement"
+
+    def cli(*cmd):
+        result = subprocess.run([binary, *cmd, "--home", home], capture_output=True, text=True)
+        if result.returncode:
+            raise RuntimeError(f"{cmd[:2]}: {result.stderr[-1200:]}")
+        return result.stdout.strip()
+
+    def address(raw, kind):
+        return re.search(rf"Bech32 {kind}: (\S+)", cli("debug", "addr", raw.hex()))[1]
+
+    cli("init", "movement-fixture", "--chain-id", chain)
+    cli("keys", "add", "depositor", "--keyring-backend", "test", "--output", "json")
+    wallet = cli("keys", "show", "depositor", "-a", "--keyring-backend", "test")
+    cli("genesis", "add-genesis-account", wallet, "1000000000000uluna")
+    path = home / "config/genesis.json"
+    genesis = json.loads(path.read_bytes())
+    state = genesis["app_state"]
+    staking, bank = state["staking"], state["bank"]
+    local_pub = base64.b64decode(json.loads(cli("comet", "show-validator"))["key"])
+    operators, total_bond = [], 0
+    for i in range(idle + 1):
+        # The first validator signs alone and holds quorum. The rest never run.
+        if i:
+            pem = subprocess.check_output(["openssl", "genpkey", "-algorithm", "ED25519"])
+            pub = subprocess.check_output(["openssl", "pkey", "-pubout", "-outform", "DER"], input=pem)[-32:]
+        else:
+            pub = local_pub
+        raw = hashlib.sha256(pub).digest()[:20]
+        operator, consensus = address(raw, "Val"), address(raw, "Con")
+        state["slashing"]["signing_infos"].append({"address": consensus, "validator_signing_info": {
+            "address": consensus, "start_height": "0", "index_offset": "0",
+            "jailed_until": "1970-01-01T00:00:00Z", "tombstoned": False, "missed_blocks_counter": "0"}})
+        stake = 1_000_000_000_000 if i == 0 else idle_stake
+        total_bond += stake
+        shares = f"{stake}.000000000000000000"
+        staking["validators"].append({
+            "operator_address": operator,
+            "consensus_pubkey": {"@type": "/cosmos.crypto.ed25519.PubKey", "key": base64.b64encode(pub).decode()},
+            "status": "BOND_STATUS_BONDED", "tokens": str(stake), "delegator_shares": shares,
+            "description": {"moniker": f"validator-{i}"}, "unbonding_height": "0",
+            "unbonding_time": "1970-01-01T00:00:00Z", "min_self_delegation": "1",
+            "commission": {"commission_rates": {"rate": "0", "max_rate": "1", "max_change_rate": "1"},
+                           "update_time": "1970-01-01T00:00:00Z"},
+        })
+        staking["delegations"].append({"delegator_address": wallet, "validator_address": operator, "shares": shares})
+        operators.append(operator)
+    bonded_pool = address(hashlib.sha256(b"bonded_tokens_pool").digest()[:20], "Acc")
+    bank["balances"].append({"address": bonded_pool, "coins": [coin(total_bond)]})
+    bank["supply"] = [coin(1_000_000_000_000 + total_bond)]
+
+    # The first policy sends every deposit to one idle validator, the source.
+    # The second, from epoch 2, weights every validator equally, so the
+    # module plans one move from the source to each of the others and
+    # executes one a block. The moves are still running when the idle
+    # validators, the source among them, are slashed for downtime.
+    source = operators[1]
+    even = [{"validator": o, "weight": "1"} for o in operators]
+    module = state["liquidstaking"]
+    module["params"].update(max_tracked_validators=len(operators), max_pool_share_bps=10000,
+                            movement_page_size=1, movement_deadband_bps=0, module_redelegation_cooldown="0s")
+    # An epoch is one seventh of the unbonding period: six seconds.
+    staking["params"]["unbonding_time"] = "42s"
+    module["revisions"] = [
+        {"version": "1", "first_epoch": "0", "weights": [{"validator": source, "weight": "1"}]},
+        {"version": "2", "first_epoch": "2", "weights": even},
+    ]
+    module["epoch"].update(active_revision="1", eligible=[{"validator": source, "weight": "1"}])
+    state["slashing"]["params"].update(signed_blocks_window=str(window), min_signed_per_window="0.5",
+                                       slash_fraction_downtime="0.01", downtime_jail_duration="600s")
+    path.write_text(json.dumps(genesis))
+
+    cfg = home / "config/config.toml"
+    cfg.write_text(cfg.read_text().replace('timeout_commit = "5s"', 'timeout_commit = "500ms"')
+                   .replace('pprof_laddr = "localhost:6060"', 'pprof_laddr = ""'))
+    rpc, peer = port(), port()
+    while rpc == peer:
+        peer = port()
+    endpoint = f"tcp://127.0.0.1:{rpc}"
+    log_path = home / "node.log"
+    with log_path.open("w") as log:
+        proc = subprocess.Popen([binary, "start", "--home", home, "--rpc.laddr", endpoint,
+                                 "--p2p.laddr", f"tcp://127.0.0.1:{peer}", "--p2p.pex=false",
+                                 "--api.enable=false", "--grpc.enable=false", "--grpc-web.enable=false",
+                                 "--minimum-gas-prices", "0uluna"], stdout=log, stderr=log)
+
+    def rpc_get(path):
+        with urlopen(f"http://127.0.0.1:{rpc}/{path}", timeout=4) as r:
+            return json.load(r).get("result")
+
+    def wait(check, seconds=120):
+        until = time.monotonic() + seconds
+        while time.monotonic() < until:
+            if proc.poll() is not None:
+                break
+            try:
+                value = check()
+                if value:
+                    return value
+            except (URLError, TimeoutError):
+                pass
+            time.sleep(0.25)
+        text = log_path.read_text()
+        at = text.find("panic:")
+        raise RuntimeError(text[at:at + 1500] if at >= 0 else text[-3000:])
+
+    def query(*cmd):
+        return json.loads(cli("q", *cmd, "--node", endpoint, "-o", "json"))
+
+    def height():
+        return int(rpc_get("status")["sync_info"]["latest_block_height"])
+
+    try:
+        wait(lambda: rpc_get("block?height=2"))
+        result = json.loads(cli("tx", "liquidstaking", "deposit", f"{deposit}uluna", "1",
+                                "--node", endpoint, "--chain-id", chain, "--from", "depositor",
+                                "--keyring-backend", "test", "--gas", "2000000", "--fees", "0uluna", "-y", "-o", "json"))
+        assert result["code"] == 0, result["raw_log"]
+        tx = wait(lambda: rpc_get("tx?hash=0x" + result["txhash"]))
+        assert tx["tx_result"]["code"] == 0, tx["tx_result"]["log"]
+        pool = query("liquidstaking", "pool")
+        delegator = pool["delegator_address"]
+        supply = query("bank", "total-supply-of", "uxluna")["amount"]["amount"]
+
+        def held():
+            rows = query("staking", "delegations", delegator, "--page-limit", "200")["delegation_responses"]
+            return {row["delegation"]["validator_address"]: int(row["balance"]["amount"]) for row in rows}
+        assert held() == {source: deposit}, held()
+
+        # Wait for the slash of the idle validators, and a few blocks more.
+        charged = wait(lambda: query("liquidstaking", "movement").get("charged"), seconds=180)
+        slashed_at = height()
+        wait(lambda: height() >= slashed_at + 6)
+        movement = query("liquidstaking", "movement")
+        pool = query("liquidstaking", "pool")
+        assert not pool.get("pause", {}).get("paused"), pool
+        assert query("bank", "total-supply-of", "uxluna")["amount"]["amount"] == supply
+
+        # One charge, for the source. A downtime slash runs two blocks after
+        # its infraction height, so the stake that left the source in those
+        # two blocks pays 1% of what left. Stake that left earlier pays
+        # nothing, and so does stake that left any validator after the slash,
+        # which it had already paid where it was.
+        assert len(charged) == 1 and charged[0]["validator"] == source, charged
+        infraction = int(charged[0]["infraction_height"])
+        billed = 0
+        for entry in movement["departed"]:
+            initial, remaining = int(entry["initial_balance"]), int(entry["remaining_balance"])
+            liable = entry["validator"] == source and infraction <= int(entry["creation_height"]) < infraction + 2
+            expect = initial // 100 if liable else 0
+            assert initial - remaining == expect, (infraction, entry)
+            billed += expect
+        assert billed > 0 and int(charged[0]["charged"]) == billed, (billed, charged)
+        assert abs(int(charged[0]["burned"]) - billed) <= len(operators), charged
+        assert int(movement["departed_stake"]) == sum(int(e["remaining_balance"]) for e in movement["departed"])
+
+        # Stake kept moving off the jailed source, and the pool lost only
+        # the slashes: 1% of what was at an idle validator or had just left
+        # one. x/staking sizes a slash from the power at the infraction and
+        # takes it from every current delegator, so the stake that reached
+        # two validators in the last two blocks also carries part of the 1%
+        # their own delegators owed.
+        positions = held()
+        moved = int(movement["movement"]["moved"])
+        lost = deposit - int(pool["backing"])
+        assert billed <= lost <= deposit // 100 + 2 * (idle_stake // 100) + 2 * len(operators), (lost, pool)
+        return {"validators": len(operators), "slash_height": slashed_at, "infraction_height": infraction,
+                "departed_entries": len(movement["departed"]), "billed_uluna": billed,
+                "burned_uluna": int(charged[0]["burned"]), "positions": len(positions),
+                "left_at_source": positions.get(source, 0), "moved_this_epoch": moved,
+                "backing": int(pool["backing"]), "lost_uluna": lost,
+                "reserve_required": int(movement["reserve_required"])}
+    finally:
+        if proc.poll() is None:
+            proc.send_signal(signal.SIGTERM)
+            proc.wait(30)
+
+
+with tempfile.TemporaryDirectory() as directory:
+    print(json.dumps(trial(Path(directory), args.idle)), flush=True)

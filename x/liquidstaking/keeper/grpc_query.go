@@ -116,7 +116,7 @@ func (q queryServer) Targets(goCtx context.Context, _ *types.QueryTargetsRequest
 	}
 	g := routing.gates
 	slots, unassigned := routing.slots(b.floor, b)
-	headroom := routing.limits.headroom(b.floor)
+	headroom := routing.limits.headroom(b.floor, true)
 	res := &types.QueryTargetsResponse{Unassigned: unassigned}
 	for _, s := range slots {
 		operator := s.addr.String()
@@ -139,6 +139,25 @@ func (q queryServer) Targets(goCtx context.Context, _ *types.QueryTargetsRequest
 			}
 		}
 		res.Targets = append(res.Targets, row)
+	}
+	return res, nil
+}
+
+func (q queryServer) Movement(goCtx context.Context, _ *types.QueryMovementRequest) (*types.QueryMovementResponse, error) {
+	ctx := sdk.UnwrapSDKContext(goCtx)
+	res := &types.QueryMovementResponse{}
+	var err error
+	if res.Movement, err = q.k.movementState(ctx); err != nil {
+		return nil, err
+	}
+	if res.Flows, res.Departed, res.Locks, res.Charged, err = q.k.movementRecords(ctx); err != nil {
+		return nil, err
+	}
+	if res.ReserveFraction, err = q.k.reserveFraction(ctx); err != nil {
+		return nil, err
+	}
+	if res.ReserveRequired, res.DepartedStake, err = q.k.reserveRequired(ctx); err != nil {
+		return nil, err
 	}
 	return res, nil
 }

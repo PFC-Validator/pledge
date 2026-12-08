@@ -279,7 +279,7 @@ with tempfile.TemporaryDirectory() as tmp:
         assert closed["shares"] == "500000" and int(closed["principal"]) >= 500000
         assert query(new, "bank", "total-supply-of", "uxluna")["amount"]["amount"] == "1500000"
         steps = query(new, "liquidstaking", "epoch")["last_report"]["steps"]
-        assert [s["step"] for s in steps] == ["settle", "retarget", "close"] and all(s.get("ok") for s in steps), steps
+        assert [s["step"] for s in steps] == ["settle", "retarget", "close", "plan"] and all(s.get("ok") for s in steps), steps
     with node(new) as wait:
         wait(lambda: request("status"))
         # The restarted node still holds the batch. Its entry matures and the claim pays the proceeds.

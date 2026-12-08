@@ -25,4 +25,9 @@ message GenesisState {
   Accounting accounting = 15 [(gogoproto.nullable) = false];
   // slashed lists validators slashed since the last invariant check.
   repeated string slashed = 16;
+  MovementState movement = 17 [(gogoproto.nullable) = false];
+  repeated ValidatorFlow flows = 18 [(gogoproto.nullable) = false];
+  repeated DepartedEntry departed = 19 [(gogoproto.nullable) = false];
+  repeated ChargedInfraction charged = 20 [(gogoproto.nullable) = false];
+  repeated StakeLock locks = 21 [(gogoproto.nullable) = false];
 }

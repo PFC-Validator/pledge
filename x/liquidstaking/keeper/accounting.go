@@ -33,7 +33,7 @@ func (k *Keeper) adjust(ctx context.Context, change func(*types.Accounting)) err
 		return err
 	}
 	change(&a)
-	if a.Supply.IsNegative() || a.EscrowedShares.IsNegative() || a.LockedShares.IsNegative() || a.UnpaidProceeds.IsNegative() {
+	if a.Supply.IsNegative() || a.EscrowedShares.IsNegative() || a.LockedShares.IsNegative() || a.UnpaidProceeds.IsNegative() || a.DepartedStake.IsNegative() {
 		return types.ErrInvariant.Wrap("an accounting total would be negative")
 	}
 	return k.Accounting.Set(ctx, a)
@@ -188,6 +188,22 @@ func (k *Keeper) checkInvariants(ctx context.Context) error {
 	}
 	if queued != len(held) {
 		return broken("x/staking holds %d unbonding entries for the module; %d are queued", len(held), queued)
+	}
+
+	// The departed-stake total is the remaining balance of the entries, each
+	// no larger than what first left.
+	departed := math.ZeroInt()
+	if err := k.Departed.Walk(ctx, nil, func(_ departedKey, e types.DepartedEntry) (bool, error) {
+		if e.RemainingBalance.IsNegative() || e.RemainingBalance.GT(e.InitialBalance) {
+			return true, broken("departed entry at %s height %d holds %s of %s", e.Validator, e.CreationHeight, e.RemainingBalance, e.InitialBalance)
+		}
+		departed = departed.Add(e.RemainingBalance)
+		return false, nil
+	}); err != nil {
+		return err
+	}
+	if !departed.Equal(acc.DepartedStake) {
+		return broken("departed entries hold %s; the module recorded %s", departed, acc.DepartedStake)
 	}
 	return nil
 }

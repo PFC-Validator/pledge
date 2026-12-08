@@ -66,7 +66,9 @@ def prepare(stage):
     for module in ("params", "crisis"):
         subpath = Path("cosmos", module)
         overlay(api53 / subpath, sdk / "terra-api" / subpath)
-    patch(sdk, "terra-sdk55-legacy")
+    # The second patch gives x/liquidstaking's delegator account instant
+    # redelegation and bills it in Slash for stake it moved away.
+    patch(sdk, "terra-sdk55-legacy", "sdk-v0.55.2-module-stake")
     subprocess.run(["go", "mod", "edit", "-replace=cosmossdk.io/api=./terra-api"],
                    cwd=sdk, env=ENV, check=True)
 

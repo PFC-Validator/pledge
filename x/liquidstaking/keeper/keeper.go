@@ -23,10 +23,11 @@ type Keeper struct {
 	cdc       codec.BinaryCodec
 	authority string
 
-	account types.AccountKeeper
-	bank    types.BankKeeper
-	staking types.StakingKeeper
-	distr   types.DistrKeeper
+	account  types.AccountKeeper
+	bank     types.BankKeeper
+	staking  types.StakingKeeper
+	distr    types.DistrKeeper
+	slashing types.SlashingKeeper
 
 	delegator sdk.AccAddress
 	rewards   sdk.AccAddress
@@ -39,9 +40,18 @@ type Keeper struct {
 	Pause      collections.Item[types.PauseState]
 	// Positions, Accounting and Slashed are the module's own records, which
 	// the invariant check compares with the bank and staking state.
-	Positions   collections.Map[string, types.Position]
-	Accounting  collections.Item[types.Accounting]
-	Slashed     collections.KeySet[string]
+	Positions  collections.Map[string, types.Position]
+	Accounting collections.Item[types.Accounting]
+	Slashed    collections.KeySet[string]
+	// Movement is the epoch's redelegation plan. Flows count the stake added
+	// to and redelegated from each validator this epoch. Departed entries
+	// keep moved stake liable at its source, Charged marks slashes already
+	// billed to them, and Locks hold moved stake inside the cooldown.
+	Movement    collections.Item[types.MovementState]
+	Flows       collections.Map[string, types.ValidatorFlow]
+	Departed    collections.Map[collections.Pair[string, collections.Pair[int64, uint64]], types.DepartedEntry]
+	Charged     collections.Map[collections.Pair[string, collections.Pair[int64, int64]], types.ChargedInfraction]
+	Locks       collections.Map[collections.Pair[string, int64], types.StakeLock]
 	OpenBatchID collections.Item[uint64]
 	Revisions   collections.Map[uint64, types.PolicyRevision]
 	Batches     collections.Map[uint64, types.Batch]
@@ -67,9 +77,9 @@ type Keeper struct {
 func NewKeeper(
 	cdc codec.BinaryCodec, storeService corestore.KVStoreService,
 	account types.AccountKeeper, bank types.BankKeeper, staking types.StakingKeeper, distr types.DistrKeeper,
-	authority string,
+	slashing types.SlashingKeeper, authority string,
 ) *Keeper {
-	k := &Keeper{cdc: cdc, authority: authority, account: account, bank: bank, staking: staking, distr: distr}
+	k := &Keeper{cdc: cdc, authority: authority, account: account, bank: bank, staking: staking, distr: distr, slashing: slashing}
 	for name, dst := range map[string]*sdk.AccAddress{
 		types.DelegatorAccount: &k.delegator, types.RewardsAccount: &k.rewards, types.ClaimsAccount: &k.claims,
 	} {
@@ -99,6 +109,13 @@ func NewKeeper(
 	k.Positions = collections.NewMap(sb, types.PositionsKey, "positions", collections.StringKey, codec.CollValue[types.Position](cdc))
 	k.Accounting = collections.NewItem(sb, types.AccountingKey, "accounting", codec.CollValue[types.Accounting](cdc))
 	k.Slashed = collections.NewKeySet(sb, types.SlashedKey, "slashed", collections.StringKey)
+	k.Movement = collections.NewItem(sb, types.MovementKey, "movement", codec.CollValue[types.MovementState](cdc))
+	k.Flows = collections.NewMap(sb, types.FlowsKey, "flows", collections.StringKey, codec.CollValue[types.ValidatorFlow](cdc))
+	k.Departed = collections.NewMap(sb, types.DepartedKey, "departed",
+		collections.PairKeyCodec(collections.StringKey, collections.PairKeyCodec(collections.Int64Key, collections.Uint64Key)), codec.CollValue[types.DepartedEntry](cdc))
+	k.Charged = collections.NewMap(sb, types.ChargedKey, "charged",
+		collections.PairKeyCodec(collections.StringKey, collections.PairKeyCodec(collections.Int64Key, collections.Int64Key)), codec.CollValue[types.ChargedInfraction](cdc))
+	k.Locks = collections.NewMap(sb, types.LocksKey, "locks", collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.StakeLock](cdc))
 	schema, err := sb.Build()
 	if err != nil {
 		panic(err)

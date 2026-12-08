@@ -82,6 +82,9 @@ func (k *Keeper) delegate(ctx context.Context, plan []allocation) error {
 		if err := k.recordShares(ctx, a.addr, added); err != nil {
 			return err
 		}
+		if err := k.addFlow(ctx, a.addr, a.amount, math.ZeroInt()); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -157,7 +160,7 @@ func (k *Keeper) settle(ctx sdk.Context, trigger string) (settled bool, err erro
 		}
 		budget := before.floor.Add(pending)
 		slots, _ := routing.slots(budget, before)
-		plan, held, err := planCompound(pending, slots, routing.limits.headroom(budget))
+		plan, held, err := planCompound(pending, slots, routing.limits.headroom(budget, true))
 		if err != nil {
 			return false, err
 		}

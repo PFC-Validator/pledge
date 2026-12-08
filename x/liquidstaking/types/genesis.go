@@ -15,6 +15,7 @@ func DefaultGenesis() *GenesisState {
 		OpenBatchId: 1,
 		Batches:     []Batch{NewOpenBatch(1)},
 		Accounting:  ZeroAccounting(),
+		Movement:    MovementState{CutoffBonded: math.ZeroInt(), Moved: math.ZeroInt()},
 	}
 }
 
@@ -22,6 +23,7 @@ func DefaultGenesis() *GenesisState {
 func ZeroAccounting() Accounting {
 	return Accounting{
 		Supply: math.ZeroInt(), EscrowedShares: math.ZeroInt(), LockedShares: math.ZeroInt(), UnpaidProceeds: math.ZeroInt(),
+		DepartedStake: math.ZeroInt(),
 	}
 }
 
@@ -100,6 +102,64 @@ func (g GenesisState) Validate() error {
 	for _, r := range g.Receipts {
 		if _, ok := batches[r.BatchId]; !ok {
 			return errorsmod.Wrapf(ErrInvalidAmount, "receipt %d refers to unknown batch %d", r.UnbondingId, r.BatchId)
+		}
+	}
+	return g.validateMovement()
+}
+
+// validateMovement checks the redelegation plan and the records that keep
+// moved stake liable. The departed-stake total must equal what the entries
+// still hold.
+func (g GenesisState) validateMovement() error {
+	bad := func(format string, args ...any) error { return errorsmod.Wrapf(ErrInvalidAmount, format, args...) }
+	unset := func(amounts ...math.Int) bool {
+		for _, a := range amounts {
+			if a.IsNil() || a.IsNegative() {
+				return true
+			}
+		}
+		return false
+	}
+	m := g.Movement
+	if unset(m.CutoffBonded, m.Moved) || int(m.Cursor) > len(m.Moves) {
+		return bad("movement plan has invalid counters")
+	}
+	for _, move := range m.Moves {
+		if unset(move.Amount) || !move.Amount.IsPositive() || move.Source == move.Destination {
+			return bad("planned move from %s to %s is invalid", move.Source, move.Destination)
+		}
+	}
+	for _, f := range g.Flows {
+		if unset(f.Incoming, f.Outgoing) {
+			return bad("flow of %s is invalid", f.Validator)
+		}
+	}
+	type entryKey struct {
+		validator string
+		height    int64
+		sequence  uint64
+	}
+	entries := make(map[entryKey]bool, len(g.Departed))
+	departed := math.ZeroInt()
+	for _, e := range g.Departed {
+		key := entryKey{e.Validator, e.CreationHeight, e.Sequence}
+		if entries[key] || unset(e.InitialBalance, e.RemainingBalance) || e.RemainingBalance.GT(e.InitialBalance) {
+			return bad("departed entry at %s height %d is repeated or has invalid balances", e.Validator, e.CreationHeight)
+		}
+		entries[key] = true
+		departed = departed.Add(e.RemainingBalance)
+	}
+	if recorded := g.Accounting.DepartedStake; !recorded.IsNil() && !recorded.Equal(departed) || recorded.IsNil() && departed.IsPositive() {
+		return bad("departed entries hold %s but the accounting records %s", departed, recorded)
+	}
+	for _, c := range g.Charged {
+		if unset(c.Charged, c.Burned) || c.Burned.GT(c.Charged) {
+			return bad("charged infraction of %s at height %d has invalid amounts", c.Validator, c.InfractionHeight)
+		}
+	}
+	for _, l := range g.Locks {
+		if unset(l.Amount) {
+			return bad("lock at %s has an invalid amount", l.Validator)
 		}
 	}
 	return nil
