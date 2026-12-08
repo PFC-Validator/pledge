@@ -64,3 +64,6 @@ node_modules
 test-data
 chain-upgrade-data
 /.pledge-deps/
+
+/.deps/
+/.deps-stage-*/

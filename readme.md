@@ -9,33 +9,40 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes the first native xLUNA keeper. |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
-## Build and install the baseline
+## Build and install v2.23
 
-Use macOS or glibc Linux on amd64 or arm64, with Git, Bash, Make, Python 3, a C compiler and Go with toolchain download support. On Linux, install the usual C development headers. On macOS, install the Xcode Command Line Tools. The build selects the Go version in `.go-version`, downloads public Go modules, and installs the matching native wasmvm library beside the executable under the chosen prefix.
+This is the development candidate for the scheduled `v2.23` upgrade. It runs the existing v2.22.1 feature set on Cosmos SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0, wasmd 0.70.6 and wasmvm 3.0.10. It retains ICS-29 fee middleware, async ICQ and capabilities, adds governance-controlled IBC transfer rate limiting, and uses Ed25519 consensus.
 
-```sh
-git clone --branch v2.22.1-pledgeway https://github.com/PFC-Validator/pledge.git pledge-baseline
-cd pledge-baseline
-make install PREFIX="$HOME/.local"
-"$HOME/.local/bin/pledged" version
-```
-
-Expected version: `v2.22.1-pledgeway-genesis1`. Use a separate clone and installation prefix for each version you want to compare. With the default prefix, add `$HOME/.local/bin` to your PATH.
-
-`make build` creates `build/pledged`. The branded CLI defaults to `~/.pledged`. Operators using the original `terrad` command, flags and home layout can run `make network-daemon` and use `build/terrad`. Both commands use the same application and consensus code. Keep the matching `lib/pledge/` directory with the executable when moving an installation.
-
-## What differs from Phoenix v2.22.1
-
-The baseline starts at the original v2.22.1 tag. Its CometBFT 0.38.27 patch stores a SHA-256 reference for large genesis application states and verifies the supplied genesis when reopening the database. It keeps the existing storage format for small genesis documents. The Pledge binary also carries the application version above. The public rehearsal container uses the tag `ghcr.io/pfc-developer/pledge:v2.22.1`. Its Linux amd64 digest is `sha256:b8fd6d5d34ef5615b2d445afe8944af4ad1a38c11a6146de66ba7c5d181da133`.
-
-To verify the patch locally after a build:
+Use macOS or glibc Linux on amd64 or arm64, with Git, Bash, Make, Python 3, a C compiler and Go with toolchain download support. Install Xcode Command Line Tools on macOS, or your distribution’s C development headers on Linux. Go downloads the pinned toolchain and public modules. The build verifies dependency checksums, prepares the patched sources, and installs the matching native Wasm library under your chosen prefix.
 
 ```sh
-GOTOOLCHAIN="go$(cat .go-version)" GOWORK=off go test -mod=readonly github.com/cometbft/cometbft/node -run '^TestGenesisReference' -count=1
+git clone --branch v2.23 https://github.com/PFC-Validator/pledge.git pledge-core
+cd pledge-core
+make install PREFIX="$HOME/.local/pledge-v223"
+"$HOME/.local/pledge-v223/bin/pledged" version
 ```
 
-## Join the rehearsal
+Expected version: `v2.23.0-dev`. For a local build, run `make build` and use `build/pledged`. The branded CLI defaults to `~/.pledged`. For an existing `terrad` service, `make network-daemon` builds `build/terrad` with the original CLI and home layout. Use a separate clone, installation prefix and node home per network.
 
-The join guide publishes the chain ID, genesis checksum, archive, persistent peers and RPC. A new full node needs the matching database archive to recover the Phoenix application state. [Public join guide](https://join.pledge.pfc.zone/)
+## Exercise the core upgrade
+
+The scheduled upgrade fixture starts a disposable v2.22.1 chain, executes a Wasm contract, submits and votes a `v2.23` software-upgrade proposal, restarts the application at the upgrade height and calls the same contract again. It also checks the retained IBC settings. Build the baseline in a second clone:
+
+```sh
+git clone --branch v2.22.1-pledgeway https://github.com/PFC-Validator/pledge.git ../pledge-baseline
+make -C ../pledge-baseline network-daemon
+make network-daemon
+scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terrad
+```
+
+## Exercise xLUNA
+
+The initial native liquid-staking keeper handles delegation, transferable xLUNA receipts, reward collection and slash-adjusted share pricing. The tests exercise those operations with bank, staking and distribution keepers and verify rollback if the final transfer fails.
+
+```sh
+GOTOOLCHAIN="go$(cat .go-version)" GOWORK=off go test -mod=readonly ./x/liquidstaking -count=1
+```
+
+Wallet-facing deposits still need a signed transaction route, persisted validator targets and upgrade initialization. This branch is for development and upgrade rehearsals.
 
 The original application uses the Apache License 2.0. See [LICENSE](LICENSE) and the upstream licenses shipped with the module sources.
