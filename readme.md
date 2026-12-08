@@ -9,6 +9,8 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes the first native xLUNA keeper. |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
+[Container images and Docker commands](containers/pledge/README.md)
+
 ## Build and install v3
 
 This development branch builds the v2.23 application together with the Pledge hybrid consensus engine. Validators use separate Ed25519 and ML-DSA-65 key references. A governance-approved checkpoint binds the public keys to the chain ID and activation height. The quorum calculation counts each validator’s voting power once.
