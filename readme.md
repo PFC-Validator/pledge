@@ -39,7 +39,15 @@ scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terra
 
 ## Exercise xLUNA
 
-The v2.23 store starts with deposits disabled. On an isolated test network, governance can enable them with a `/pledge.liquidstaking.v1.MsgSetParams` proposal. Supply the governance module account as `authority` and `params` with `enabled: true` and a `targets` array. Each target has a bonded validator operator address in `validator` and a positive integer `weight`. Supply up to 16 distinct targets. The module sorts them by validator address before allocating any rounding remainder. The initial roster and its weights are fixed. Governance can pause and resume deposits with the same targets.
+The v2.23 store starts with deposits disabled. On an isolated test network, governance can enable them with a `/pledge.liquidstaking.v1.MsgSetParams` proposal. Supply the governance module account as `authority` and `params` with `enabled: true` and a `targets` array. Each target has a bonded validator operator address in `validator` and a positive integer `weight`. Governance can select up to 32 distinct validators. The module sorts them by validator address before allocating any rounding remainder. The initial roster and its weights are fixed. Governance can pause and resume deposits with the same targets.
+
+To measure deposits with all 32 target slots filled on a disposable node, build the daemon and run the rehearsal below. It uses equal target weights, one consensus signer with quorum, and real wallet-signed transactions. The first transaction delegates 100 LUNA and pays a large fixture fee to generate rewards on every validator. The second delegates another 100 LUNA and reinvests those rewards. The output includes committed gas, receipt supply and compounded LUNA in base units. The fee used to seed rewards is independent of the measured gas.
+
+```sh
+make build
+scripts/rehearsal/check-xluna-full-set build/pledged 32
+```
+
 
 Query the switch, roster and module delegator address before staking. In the following example, set `CHAIN_ID`, `RPC`, `WALLET` and a future `DEADLINE_HEIGHT` for the test network:
 
