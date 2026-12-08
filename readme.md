@@ -9,6 +9,8 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes the first native xLUNA keeper. |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
+[Container images and Docker commands](containers/pledge/README.md)
+
 ## Build and install the baseline
 
 Use macOS or glibc Linux on amd64 or arm64, with Git, Bash, Make, Python 3, a C compiler and Go with toolchain download support. On Linux, install the usual C development headers. On macOS, install the Xcode Command Line Tools. The build selects the Go version in `.go-version`, downloads public Go modules, and installs the matching native wasmvm library beside the executable under the chosen prefix.
