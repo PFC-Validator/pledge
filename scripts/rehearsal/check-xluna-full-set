@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure two signed xLUNA deposits against every bonded validator on a disposable node."""
+"""Measure signed xLUNA deposits with a position at every bonded validator on a disposable node."""
 import argparse
 import base64
 import hashlib
@@ -10,7 +10,6 @@ import socket
 import subprocess
 import tempfile
 import time
-from decimal import Decimal
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
@@ -89,11 +88,18 @@ def trial(home, count):
                            "update_time": "1970-01-01T00:00:00Z"},
         })
         staking["delegations"].append({"delegator_address": wallet, "validator_address": operator, "shares": shares})
-        roster.append({"validator": operator, "weight": 1})
+        roster.append({"validator": operator, "weight": "1"})
     bonded_pool = address(hashlib.sha256(b"bonded_tokens_pool").digest()[:20], "Acc")
     bank["balances"].append({"address": bonded_pool, "coins": [coin(total_bond)]})
     bank["supply"] = [coin(1_000_000_000_000 + total_bond)]
-    state["liquidstaking"] = {"enabled": True, "targets": roster}
+    # Start with the policy already active for every validator, raise the
+    # roster and pool limits to the fixture's size, and settle before any
+    # deposit that follows the previous settlement by more than a second.
+    module = state["liquidstaking"]
+    module["params"].update(max_tracked_validators=count, max_pool_share_bps=10000,
+                            settlement_interval="1s", boundary_step_gas=str(block_gas))
+    module["revisions"] = [{"version": "1", "first_epoch": "0", "weights": roster}]
+    module["epoch"].update(active_revision="1", eligible=roster)
     genesis["consensus"]["params"]["block"].update(max_gas=str(block_gas), max_bytes="1000000")
     genesis["consensus"]["params"]["evidence"]["max_bytes"] = "100000"
     path.write_text(json.dumps(genesis))
@@ -133,7 +139,7 @@ def trial(home, count):
         return json.loads(cli("q", *cmd, "--node", endpoint, "-o", "json"))
 
     def stake(fee):
-        result = json.loads(cli("tx", "liquidstaking", "stake", f"{deposit}uluna", "1", "500",
+        result = json.loads(cli("tx", "liquidstaking", "deposit", f"{deposit}uluna", "1",
                                 "--node", endpoint, "--chain-id", chain, "--from", "depositor",
                                 "--keyring-backend", "test", "--gas", str(block_gas), "--fees", f"{fee}uluna",
                                 "-y", "-o", "json"))
@@ -144,29 +150,37 @@ def trial(home, count):
 
     def positions(pool):
         rows = query("staking", "delegations", pool, "--page-limit", "200")["delegation_responses"]
-        assert {row["delegation"]["validator_address"] for row in rows} == {r["validator"] for r in roster}
-        return [int(row["balance"]["amount"]) for row in rows]
+        return {row["delegation"]["validator_address"]: int(row["balance"]["amount"]) for row in rows}
 
     try:
         wait(lambda: rpc_get("block?height=2"))
         assert int(rpc_get("validators?per_page=1")["total"]) == count
-        pool = query("liquidstaking", "params")["pool_address"]
-        first = stake(100_000_000_000)
-        initial = positions(pool)
-        assert sum(initial) == deposit and max(initial) - min(initial) <= 1
-        # The first fee creates real distribution rewards at every target in the following blocks.
-        wait(lambda: int(rpc_get("status")["sync_info"]["latest_block_height"]) >= first["height"] + 3)
-        rewards = query("distribution", "rewards", pool)["rewards"]
-        assert {r["validator_address"] for r in rewards if any(c.endswith("uluna") and
-                Decimal(c.removesuffix("uluna")) >= 1 for c in r["reward"])} == {r["validator"] for r in roster}
-        second = stake(0)
-        amounts = positions(pool)
-        compounded = sum(amounts) - 2 * deposit
-        assert compounded > 0 and max(amounts) - min(amounts) <= 2
+        pool = query("liquidstaking", "pool")["delegator_address"]
+        # Each deposit goes whole to the validator furthest below its target,
+        # so one deposit per validator gives the module a position at each.
+        # The first pays a large fixture fee, which becomes rewards everywhere.
+        fills = [stake(100_000_000_000 if i == 0 else 0) for i in range(count)]
+        held = positions(pool)
+        assert set(held) == {r["validator"] for r in roster}, len(held)
+        # Later fills settle first, so positions also hold compounded rewards.
+        assert min(held.values()) >= deposit, held
+        last = int(rpc_get("status")["sync_info"]["latest_block_height"])
+        wait(lambda: int(rpc_get("status")["sync_info"]["latest_block_height"]) >= last + 4)
+        before = query("liquidstaking", "pool")
+        # The measured deposit finds the settlement stale. It withdraws rewards
+        # from every position and compounds them before it prices: the
+        # worst-case deposit for this roster.
+        settling = stake(0)
+        after = query("liquidstaking", "pool")
+        compounded = int(after["backing"]) - int(before["backing"]) - deposit
+        assert compounded > 0, (before, after)
+        assert after["settlement"]["last_height"] == str(settling["height"])
+        # A deposit in the next block prices on the fresh settlement.
+        fresh = stake(0)
         supply = int(query("bank", "total-supply-of", "uxluna")["amount"]["amount"])
-        balance = int(query("bank", "balance", wallet, "uxluna")["balance"]["amount"])
-        assert deposit < supply < 2 * deposit and balance == supply
-        return {"validators": count, "block_gas": block_gas, "first": first, "reward_bearing": second,
+        return {"validators": count, "block_gas": block_gas,
+                "first_deposit": fills[0], "largest_fill_gas": max(f["gas"] for f in fills),
+                "deposit_with_settlement": settling, "deposit_fresh": fresh,
                 "compounded_uluna": compounded, "uxluna_supply": supply}
     finally:
         if proc.poll() is None:

@@ -1,0 +1,303 @@
+syntax = "proto3";
+package phoenix.liquidstaking.v1;
+
+import "amino/amino.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/protobuf/duration.proto";
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidstaking/types";
+
+// Params are the governed limits of the module. Every amount is in base units.
+message Params {
+  option (amino.name) = "liquidstaking/Params";
+
+  // min_initial_deposit is the smallest deposit accepted while supply is zero.
+  string min_initial_deposit = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_locked_shares of the first deposit stay in module custody for good.
+  string min_locked_shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_deposit_targets bounds the validators one deposit may delegate to.
+  uint32 max_deposit_targets = 3;
+  // settlement_interval is the age after which a deposit settles rewards
+  // before it prices. Zero means one epoch.
+  google.protobuf.Duration settlement_interval = 4
+      [(gogoproto.stdduration) = true, (gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+  // max_epoch_mint_bps limits shares minted between two boundaries to this
+  // fraction of the supply at the earlier boundary.
+  uint32 max_epoch_mint_bps = 5;
+  // max_epoch_mint_floor is the absolute allowance that applies when the
+  // fraction above is smaller, so a new pool can grow.
+  string max_epoch_mint_floor = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_pool_share_bps caps the module's delegations as a fraction of total
+  // bonded stake. A deposit that would exceed it is refused.
+  uint32 max_pool_share_bps = 7;
+  // max_tracked_validators bounds the validators a policy revision may name.
+  uint32 max_tracked_validators = 8;
+  // boundary_step_gas is the gas meter given to each epoch boundary step.
+  uint64 boundary_step_gas = 9;
+  // completion_retry_threshold is the number of failed completions after
+  // which an entry is retried only every completion_retry_interval blocks.
+  uint32 completion_retry_threshold = 10;
+  uint32 completion_retry_interval = 11;
+  // max_claims_per_tx bounds the records one claim message may pay.
+  uint32 max_claims_per_tx = 12;
+}
+
+// ValidatorWeight is one row of a policy revision's weight table.
+message ValidatorWeight {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  uint64 weight = 2;
+}
+
+// PolicyRevision is a versioned weight table that takes effect at the
+// boundary that opens first_epoch. It is never retroactive.
+message PolicyRevision {
+  uint64 version = 1;
+  uint64 first_epoch = 2;
+  repeated ValidatorWeight weights = 3 [(gogoproto.nullable) = false];
+}
+
+// EpochState is the schedule and the per-epoch counters.
+message EpochState {
+  uint64 number = 1;
+  google.protobuf.Timestamp next_boundary = 2 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  // supply_at_boundary is the receipt supply when this epoch opened.
+  string supply_at_boundary = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // minted is the shares minted since this epoch opened.
+  string minted = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // active_revision is the version of the policy in force, zero if none.
+  uint64 active_revision = 5;
+  // eligible is the weight table of validators that passed the eligibility
+  // check at this epoch's cutoff.
+  repeated ValidatorWeight eligible = 6 [(gogoproto.nullable) = false];
+}
+
+// StepResult records one boundary step.
+message StepResult {
+  string step = 1;
+  bool ok = 2;
+  string reason = 3;
+  uint64 gas_used = 4;
+}
+
+// BoundaryReport records what the boundary that opened an epoch did.
+message BoundaryReport {
+  uint64 epoch = 1;
+  int64 height = 2;
+  google.protobuf.Timestamp time = 3 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  repeated StepResult steps = 4 [(gogoproto.nullable) = false];
+}
+
+// SettlementState is the time of the last successful settlement.
+message SettlementState {
+  google.protobuf.Timestamp last_time = 1 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  int64 last_height = 2;
+  uint64 last_checkpoint = 3;
+}
+
+// ValidatorAmount is an amount attributed to one validator.
+message ValidatorAmount {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Checkpoint records one settlement so its rate step can be reconstructed.
+message Checkpoint {
+  uint64 id = 1;
+  int64 height = 2;
+  google.protobuf.Timestamp time = 3 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  // trigger is "bootstrap", "boundary" or "deposit".
+  string trigger = 4;
+  repeated ValidatorAmount withdrawn = 5 [(gogoproto.nullable) = false];
+  repeated ValidatorAmount delegated = 6 [(gogoproto.nullable) = false];
+  string backing_before = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string backing_after = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string supply_before = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string supply_after = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// BatchStatus is the stage of an exit batch.
+enum BatchStatus {
+  option (gogoproto.goproto_enum_prefix) = false;
+
+  // BATCH_STATUS_UNSPECIFIED is invalid.
+  BATCH_STATUS_UNSPECIFIED = 0;
+  // BATCH_STATUS_OPEN accepts and cancels redemption requests.
+  BATCH_STATUS_OPEN = 1;
+  // BATCH_STATUS_UNBONDING has burned its shares and waits for its entries.
+  BATCH_STATUS_UNBONDING = 2;
+  // BATCH_STATUS_CLAIMABLE has a completion receipt for every entry.
+  BATCH_STATUS_CLAIMABLE = 3;
+}
+
+// Batch is one epoch's exits.
+message Batch {
+  uint64 id = 1;
+  BatchStatus status = 2;
+  // shares is the queued shares while open and the burned shares once closed.
+  string shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // principal is the amount undelegated for the batch at close.
+  string principal = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // proceeds is the sum of the completion receipts so far.
+  string proceeds = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // paid is the amount already paid to recipients.
+  string paid = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 pending_entries = 7;
+  uint64 closed_epoch = 8;
+  int64 closed_height = 9;
+  google.protobuf.Timestamp closed_time = 10 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  string backing_at_close = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string supply_at_close = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// RedemptionRecord is one recipient's position in a batch. While the batch is
+// open only shares is set. At close the record receives the half-open
+// interval of the batch principal that it is paid from.
+message RedemptionRecord {
+  uint64 batch_id = 1;
+  string recipient = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string principal_start = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string principal_end = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool paid = 6;
+  string paid_amount = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// UnbondingEntry is one native undelegation owned by a batch.
+message UnbondingEntry {
+  uint64 unbonding_id = 1;
+  uint64 batch_id = 2;
+  string validator = 3 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  int64 creation_height = 4;
+  string principal = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  google.protobuf.Timestamp completion_time = 6 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  // attempts counts failed completions. last_error keeps the latest reason.
+  uint32 attempts = 7;
+  string last_error = 8;
+  int64 next_attempt_height = 9;
+}
+
+// CompletionReceipt proves that one unbonding entry was paid to the claims
+// account exactly once.
+message CompletionReceipt {
+  uint64 unbonding_id = 1;
+  uint64 batch_id = 2;
+  string validator = 3 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  int64 creation_height = 4;
+  string balance = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 6;
+}
+
+// OperationRecord binds a deposit operation ID to its request and result.
+message OperationRecord {
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  bytes request_hash = 3;
+  string minted_shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 5;
+  string locked_shares = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// PauseState stops deposits and donations until governance clears it.
+message PauseState {
+  bool paused = 1;
+  string reason = 2;
+  int64 height = 3;
+}

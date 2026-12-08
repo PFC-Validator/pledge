@@ -170,6 +170,9 @@ with tempfile.TemporaryDirectory() as tmp:
     doc["app_state"]["gov"]["params"].update(
         voting_period="10s", expedited_voting_period="5s"
     )
+    # 70 seconds over the default 7 entries gives liquid staking a 10 second
+    # epoch, so the fixture can cross boundaries and mature an exit.
+    doc["app_state"]["staking"]["params"]["unbonding_time"] = "70s"
     doc["app_state"]["feeibc"]["fee_enabled_channels"] = [
         {"port_id": "icahost", "channel_id": "channel-7"}
     ]
@@ -226,31 +229,73 @@ with tempfile.TemporaryDirectory() as tmp:
         assert query(new, "wasm", "contract-state", "smart", address, '{"sum":{}}')["data"] == {"sum": 12}
         rate_limits = query(new, "ratelimiting", "list-rate-limits")
         assert not rate_limits.get("rate_limits")
-        assert not query(new, "liquidstaking", "params")["params"]["enabled"]
-        broadcast(new, wait, "liquidstaking", "stake", "1000uluna", "1000", "10000",
-                  expected_error="liquid staking deposits are disabled")
+        # Liquid staking starts empty: no supply, no policy and so no eligible validator.
+        pool = query(new, "liquidstaking", "pool")
+        assert pool["supply"] == "0" and pool["backing"] == "0" and not pool["pause"].get("paused")
+        assert query(new, "liquidstaking", "epoch")["length_seconds"] == "10"
+        broadcast(new, wait, "liquidstaking", "deposit", "2000000uluna", "0",
+                  expected_error="no eligible validator")
         operator = query(new, "staking", "validators")["validators"][0]["operator_address"]
-        params = {"enabled": True, "targets": [{"validator": operator, "weight": 1}]}
-        proposal.update(messages=[{"@type": "/pledge.liquidstaking.v1.MsgSetParams",
-                                   "authority": msg["authority"], "params": params}],
-                        title="Enable rehearsal deposits", summary="Stake test LUNA with the fixture validator")
+
+        def epoch_number():
+            return int(query(new, "liquidstaking", "epoch")["epoch"].get("number", "0"))
+
+        # Governance schedules the weight table for an epoch a few boundaries ahead.
+        revision = {"version": "1", "first_epoch": str(epoch_number() + 4),
+                    "weights": [{"validator": operator, "weight": "1"}]}
+        proposal.update(messages=[{"@type": "/phoenix.liquidstaking.v1.MsgSchedulePolicyRevision",
+                                   "authority": msg["authority"], "revision": revision}],
+                        title="Schedule the rehearsal policy", summary="Target the fixture validator")
         file.write_text(json.dumps(proposal))
         broadcast(new, wait, "gov", "submit-proposal", file)
         broadcast(new, wait, "gov", "vote", "2", "yes")
-        wait(lambda: query(new, "liquidstaking", "params")["params"]["enabled"])
-        stake_tx = broadcast(new, wait, "liquidstaking", "stake", "1000uluna", "1000", "10000")
-        receipt = {"denom": "uxluna", "amount": "1000"}
+        wait(lambda: query(new, "liquidstaking", "policy").get("scheduled"))
+        wait(lambda: (query(new, "liquidstaking", "policy").get("active") or {}).get("version") == "1")
+
+        # The first deposit mints 1:1 and keeps the locked shares in the module.
+        stake_tx = broadcast(new, wait, "liquidstaking", "deposit", "2000000uluna", "1999000",
+                             "--operation-id", "rehearsal-1")
+        receipt = {"denom": "uxluna", "amount": "1999000"}
         assert query(new, "bank", "balance", account, "uxluna")["balance"] == receipt
-        assert query(new, "bank", "total-supply-of", "uxluna")["amount"] == receipt
-        pool = query(new, "liquidstaking", "params")["pool_address"]
-        position = query(new, "staking", "delegation", pool, operator)["delegation_response"]
-        assert position["balance"] == {"denom": "uluna", "amount": "1000"}
-        assert position["delegation"]["delegator_address"] == pool
+        assert query(new, "bank", "total-supply-of", "uxluna")["amount"] == {"denom": "uxluna", "amount": "2000000"}
+        pool = query(new, "liquidstaking", "pool")
+        delegator = pool["delegator_address"]
+        assert pool["backing"] == "2000000" and pool["supply"] == "2000000"
+        position = query(new, "staking", "delegation", delegator, operator)["delegation_response"]
+        assert position["balance"] == {"denom": "uluna", "amount": "2000000"}
+        assert position["delegation"]["delegator_address"] == delegator
         assert position["delegation"]["validator_address"] == operator
+        assert query(new, "bank", "balance", delegator, "uluna")["balance"]["amount"] == "0"
+        # A retry under the same operation ID and terms mints nothing more.
+        broadcast(new, wait, "liquidstaking", "deposit", "2000000uluna", "1999000",
+                  "--operation-id", "rehearsal-1")
+        assert query(new, "bank", "total-supply-of", "uxluna")["amount"]["amount"] == "2000000"
+
+        # Queue an exit. The next boundary closes the batch and starts unbonding.
+        batch = query(new, "liquidstaking", "batches")["open_batch_id"]
+        broadcast(new, wait, "liquidstaking", "redeem", "500000")
+        closed = wait(lambda: (lambda b: b["status"] == "BATCH_STATUS_UNBONDING" and b)(
+            query(new, "liquidstaking", "batch", batch)["batch"]))
+        assert closed["shares"] == "500000" and int(closed["principal"]) >= 500000
+        assert query(new, "bank", "total-supply-of", "uxluna")["amount"]["amount"] == "1500000"
+        steps = query(new, "liquidstaking", "epoch")["last_report"]["steps"]
+        assert [s["step"] for s in steps] == ["settle", "retarget", "close"] and all(s.get("ok") for s in steps), steps
     with node(new) as wait:
         wait(lambda: request("status"))
-        assert query(new, "liquidstaking", "params")["params"] == params
-        assert query(new, "bank", "balance", account, "uxluna")["balance"] == receipt
+        # The restarted node still holds the batch. Its entry matures and the claim pays the proceeds.
+        assert query(new, "bank", "balance", account, "uxluna")["balance"] == {"denom": "uxluna", "amount": "1499000"}
+        matured = wait(lambda: (lambda b: b["status"] == "BATCH_STATUS_CLAIMABLE" and b)(
+            query(new, "liquidstaking", "batch", batch)["batch"]))
+        assert matured["proceeds"] == matured["principal"] == closed["principal"]
+        claims = query(new, "liquidstaking", "pool")["claims_address"]
+        assert query(new, "bank", "balance", claims, "uluna")["balance"]["amount"] == matured["proceeds"]
+        before = int(query(new, "bank", "balance", account, "uluna")["balance"]["amount"])
+        broadcast(new, wait, "liquidstaking", "claim", batch)
+        after = int(query(new, "bank", "balance", account, "uluna")["balance"]["amount"])
+        assert after - before == int(matured["proceeds"]), (before, after, matured)
+        assert query(new, "bank", "balance", claims, "uluna")["balance"]["amount"] == "0"
+        pool = query(new, "liquidstaking", "pool")
+        assert int(pool["backing"]) >= int(pool["supply"]) == 1500000
         print(
             json.dumps(
                 {
@@ -265,9 +310,12 @@ with tempfile.TemporaryDirectory() as tmp:
                     "fee_channels": fees,
                     "retained_icq_params": True,
                     "rate_limits": rate_limits,
-                    "xluna_stake_tx": stake_tx,
+                    "xluna_deposit_tx": stake_tx,
                     "xluna_receipt": receipt,
                     "delegated": position["balance"],
+                    "xluna_exit_batch": {k: matured[k] for k in ("id", "shares", "principal", "proceeds")},
+                    "xluna_claim_paid": after - before,
+                    "xluna_pool": {"backing": pool["backing"], "supply": pool["supply"], "rate": pool["rate"]},
                 }
             )
         )

@@ -1,0 +1,198 @@
+package keeper
+
+import (
+	"errors"
+
+	"cosmossdk.io/collections"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	"github.com/cosmos/gogoproto/proto"
+
+	"github.com/terra-money/core/v2/x/liquidstaking/types"
+)
+
+// receiptMetadata is the bank metadata wallets show for the receipt.
+func receiptMetadata() banktypes.Metadata {
+	return banktypes.Metadata{
+		Description: "Native liquid staking receipt", Base: types.ReceiptDenom, Display: "xluna",
+		Name: "Staked LUNA", Symbol: "xLUNA",
+		DenomUnits: []*banktypes.DenomUnit{{Denom: types.ReceiptDenom}, {Denom: "xluna", Exponent: 6}},
+	}
+}
+
+// ensureMetadata registers the receipt's metadata. A denom that already
+// carries different metadata is never rebranded.
+func (k *Keeper) ensureMetadata(ctx sdk.Context) error {
+	want := receiptMetadata()
+	if prev, ok := k.bank.GetDenomMetaData(ctx, types.ReceiptDenom); ok {
+		if !proto.Equal(&prev, &want) {
+			return errors.New("receipt denom already has different bank metadata")
+		}
+		return nil
+	}
+	k.bank.SetDenomMetaData(ctx, want)
+	return nil
+}
+
+// InitGenesis loads the module state, creates the three accounts, points the
+// delegator's rewards at the rewards account and schedules the first
+// boundary one epoch from this block when the state does not carry one.
+func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
+	if err := g.Validate(); err != nil {
+		return err
+	}
+	for _, name := range []string{types.DelegatorAccount, types.RewardsAccount, types.ClaimsAccount} {
+		k.account.GetModuleAccount(ctx, name) // creates the account when absent
+	}
+	if err := k.ensureMetadata(ctx); err != nil {
+		return err
+	}
+	if err := k.ensureWithdrawAddress(ctx); err != nil {
+		return err
+	}
+	if err := k.Params.Set(ctx, g.Params); err != nil {
+		return err
+	}
+	epoch := g.Epoch
+	if epoch.NextBoundary.IsZero() {
+		length, err := k.EpochLength(ctx)
+		if err != nil {
+			return err
+		}
+		epoch.NextBoundary = ctx.BlockTime().Add(length)
+	}
+	if err := k.Epoch.Set(ctx, epoch); err != nil {
+		return err
+	}
+	if g.Settlement.LastCheckpoint != 0 {
+		if err := k.Settlement.Set(ctx, g.Settlement); err != nil {
+			return err
+		}
+	}
+	if g.Pause.Paused {
+		if err := k.Pause.Set(ctx, g.Pause); err != nil {
+			return err
+		}
+	}
+	if err := k.OpenBatchID.Set(ctx, g.OpenBatchId); err != nil {
+		return err
+	}
+	for _, r := range g.Revisions {
+		if err := k.Revisions.Set(ctx, r.Version, r.Canonical()); err != nil {
+			return err
+		}
+	}
+	for _, b := range g.Batches {
+		if err := k.Batches.Set(ctx, b.Id, b); err != nil {
+			return err
+		}
+	}
+	for _, r := range g.Records {
+		recipient, err := sdk.AccAddressFromBech32(r.Recipient)
+		if err != nil {
+			return err
+		}
+		if err := k.Records.Set(ctx, collections.Join(r.BatchId, []byte(recipient)), r); err != nil {
+			return err
+		}
+		if err := k.Recipients.Set(ctx, collections.Join([]byte(recipient), r.BatchId)); err != nil {
+			return err
+		}
+	}
+	for _, e := range g.Entries {
+		if err := k.Entries.Set(ctx, e.UnbondingId, e); err != nil {
+			return err
+		}
+		if err := k.EntryQueue.Set(ctx, collections.Join(e.CompletionTime.UnixNano(), e.UnbondingId)); err != nil {
+			return err
+		}
+		if err := k.BatchEntries.Set(ctx, collections.Join(e.BatchId, e.UnbondingId)); err != nil {
+			return err
+		}
+	}
+	for _, r := range g.Receipts {
+		if err := k.Receipts.Set(ctx, r.UnbondingId, r); err != nil {
+			return err
+		}
+		if err := k.BatchEntries.Set(ctx, collections.Join(r.BatchId, r.UnbondingId)); err != nil {
+			return err
+		}
+	}
+	for _, c := range g.Checkpoints {
+		if err := k.Checkpoints.Set(ctx, c.Id, c); err != nil {
+			return err
+		}
+	}
+	for _, r := range g.Reports {
+		if err := k.Reports.Set(ctx, r.Epoch, r); err != nil {
+			return err
+		}
+	}
+	for _, o := range g.Operations {
+		signer, err := sdk.AccAddressFromBech32(o.Signer)
+		if err != nil {
+			return err
+		}
+		if err := k.Operations.Set(ctx, collections.Join([]byte(signer), o.OperationId), o); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func values[K, V any](ctx sdk.Context, m collections.Map[K, V]) ([]V, error) {
+	iter, err := m.Iterate(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	return iter.Values()
+}
+
+// ExportGenesis returns the complete module state. The queue and the two
+// indexes are rebuilt on import and are not exported.
+func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
+	var (
+		g   types.GenesisState
+		err error
+	)
+	if g.Params, err = k.Params.Get(ctx); err != nil {
+		return nil, err
+	}
+	if g.Epoch, err = k.Epoch.Get(ctx); err != nil {
+		return nil, err
+	}
+	if g.Settlement, _, err = k.settlementState(ctx); err != nil {
+		return nil, err
+	}
+	if g.Pause, err = k.pauseState(ctx); err != nil {
+		return nil, err
+	}
+	if g.OpenBatchId, err = k.OpenBatchID.Get(ctx); err != nil {
+		return nil, err
+	}
+	if g.Revisions, err = values(ctx, k.Revisions); err != nil {
+		return nil, err
+	}
+	if g.Batches, err = values(ctx, k.Batches); err != nil {
+		return nil, err
+	}
+	if g.Records, err = values(ctx, k.Records); err != nil {
+		return nil, err
+	}
+	if g.Entries, err = values(ctx, k.Entries); err != nil {
+		return nil, err
+	}
+	if g.Receipts, err = values(ctx, k.Receipts); err != nil {
+		return nil, err
+	}
+	if g.Checkpoints, err = values(ctx, k.Checkpoints); err != nil {
+		return nil, err
+	}
+	if g.Reports, err = values(ctx, k.Reports); err != nil {
+		return nil, err
+	}
+	if g.Operations, err = values(ctx, k.Operations); err != nil {
+		return nil, err
+	}
+	return &g, nil
+}

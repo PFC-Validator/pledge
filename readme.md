@@ -39,28 +39,44 @@ scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terra
 
 ## Exercise xLUNA
 
-The v2.23 store starts with deposits disabled. On an isolated test network, governance can enable them with a `/pledge.liquidstaking.v1.MsgSetParams` proposal. Supply the governance module account as `authority` and `params` with `enabled: true` and a `targets` array. Each target has a bonded validator operator address in `validator` and a positive integer `weight`. Governance can select up to 32 distinct validators. The module sorts them by validator address before allocating any rounding remainder. The initial roster and its weights are fixed. Governance can pause and resume deposits with the same targets.
+`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Instant module redelegation, slash billing for departed stake, the liability reserve, eligibility by outside stake, the governance tally change and the block-level invariant pause are not in this revision. Use test funds.
 
-To measure deposits with all 32 target slots filled on a disposable node, build the daemon and run the rehearsal below. It uses equal target weights, one consensus signer with quorum, and real wallet-signed transactions. The first transaction delegates 100 LUNA and pays a large fixture fee to generate rewards on every validator. The second delegates another 100 LUNA and reinvests those rewards. The output includes committed gas, receipt supply and compounded LUNA in base units. The fee used to seed rewards is independent of the measured gas.
+The module starts empty: no supply, no policy and so no eligible validator. Governance activates it with one message, `/phoenix.liquidstaking.v1.MsgSchedulePolicyRevision`. Supply the governance module account as `authority` and a `revision` with a `version`, the `first_epoch` it takes effect in and a `weights` table of validator operator addresses and positive integer weights. A revision is never retroactive, so `first_epoch` must be later than the current epoch. The epoch is `ceil(unbonding_time / max_entries)`, three days with the default staking parameters.
+
+```sh
+pledged q liquidstaking pool --node "$RPC"      # backing, supply, rate and the three module accounts
+pledged q liquidstaking epoch --node "$RPC"     # epoch number, next boundary and the last boundary report
+pledged q liquidstaking policy --node "$RPC"    # active and scheduled revisions
+pledged q liquidstaking targets --node "$RPC"   # each validator's delegation against its target
+```
+
+Once a revision is active, deposit, exit and claim. Set `CHAIN_ID`, `RPC` and `WALLET` for the test network:
+
+```sh
+pledged tx liquidstaking deposit 2000000uluna 1900000 --deadline-height "$DEADLINE_HEIGHT" \
+    --from "$WALLET" --chain-id "$CHAIN_ID" --node "$RPC" --gas auto
+pledged tx liquidstaking redeem 500000 --from "$WALLET" --chain-id "$CHAIN_ID" --node "$RPC" --gas auto
+pledged q liquidstaking redemptions "$(pledged keys show "$WALLET" -a)" --node "$RPC"
+pledged tx liquidstaking claim "$BATCH_ID" --from "$WALLET" --chain-id "$CHAIN_ID" --node "$RPC" --gas auto
+```
+
+The deposit above delegates two LUNA and requires at least 1,900,000 receipt base units. It delegates the whole amount, mints native `uxluna` and sends it to the signer in the same transaction; a deposit that misses its deadline, mints too few shares or exceeds a limit changes no balance. The first deposit uses a one-to-one rate and leaves `min_locked_shares` in the module. Later deposits use the current value of the module's delegations, after settling rewards when the last settlement is older than the settlement interval. `--operation-id` makes a retry safe: the same terms return the stored result and different terms under the same ID fail.
+
+`redeem` escrows shares in the open exit batch, and `cancel-redeem` takes them back before the batch closes. At the next epoch boundary the module burns the shares it can close and undelegates their value, with at most one undelegation per validator. When every entry of the batch has matured, anyone can send `claim` and the recorded recipient is paid from the batch's actual proceeds.
+
+The scheduled upgrade fixture above shortens the unbonding time to 70 seconds, which gives a 10 second epoch. After the upgrade it schedules a revision by governance, deposits, repeats the deposit under the same operation ID, redeems, restarts the daemon, waits for the entry to mature and claims.
+
+To measure deposits with a position at every validator on a disposable node, build the daemon and run the rehearsal below. It uses equal weights, one consensus signer with quorum, and real wallet-signed transactions. It makes one deposit per validator, then measures a deposit that first withdraws and compounds rewards across the whole roster, and one more that prices on the fresh settlement. The output includes committed gas for each, in base units.
 
 ```sh
 make build
 scripts/rehearsal/check-xluna-full-set build/pledged 32
 ```
 
-
-Query the switch, roster and module delegator address before staking. In the following example, set `CHAIN_ID`, `RPC`, `WALLET` and a future `DEADLINE_HEIGHT` for the test network:
-
-```sh
-pledged q liquidstaking params --node "$RPC"
-pledged tx liquidstaking stake 1000000uluna 950000 "$DEADLINE_HEIGHT" \
-    --from "$WALLET" --chain-id "$CHAIN_ID" --node "$RPC" --gas auto
-```
-
-The signed transaction above deposits one LUNA and requires at least 950,000 receipt base units. The module delegates the deposit, mints native `uxluna` and sends it to the signer. Each display xLUNA is 1,000,000 base units. The first deposit uses a one-to-one rate. Later deposits use the current bonded value and collected bond rewards. A missed deadline or insufficient share output leaves balances and delegation unchanged. Shares can be transferred. Redemption is still under development, so use test funds.
-
-The scheduled upgrade fixture above enables deposits by governance, broadcasts a signed stake, checks bank supply and the underlying delegation, then restarts the daemon and reads the persisted state. Run the keeper and module checks separately with:
+Run the keeper checks separately with:
 
 ```sh
-GOTOOLCHAIN="go$(cat .go-version)" GOWORK=off go test -mod=readonly ./x/liquidstaking -count=1
+GOTOOLCHAIN="go$(cat .go-version)" GOWORK=off go test -mod=readonly ./x/liquidstaking/... -count=1
 ```
+
+Regenerate the module's Protobuf code with `scripts/protocgen-liquidstaking.sh`, which needs `buf` and `protoc-gen-gocosmos` on the path.

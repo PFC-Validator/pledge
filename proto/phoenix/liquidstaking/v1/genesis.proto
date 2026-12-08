@@ -1,0 +1,24 @@
+syntax = "proto3";
+package phoenix.liquidstaking.v1;
+
+import "gogoproto/gogo.proto";
+import "phoenix/liquidstaking/v1/liquidstaking.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidstaking/types";
+
+// GenesisState is the complete module state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  EpochState epoch = 2 [(gogoproto.nullable) = false];
+  SettlementState settlement = 3 [(gogoproto.nullable) = false];
+  PauseState pause = 4 [(gogoproto.nullable) = false];
+  uint64 open_batch_id = 5;
+  repeated PolicyRevision revisions = 6 [(gogoproto.nullable) = false];
+  repeated Batch batches = 7 [(gogoproto.nullable) = false];
+  repeated RedemptionRecord records = 8 [(gogoproto.nullable) = false];
+  repeated UnbondingEntry entries = 9 [(gogoproto.nullable) = false];
+  repeated CompletionReceipt receipts = 10 [(gogoproto.nullable) = false];
+  repeated Checkpoint checkpoints = 11 [(gogoproto.nullable) = false];
+  repeated BoundaryReport reports = 12 [(gogoproto.nullable) = false];
+  repeated OperationRecord operations = 13 [(gogoproto.nullable) = false];
+}

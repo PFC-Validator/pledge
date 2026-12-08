@@ -1,0 +1,59 @@
+package types
+
+import (
+	"time"
+
+	errorsmod "cosmossdk.io/errors"
+	"cosmossdk.io/math"
+)
+
+// DefaultParams returns rehearsal starting values. The specification leaves
+// the production values open: the pool-size cap, MaxEpochMint and the minimum
+// sizes are chosen from rehearsal measurements before activation.
+func DefaultParams() Params {
+	return Params{
+		MinInitialDeposit:        math.NewInt(1_000_000),
+		MinLockedShares:          math.NewInt(1_000),
+		MaxDepositTargets:        4,
+		SettlementInterval:       0,
+		MaxEpochMintBps:          1_000,
+		MaxEpochMintFloor:        math.NewInt(1_000_000_000_000),
+		MaxPoolShareBps:          2_500,
+		MaxTrackedValidators:     32,
+		BoundaryStepGas:          50_000_000,
+		CompletionRetryThreshold: 10,
+		CompletionRetryInterval:  100,
+		MaxClaimsPerTx:           50,
+	}
+}
+
+// Validate checks every limit for a usable range.
+func (p Params) Validate() error {
+	switch {
+	case p.MinInitialDeposit.IsNil() || !p.MinInitialDeposit.IsPositive():
+		return errorsmod.Wrap(ErrInvalidParams, "min_initial_deposit must be positive")
+	case p.MinLockedShares.IsNil() || !p.MinLockedShares.IsPositive():
+		return errorsmod.Wrap(ErrInvalidParams, "min_locked_shares must be positive")
+	case p.MinLockedShares.GTE(p.MinInitialDeposit):
+		return errorsmod.Wrap(ErrInvalidParams, "min_locked_shares must be below min_initial_deposit")
+	case p.MaxDepositTargets == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "max_deposit_targets must be positive")
+	case p.SettlementInterval < 0 || p.SettlementInterval > 365*24*time.Hour:
+		return errorsmod.Wrap(ErrInvalidParams, "settlement_interval out of range")
+	case p.MaxEpochMintBps > BasisPoints:
+		return errorsmod.Wrap(ErrInvalidParams, "max_epoch_mint_bps exceeds 10000")
+	case p.MaxEpochMintFloor.IsNil() || p.MaxEpochMintFloor.IsNegative():
+		return errorsmod.Wrap(ErrInvalidParams, "max_epoch_mint_floor must not be negative")
+	case p.MaxPoolShareBps == 0 || p.MaxPoolShareBps > BasisPoints:
+		return errorsmod.Wrap(ErrInvalidParams, "max_pool_share_bps must be between 1 and 10000")
+	case p.MaxTrackedValidators == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "max_tracked_validators must be positive")
+	case p.BoundaryStepGas == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "boundary_step_gas must be positive")
+	case p.CompletionRetryInterval == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "completion_retry_interval must be positive")
+	case p.MaxClaimsPerTx == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "max_claims_per_tx must be positive")
+	}
+	return nil
+}

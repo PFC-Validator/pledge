@@ -1,0 +1,328 @@
+package keeper
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"encoding/binary"
+	"errors"
+	"math/big"
+
+	"cosmossdk.io/collections"
+	"cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+
+	"github.com/terra-money/core/v2/x/liquidstaking/types"
+)
+
+// operationVersion is part of the hashed request, so a later change to the
+// deposit terms cannot be mistaken for a retry of an old operation.
+const operationVersion = 1
+
+// requestHash is the canonical form of a deposit that an operation ID is
+// bound to.
+func requestHash(signer, recipient sdk.AccAddress, amount sdk.Coin, minShares math.Int, deadline int64) []byte {
+	h := sha256.New()
+	field := func(b []byte) {
+		var n [8]byte
+		binary.BigEndian.PutUint64(n[:], uint64(len(b)))
+		h.Write(n[:])
+		h.Write(b)
+	}
+	field([]byte{operationVersion})
+	field(signer)
+	field(recipient)
+	field([]byte(amount.Denom))
+	field(amount.Amount.BigInt().Bytes())
+	field(minShares.BigInt().Bytes())
+	var d [8]byte
+	binary.BigEndian.PutUint64(d[:], uint64(deadline))
+	field(d[:])
+	return h.Sum(nil)
+}
+
+// epochMintAllowance is the larger of the governed fraction of the supply at
+// the last boundary and the absolute floor.
+func epochMintAllowance(params types.Params, epoch types.EpochState) math.Int {
+	byShare := mulDivFloor(epoch.SupplyAtBoundary, math.NewIntFromUint64(uint64(params.MaxEpochMintBps)), math.NewInt(types.BasisPoints))
+	return math.MaxInt(byShare, params.MaxEpochMintFloor)
+}
+
+// Deposit delegates the amount and mints receipt shares to the recipient in
+// the caller's transaction. Either every effect commits or none does. A
+// retry under the same operation ID and terms returns the stored result.
+//
+// Other modules call it under their own authority; the signer is whoever
+// they resolved from the transaction.
+func (k *Keeper) Deposit(
+	ctx sdk.Context, signer, recipient sdk.AccAddress, amount sdk.Coin, minShares math.Int, deadline int64, operationID string,
+) (minted, locked math.Int, err error) {
+	zero := math.ZeroInt()
+	if operationID == "" || len(operationID) > types.MaxOperationIDLength {
+		return zero, zero, types.ErrOperationConflict.Wrap("operation ID is required")
+	}
+	if amount.Amount.IsNil() || !amount.IsValid() || !amount.IsPositive() || minShares.IsNil() || minShares.IsNegative() {
+		return zero, zero, types.ErrInvalidAmount.Wrap("deposit must be positive and minimum shares not negative")
+	}
+	hash := requestHash(signer, recipient, amount, minShares, deadline)
+	opKey := collections.Join([]byte(signer), operationID)
+	if prior, err := k.Operations.Get(ctx, opKey); err == nil {
+		if !bytes.Equal(prior.RequestHash, hash) {
+			return zero, zero, types.ErrOperationConflict
+		}
+		return prior.MintedShares, prior.LockedShares, nil
+	} else if !errors.Is(err, collections.ErrNotFound) {
+		return zero, zero, err
+	}
+
+	cache, commit := ctx.CacheContext()
+	minted, locked, err = k.deposit(cache, signer, recipient, amount, minShares, deadline)
+	if err != nil {
+		return zero, zero, err
+	}
+	record := types.OperationRecord{
+		Signer: signer.String(), OperationId: operationID, RequestHash: hash,
+		MintedShares: minted, LockedShares: locked, Height: ctx.BlockHeight(),
+	}
+	if err := k.Operations.Set(cache, opKey, record); err != nil {
+		return zero, zero, err
+	}
+	cache.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_deposit",
+		sdk.NewAttribute("signer", signer.String()),
+		sdk.NewAttribute("recipient", recipient.String()),
+		sdk.NewAttribute("amount", amount.String()),
+		sdk.NewAttribute("minted_shares", minted.String()),
+		sdk.NewAttribute("locked_shares", locked.String()),
+		sdk.NewAttribute("operation_id", operationID),
+	))
+	commit()
+	return minted, locked, nil
+}
+
+func (k *Keeper) deposit(
+	ctx sdk.Context, signer, recipient sdk.AccAddress, amount sdk.Coin, minShares math.Int, deadline int64,
+) (minted, locked math.Int, err error) {
+	zero := math.ZeroInt()
+	fail := func(err error) (math.Int, math.Int, error) { return zero, zero, err }
+
+	pause, err := k.pauseState(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if pause.Paused {
+		return fail(types.ErrPaused.Wrap(pause.Reason))
+	}
+	// A deadline expires at equality.
+	if deadline != 0 && ctx.BlockHeight() >= deadline {
+		return fail(types.ErrDeadlinePassed)
+	}
+	denom, err := k.staking.BondDenom(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if amount.Denom != denom || denom == types.ReceiptDenom {
+		return fail(types.ErrInvalidAmount.Wrapf("deposit must be in %s", denom))
+	}
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	if err := k.ensureWithdrawAddress(ctx); err != nil {
+		return fail(err)
+	}
+
+	supply := k.Supply(ctx).Amount
+	before, err := k.readBacking(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	bootstrap := supply.IsZero()
+	switch {
+	case bootstrap && before.exact.Sign() != 0:
+		return fail(types.ErrNeedsReconcile.Wrap("backing exists with zero supply"))
+	case bootstrap && amount.Amount.LT(params.MinInitialDeposit):
+		return fail(types.ErrInitialDeposit.Wrapf("minimum is %s", params.MinInitialDeposit))
+	case !bootstrap && before.exact.Sign() == 0:
+		// Positive supply with zero backing never restarts at 1:1.
+		return fail(types.ErrNeedsReconcile.Wrap("supply exists with zero backing"))
+	}
+	if !bootstrap {
+		stale, err := k.settlementIsStale(ctx, params)
+		if err != nil {
+			return fail(err)
+		}
+		if stale {
+			if _, err := k.settle(ctx, types.TriggerDeposit); err != nil {
+				return fail(err)
+			}
+			if before, err = k.readBacking(ctx); err != nil {
+				return fail(err)
+			}
+		}
+	}
+
+	// The cap is measured after the deposit, which raises both the pool and
+	// the bonded total.
+	bonded, err := k.staking.TotalValidatorPower(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	poolAfter := before.floor.Add(amount.Amount).MulRaw(types.BasisPoints)
+	if poolAfter.GT(bonded.Add(amount.Amount).MulRaw(int64(params.MaxPoolShareBps))) {
+		return fail(types.ErrPoolCap.Wrapf("pool would exceed %d bps of bonded stake", params.MaxPoolShareBps))
+	}
+
+	epoch, err := k.Epoch.Get(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	eligible, err := k.eligibleNow(ctx, epoch)
+	if err != nil {
+		return fail(err)
+	}
+	plan, err := planDeposit(amount.Amount, buildSlots(before.floor.Add(amount.Amount), eligible, before), params.MaxDepositTargets, unlimitedHeadroom)
+	if err != nil {
+		return fail(err)
+	}
+
+	cashBefore := k.bank.GetBalance(ctx, k.delegator, denom).Amount
+	if err := k.bank.SendCoinsFromAccountToModule(ctx, signer, types.DelegatorAccount, sdk.NewCoins(amount)); err != nil {
+		return fail(err)
+	}
+	if err := k.delegate(ctx, plan); err != nil {
+		return fail(err)
+	}
+	after, err := k.readBacking(ctx)
+	if err != nil {
+		return fail(err)
+	}
+	// Mint against the backing the delegation actually added, so the share
+	// conversion in x/staking can never be paid for by existing holders.
+	added := new(big.Rat).Sub(after.exact, before.exact)
+	if added.Sign() <= 0 {
+		return fail(types.ErrPostcondition.Wrap("the delegation added no backing"))
+	}
+	// The module never holds deposited principal as cash.
+	if cash := k.bank.GetBalance(ctx, k.delegator, denom).Amount; !cash.Equal(cashBefore) {
+		return fail(types.ErrPostcondition.Wrapf("delegator account balance moved from %s to %s", cashBefore, cash))
+	}
+
+	shares := amount.Amount
+	locked = zero
+	if bootstrap {
+		locked = params.MinLockedShares
+	} else {
+		shares = sharesForBacking(added, supply, before.exact)
+	}
+	if !shares.IsPositive() {
+		return fail(types.ErrZeroShares)
+	}
+	minted = shares.Sub(locked)
+	if !minted.IsPositive() || minted.LT(minShares) {
+		return fail(types.ErrBelowMinShares.Wrapf("recipient would receive %s", minted))
+	}
+	if allowance := epochMintAllowance(params, epoch); epoch.Minted.Add(shares).GT(allowance) {
+		return fail(types.ErrMintLimit.Wrapf("%s of %s already minted this epoch", epoch.Minted, allowance))
+	}
+
+	if err := k.faultAt("deposit:mint"); err != nil {
+		return fail(err)
+	}
+	if err := k.bank.MintCoins(ctx, types.DelegatorAccount, sdk.NewCoins(sdk.NewCoin(types.ReceiptDenom, shares))); err != nil {
+		return fail(err)
+	}
+	// The locked shares of a first deposit stay in the delegator account.
+	if err := k.bank.SendCoinsFromModuleToAccount(ctx, types.DelegatorAccount, recipient, sdk.NewCoins(sdk.NewCoin(types.ReceiptDenom, minted))); err != nil {
+		return fail(err)
+	}
+	epoch.Minted = epoch.Minted.Add(shares)
+	if err := k.Epoch.Set(ctx, epoch); err != nil {
+		return fail(err)
+	}
+	if bootstrap {
+		// The bootstrap is the first checkpoint. A balance already sitting in
+		// the rewards account compounds at the next settlement.
+		cp := types.Checkpoint{
+			Trigger: types.TriggerBootstrap, Delegated: toValidatorAmounts(plan),
+			BackingBefore: zero, SupplyBefore: zero, BackingAfter: after.floor, SupplyAfter: shares,
+		}
+		if _, err := k.recordCheckpoint(ctx, cp); err != nil {
+			return fail(err)
+		}
+	}
+	return minted, locked, nil
+}
+
+// Donate delegates the amount and mints nothing, so every holder gains. It
+// is refused while supply is zero, because it would create backing without
+// supply.
+func (k *Keeper) Donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin) error {
+	cache, commit := ctx.CacheContext()
+	if err := k.donate(cache, signer, amount); err != nil {
+		return err
+	}
+	cache.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_donate",
+		sdk.NewAttribute("signer", signer.String()), sdk.NewAttribute("amount", amount.String())))
+	commit()
+	return nil
+}
+
+func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin) error {
+	pause, err := k.pauseState(ctx)
+	if err != nil {
+		return err
+	}
+	if pause.Paused {
+		return types.ErrPaused.Wrap(pause.Reason)
+	}
+	denom, err := k.staking.BondDenom(ctx)
+	if err != nil {
+		return err
+	}
+	if amount.Amount.IsNil() || !amount.IsValid() || !amount.IsPositive() || amount.Denom != denom {
+		return types.ErrInvalidAmount.Wrapf("donation must be a positive amount of %s", denom)
+	}
+	if !k.Supply(ctx).Amount.IsPositive() {
+		return types.ErrZeroSupply
+	}
+	if err := k.ensureWithdrawAddress(ctx); err != nil {
+		return err
+	}
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	epoch, err := k.Epoch.Get(ctx)
+	if err != nil {
+		return err
+	}
+	before, err := k.readBacking(ctx)
+	if err != nil {
+		return err
+	}
+	eligible, err := k.eligibleNow(ctx, epoch)
+	if err != nil {
+		return err
+	}
+	plan, err := planDeposit(amount.Amount, buildSlots(before.floor.Add(amount.Amount), eligible, before), params.MaxDepositTargets, unlimitedHeadroom)
+	if err != nil {
+		return err
+	}
+	cashBefore := k.bank.GetBalance(ctx, k.delegator, denom).Amount
+	if err := k.bank.SendCoinsFromAccountToModule(ctx, signer, types.DelegatorAccount, sdk.NewCoins(amount)); err != nil {
+		return err
+	}
+	if err := k.delegate(ctx, plan); err != nil {
+		return err
+	}
+	after, err := k.readBacking(ctx)
+	if err != nil {
+		return err
+	}
+	if after.exact.Cmp(before.exact) <= 0 {
+		return types.ErrPostcondition.Wrap("the donation added no backing")
+	}
+	if cash := k.bank.GetBalance(ctx, k.delegator, denom).Amount; !cash.Equal(cashBefore) {
+		return types.ErrPostcondition.Wrapf("delegator account balance moved from %s to %s", cashBefore, cash)
+	}
+	return nil
+}

@@ -1,0 +1,98 @@
+package types
+
+import (
+	"time"
+
+	errorsmod "cosmossdk.io/errors"
+	"cosmossdk.io/math"
+)
+
+// DefaultGenesis is an empty module: no supply, no policy and one open batch.
+func DefaultGenesis() *GenesisState {
+	return &GenesisState{
+		Params:      DefaultParams(),
+		Epoch:       EpochState{SupplyAtBoundary: math.ZeroInt(), Minted: math.ZeroInt()},
+		OpenBatchId: 1,
+		Batches:     []Batch{NewOpenBatch(1)},
+	}
+}
+
+// NewOpenBatch returns an empty open batch.
+func NewOpenBatch(id uint64) Batch {
+	return Batch{
+		Id: id, Status: BATCH_STATUS_OPEN,
+		Shares: math.ZeroInt(), Principal: math.ZeroInt(), Proceeds: math.ZeroInt(), Paid: math.ZeroInt(),
+		BackingAtClose: math.ZeroInt(), SupplyAtClose: math.ZeroInt(), ClosedTime: time.Time{},
+	}
+}
+
+// Validate checks the internal consistency a genesis file can be checked for
+// without the other modules' state.
+func (g GenesisState) Validate() error {
+	if err := g.Params.Validate(); err != nil {
+		return err
+	}
+	if g.Epoch.SupplyAtBoundary.IsNil() || g.Epoch.Minted.IsNil() || g.Epoch.SupplyAtBoundary.IsNegative() || g.Epoch.Minted.IsNegative() {
+		return errorsmod.Wrap(ErrInvalidAmount, "epoch counters must be set and not negative")
+	}
+	versions := make(map[uint64]bool, len(g.Revisions))
+	for _, r := range g.Revisions {
+		if err := r.Validate(); err != nil {
+			return err
+		}
+		if versions[r.Version] {
+			return errorsmod.Wrapf(ErrInvalidRevision, "revision %d appears twice", r.Version)
+		}
+		versions[r.Version] = true
+	}
+	if g.Epoch.ActiveRevision != 0 && !versions[g.Epoch.ActiveRevision] {
+		return errorsmod.Wrapf(ErrInvalidRevision, "active revision %d is missing", g.Epoch.ActiveRevision)
+	}
+	batches := make(map[uint64]Batch, len(g.Batches))
+	open := 0
+	for _, b := range g.Batches {
+		if _, dup := batches[b.Id]; dup || b.Id == 0 {
+			return errorsmod.Wrapf(ErrInvalidAmount, "batch %d is zero or appears twice", b.Id)
+		}
+		if b.Shares.IsNil() || b.Principal.IsNil() || b.Proceeds.IsNil() || b.Paid.IsNil() || b.Shares.IsNegative() || b.Paid.GT(b.Proceeds) {
+			return errorsmod.Wrapf(ErrInvalidAmount, "batch %d has invalid amounts", b.Id)
+		}
+		if b.Status == BATCH_STATUS_OPEN {
+			open++
+			if b.Id != g.OpenBatchId {
+				return errorsmod.Wrapf(ErrInvalidAmount, "batch %d is open but is not the open batch", b.Id)
+			}
+		}
+		batches[b.Id] = b
+	}
+	if open != 1 {
+		return errorsmod.Wrapf(ErrInvalidAmount, "expected exactly one open batch, found %d", open)
+	}
+	for _, r := range g.Records {
+		if _, ok := batches[r.BatchId]; !ok {
+			return errorsmod.Wrapf(ErrNoRecord, "record refers to unknown batch %d", r.BatchId)
+		}
+		if r.Shares.IsNil() || !r.Shares.IsPositive() || r.PrincipalStart.IsNil() || r.PrincipalEnd.IsNil() || r.PrincipalEnd.LT(r.PrincipalStart) || r.PaidAmount.IsNil() {
+			return errorsmod.Wrapf(ErrInvalidAmount, "record of %s in batch %d has invalid amounts", r.Recipient, r.BatchId)
+		}
+	}
+	pending := make(map[uint64]uint32)
+	for _, e := range g.Entries {
+		b, ok := batches[e.BatchId]
+		if !ok || b.Status != BATCH_STATUS_UNBONDING {
+			return errorsmod.Wrapf(ErrInvalidAmount, "entry %d does not belong to an unbonding batch", e.UnbondingId)
+		}
+		pending[e.BatchId]++
+	}
+	for id, b := range batches {
+		if b.PendingEntries != pending[id] {
+			return errorsmod.Wrapf(ErrInvalidAmount, "batch %d counts %d pending entries but %d are listed", id, b.PendingEntries, pending[id])
+		}
+	}
+	for _, r := range g.Receipts {
+		if _, ok := batches[r.BatchId]; !ok {
+			return errorsmod.Wrapf(ErrInvalidAmount, "receipt %d refers to unknown batch %d", r.UnbondingId, r.BatchId)
+		}
+	}
+	return nil
+}

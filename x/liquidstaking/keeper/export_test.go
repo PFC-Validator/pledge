@@ -1,0 +1,62 @@
+package keeper
+
+import (
+	"math/big"
+
+	"cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+)
+
+// SetFault makes a named point fail. Only tests can reach it.
+func (k *Keeper) SetFault(f func(point string) error) { k.fault = f }
+
+// Backing returns the rounded-down backing.
+func (k *Keeper) Backing(ctx sdk.Context) math.Int {
+	b, err := k.readBacking(ctx)
+	if err != nil {
+		panic(err)
+	}
+	return b.floor
+}
+
+// Delegated returns the module's delegation at one validator.
+func (k *Keeper) Delegated(ctx sdk.Context, addr sdk.ValAddress) math.Int {
+	b, err := k.readBacking(ctx)
+	if err != nil {
+		panic(err)
+	}
+	return b.byValidator(addr)
+}
+
+func CloseAmounts(queued, backing, supply, capacity math.Int) (math.Int, math.Int) {
+	return closeAmounts(queued, backing, supply, capacity)
+}
+
+type ClosedPart struct{ Closed, Carried, Start, End math.Int }
+
+func SplitClose(shares []math.Int, queued, closing, principal math.Int) []ClosedPart {
+	parts := splitClose(shares, queued, closing, principal)
+	out := make([]ClosedPart, len(parts))
+	for i, p := range parts {
+		out[i] = ClosedPart{p.closed, p.carried, p.start, p.end}
+	}
+	return out
+}
+
+func SharesForBacking(added *big.Rat, supply math.Int, before *big.Rat) math.Int {
+	return sharesForBacking(added, supply, before)
+}
+
+// Targets returns target amounts for a weight table, in the order given.
+func Targets(total math.Int, addrs []sdk.ValAddress, weights []uint64) []math.Int {
+	eligible := make([]weighted, len(addrs))
+	for i := range addrs {
+		eligible[i] = weighted{addr: addrs[i], weight: weights[i]}
+	}
+	slots := buildSlots(total, eligible, backing{})
+	out := make([]math.Int, len(slots))
+	for i, s := range slots {
+		out[i] = s.target
+	}
+	return out
+}
