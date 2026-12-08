@@ -151,21 +151,28 @@ func (k *Keeper) settle(ctx sdk.Context, trigger string) (settled bool, err erro
 		if err != nil {
 			return false, err
 		}
-		eligible, err := k.eligibleNow(ctx, epoch, before)
+		routing, err := k.readPlan(ctx, epoch, before)
 		if err != nil {
 			return false, err
 		}
-		plan, err := planCompound(pending, buildSlots(before.floor.Add(pending), eligible, before))
+		budget := before.floor.Add(pending)
+		slots, _ := routing.slots(budget, before)
+		plan, held, err := planCompound(pending, slots, routing.limits.headroom(budget))
 		if err != nil {
 			return false, err
 		}
-		if err := k.bank.SendCoinsFromModuleToModule(ctx, types.RewardsAccount, types.DelegatorAccount, sdk.NewCoins(sdk.NewCoin(denom, pending))); err != nil {
-			return false, err
+		// Rewards no eligible validator can accept under the ceilings stay
+		// in the rewards account. They are not backing until delegated.
+		pending = pending.Sub(held)
+		if pending.IsPositive() {
+			if err := k.bank.SendCoinsFromModuleToModule(ctx, types.RewardsAccount, types.DelegatorAccount, sdk.NewCoins(sdk.NewCoin(denom, pending))); err != nil {
+				return false, err
+			}
+			if err := k.delegate(ctx, plan); err != nil {
+				return false, err
+			}
+			cp.Delegated = toValidatorAmounts(plan)
 		}
-		if err := k.delegate(ctx, plan); err != nil {
-			return false, err
-		}
-		cp.Delegated = toValidatorAmounts(plan)
 	}
 	after, err := k.readBacking(ctx)
 	if err != nil {

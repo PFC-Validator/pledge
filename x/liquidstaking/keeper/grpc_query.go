@@ -110,20 +110,20 @@ func (q queryServer) Targets(goCtx context.Context, _ *types.QueryTargetsRequest
 	if err != nil {
 		return nil, err
 	}
-	eligible, err := q.k.eligibleNow(ctx, epoch, b)
+	routing, err := q.k.readPlan(ctx, epoch, b)
 	if err != nil {
 		return nil, err
 	}
-	g, err := q.k.activeGates(ctx, epoch, b)
-	if err != nil {
-		return nil, err
-	}
-	res := &types.QueryTargetsResponse{}
-	for _, s := range buildSlots(b.floor, eligible, b) {
+	g := routing.gates
+	slots, unassigned := routing.slots(b.floor, b)
+	headroom := routing.limits.headroom(b.floor)
+	res := &types.QueryTargetsResponse{Unassigned: unassigned}
+	for _, s := range slots {
 		operator := s.addr.String()
 		row := types.ValidatorTarget{
 			Validator: operator, Weight: s.weight, Eligible: s.eligible, Delegated: s.current, Target: s.target,
 			OutsideStake: math.ZeroInt(), OutsideRank: uint32(g.rank[operator]),
+			UncappedTarget: s.uncapped, Headroom: headroom(s),
 		}
 		if stake, ok := g.outside[operator]; ok {
 			row.OutsideStake = stake

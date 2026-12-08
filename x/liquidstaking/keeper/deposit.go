@@ -171,11 +171,13 @@ func (k *Keeper) deposit(
 	if err != nil {
 		return fail(err)
 	}
-	eligible, err := k.eligibleNow(ctx, epoch, before)
+	routing, err := k.readPlan(ctx, epoch, before)
 	if err != nil {
 		return fail(err)
 	}
-	plan, err := planDeposit(amount.Amount, buildSlots(before.floor.Add(amount.Amount), eligible, before), params.MaxDepositTargets, unlimitedHeadroom)
+	budget := before.floor.Add(amount.Amount)
+	slots, _ := routing.slots(budget, before)
+	plan, err := planDeposit(amount.Amount, slots, params.MaxDepositTargets, routing.limits.headroom(budget))
 	if err != nil {
 		return fail(err)
 	}
@@ -296,11 +298,13 @@ func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin)
 	if err != nil {
 		return err
 	}
-	eligible, err := k.eligibleNow(ctx, epoch, before)
+	routing, err := k.readPlan(ctx, epoch, before)
 	if err != nil {
 		return err
 	}
-	plan, err := planDeposit(amount.Amount, buildSlots(before.floor.Add(amount.Amount), eligible, before), params.MaxDepositTargets, unlimitedHeadroom)
+	budget := before.floor.Add(amount.Amount)
+	slots, _ := routing.slots(budget, before)
+	plan, err := planDeposit(amount.Amount, slots, params.MaxDepositTargets, routing.limits.headroom(budget))
 	if err != nil {
 		return err
 	}

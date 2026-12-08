@@ -39,7 +39,7 @@ scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terra
 
 ## Exercise xLUNA
 
-`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Stake the module delegates does not vote and is left out of the governance quorum base. Instant module redelegation, slash billing for departed stake, the liability reserve and the per-validator caps are not in this revision. Use test funds.
+`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Stake the module delegates does not vote and is left out of the governance quorum base. Instant module redelegation with its cooldown and movement budget, slash billing for departed stake and the liability reserve are not in this revision, so stake already delegated moves only through deposits, compounding and exits. Use test funds.
 
 The module starts empty: no supply, no policy and so no eligible validator. Governance activates it with one message, `/phoenix.liquidstaking.v1.MsgSchedulePolicyRevision`. Supply the governance module account as `authority` and a `revision` with a `version`, the `first_epoch` it takes effect in and a `weights` table of validator operator addresses and positive integer weights. A revision is never retroactive, so `first_epoch` must be later than the current epoch. A revision may also set `max_commission_rate`; a validator charging more receives no target and no stake. The epoch is `ceil(unbonding_time / max_entries)`, three days with the default staking parameters.
 
@@ -51,6 +51,8 @@ pledged q liquidstaking targets --node "$RPC"   # each validator's delegation ag
 ```
 
 A weight alone does not make a validator eligible. At each epoch cutoff, and again before every delegation, the module ranks all validators by outside stake: a validator's tokens less the module's own delegation to it, ordered as native staking orders consensus power. A validator receives a target only while it is bonded and unjailed, within the commission ceiling, and ranked inside the active-set size. One that has no target yet must rank `entry_margin` places further in. `q liquidstaking targets` shows each validator's outside stake and rank, the reason it receives nothing, and whether the module's own stake is what keeps it bonded.
+
+Two ceilings apply per validator. `max_validator_pool_share_bps` caps a validator's share of the module's delegations, and `max_validator_network_share_bps` stops additions to a validator whose share of bonded consensus power, counting every delegator, has reached the limit. Both default to 10000, which sets no ceiling. A target above a ceiling is clipped and the difference is shared by weight among validators that still have room. A deposit that the largest-deficit validator cannot take whole continues in deficit order across at most `max_deposit_targets` validators and is refused if they cannot take it. Rewards that no validator can accept stay in the rewards account until one can. `q liquidstaking targets` shows each target before and after the ceilings, the remaining headroom and any unassigned amount.
 
 Once a revision is active, deposit, exit and claim. Set `CHAIN_ID`, `RPC` and `WALLET` for the test network:
 

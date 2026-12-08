@@ -27,6 +27,8 @@ type slot struct {
 	weight   uint64
 	current  math.Int
 	target   math.Int
+	// uncapped is the target by weight alone, before the ceilings.
+	uncapped math.Int
 }
 
 func (s slot) deficit() math.Int { return s.target.Sub(s.current) }
@@ -135,19 +137,12 @@ func (k *Keeper) activeGates(ctx context.Context, epoch types.EpochState, b back
 	return k.readGates(ctx, revision, b)
 }
 
-// eligibleNow rechecks the table fixed at the epoch cutoff against current
+// eligibleWith rechecks the table fixed at the epoch cutoff against current
 // validator status, commission and outside-stake rank. A validator with a
 // target stays eligible while it ranks within the active-set size. The
 // check precedes every incoming delegation.
-func (k *Keeper) eligibleNow(ctx context.Context, epoch types.EpochState, b backing) ([]weighted, error) {
+func (k *Keeper) eligibleWith(ctx context.Context, epoch types.EpochState, g gates) ([]weighted, error) {
 	out := make([]weighted, 0, len(epoch.Eligible))
-	if len(epoch.Eligible) == 0 {
-		return out, nil
-	}
-	g, err := k.activeGates(ctx, epoch, b)
-	if err != nil {
-		return nil, err
-	}
 	for _, w := range epoch.Eligible {
 		addr, err := sdk.ValAddressFromBech32(w.Validator)
 		if err != nil {
@@ -275,34 +270,40 @@ func planDeposit(amount math.Int, slots []slot, maxTargets uint32, headroom func
 }
 
 // planCompound spreads a settlement's rewards over the largest deficits,
-// giving each validator no more than its deficit. Anything left by rounding
-// goes to the largest deficit.
-func planCompound(amount math.Int, slots []slot) ([]allocation, error) {
+// giving each validator no more than its deficit and its headroom. Anything
+// left by rounding goes to validators that still have headroom, in the same
+// order. What no eligible validator can accept is returned and stays in the
+// rewards account for a later settlement.
+func planCompound(amount math.Int, slots []slot, headroom func(slot) *math.Int) ([]allocation, math.Int, error) {
 	ordered := byDeficit(slots)
 	if len(ordered) == 0 {
-		return nil, types.ErrNoEligible
+		return nil, amount, types.ErrNoEligible
+	}
+	taken := make([]math.Int, len(ordered))
+	left := amount
+	give := func(i int, limit math.Int) {
+		take := math.MinInt(left, limit)
+		if room := headroom(ordered[i]); room != nil {
+			take = math.MinInt(take, room.Sub(taken[i]))
+		}
+		if take.IsPositive() {
+			taken[i], left = taken[i].Add(take), left.Sub(take)
+		}
+	}
+	for i := range ordered {
+		taken[i] = math.ZeroInt()
+		give(i, ordered[i].deficit())
+	}
+	for i := range ordered {
+		give(i, left)
 	}
 	var plan []allocation
-	left := amount
-	for _, s := range ordered {
-		if !left.IsPositive() {
-			break
-		}
-		take := math.MinInt(left, s.deficit())
-		if !take.IsPositive() {
-			continue
-		}
-		plan = append(plan, allocation{addr: s.addr, amount: take})
-		left = left.Sub(take)
-	}
-	if left.IsPositive() {
-		if len(plan) == 0 {
-			plan = append(plan, allocation{addr: ordered[0].addr, amount: left})
-		} else {
-			plan[0].amount = plan[0].amount.Add(left)
+	for i, s := range ordered {
+		if taken[i].IsPositive() {
+			plan = append(plan, allocation{addr: s.addr, amount: taken[i]})
 		}
 	}
-	return plan, nil
+	return plan, left, nil
 }
 
 func unlimitedHeadroom(slot) *math.Int { return nil }

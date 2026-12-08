@@ -25,6 +25,9 @@ func DefaultParams() Params {
 		CompletionRetryInterval:  100,
 		MaxClaimsPerTx:           50,
 		EntryMargin:              2,
+		// No per-validator ceiling until the launch policy sets one.
+		MaxValidatorPoolShareBps:    BasisPoints,
+		MaxValidatorNetworkShareBps: BasisPoints,
 	}
 }
 
@@ -53,6 +56,10 @@ func (p Params) Validate() error {
 		return errorsmod.Wrap(ErrInvalidParams, "boundary_step_gas must be positive")
 	case p.CompletionRetryInterval == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "completion_retry_interval must be positive")
+	case p.MaxValidatorPoolShareBps == 0 || p.MaxValidatorPoolShareBps > BasisPoints:
+		return errorsmod.Wrap(ErrInvalidParams, "max_validator_pool_share_bps must be between 1 and 10000")
+	case p.MaxValidatorNetworkShareBps == 0 || p.MaxValidatorNetworkShareBps > BasisPoints:
+		return errorsmod.Wrap(ErrInvalidParams, "max_validator_network_share_bps must be between 1 and 10000")
 	case p.MaxClaimsPerTx == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "max_claims_per_tx must be positive")
 	}

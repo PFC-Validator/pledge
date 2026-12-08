@@ -114,11 +114,11 @@ func (k *Keeper) runBoundary(ctx sdk.Context, epoch types.EpochState) error {
 		if err != nil {
 			return err
 		}
-		eligible, err := k.eligibleNow(c, epoch, held)
+		routing, err := k.readPlan(c, epoch, held)
 		if err != nil {
 			return err
 		}
-		outcome, err := k.closeBatch(c, number, eligible, !settle.Ok || !retarget.Ok)
+		outcome, err := k.closeBatch(c, number, routing, !settle.Ok || !retarget.Ok)
 		if err == nil && outcome.carried.IsPositive() {
 			c.Logger().Info("exit shares carried forward", "epoch", number, "shares", outcome.carried.String())
 		}

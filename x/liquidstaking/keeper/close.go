@@ -80,7 +80,7 @@ type closeOutcome struct {
 // supply. It burns the shares that can close, undelegates their value with
 // at most one undelegation per validator, fixes every recipient's interval
 // and carries the rest into the next batch, all in the caller's cache.
-func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, eligible []weighted, fallback bool) (closeOutcome, error) {
+func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, routing plan, fallback bool) (closeOutcome, error) {
 	out := closeOutcome{closedShares: math.ZeroInt(), principal: math.ZeroInt(), carried: math.ZeroInt()}
 	batch, err := k.openBatch(ctx)
 	if err != nil {
@@ -101,10 +101,11 @@ func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, eligible []weig
 	}
 	requested := mulDivFloor(queued, before.floor, supply)
 
-	if len(eligible) == 0 {
+	if len(routing.eligible) == 0 {
 		fallback = true
 	}
-	sources, err := k.withdrawalOrder(ctx, before, buildSlots(before.floor.Sub(requested), eligible, before), fallback)
+	slots, _ := routing.slots(before.floor.Sub(requested), before)
+	sources, err := k.withdrawalOrder(ctx, before, slots, fallback)
 	if err != nil {
 		return out, err
 	}

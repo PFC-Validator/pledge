@@ -57,6 +57,13 @@ message Params {
   // entry_margin is how many places inside the active-set size, ranked by
   // outside stake, a validator without a target must be to receive one.
   uint32 entry_margin = 13;
+  // max_validator_pool_share_bps is the largest share of the module's
+  // delegations one validator may hold. 10000 sets no ceiling.
+  uint32 max_validator_pool_share_bps = 14;
+  // max_validator_network_share_bps is the largest share of bonded consensus
+  // power, counting every delegator, at which a validator may still receive
+  // stake from the module. 10000 sets no ceiling.
+  uint32 max_validator_network_share_bps = 15;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.

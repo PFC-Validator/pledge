@@ -156,11 +156,30 @@ message ValidatorTarget {
   bool pinned = 8;
   // reason says why the validator receives no stake now. Empty when eligible.
   string reason = 9;
+  // uncapped_target is the target by weight alone, before the ceilings.
+  string uncapped_target = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // headroom is how much more the validator may receive under the ceilings.
+  // It is omitted when no ceiling is set.
+  string headroom = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int"
+  ];
 }
 
 // QueryTargetsResponse is the response for Query/Targets.
 message QueryTargetsResponse {
   repeated ValidatorTarget targets = 1 [(gogoproto.nullable) = false];
+  // unassigned is stake no eligible validator can accept under the ceilings.
+  // It stays where it is.
+  string unassigned = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // QueryBatchRequest is the request for Query/Batch.
