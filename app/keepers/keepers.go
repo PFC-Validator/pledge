@@ -493,7 +493,9 @@ func NewTerraAppKeepers(
 			MaxMetadataLen: 5100, // define the length of the governance proposal's title and description
 		},
 		govModuleAddress,
-		govkeeper.NewDefaultCalculateVoteResultsAndVotingPower(keepers.StakingKeeper),
+		// Stake delegated by the liquid staking module does not vote and is
+		// left out of the quorum base.
+		liquidstakingkeeper.NewTally(keepers.StakingKeeper, keepers.AccountKeeper.AddressCodec()),
 	)
 
 	keepers.LiquidStakingKeeper = liquidstakingkeeper.NewKeeper(
