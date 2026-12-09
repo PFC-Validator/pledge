@@ -115,7 +115,16 @@ make build
 scripts/rehearsal/check-xluna-full-set build/pledged 32
 ```
 
-To watch a slash land while stake is moving, run the movement rehearsal. Its node signs alone while 40 other validators never sign. One deposit goes to an idle validator, a second policy revision spreads it across all of them one move a block, and the idle validators are slashed 1% for downtime while the moves are still running. The rehearsal reads the module's stake at each idle validator from the block before the infraction and checks that the pool lost 1% of that, that each idle validator's own delegator paid 1% of its stake, that the stake which left the source after the infraction was charged and the charge burned, that stake which had just arrived elsewhere was moved on before the burn, that the receipt supply did not change and that the module did not pause.
+The module's end block runs before x/staking's. x/staking fixes a block's voting power in its own end block, and a slash is sized from the power fixed at the end of the block before the infraction height. Stake the module moves or undelegates in a block is therefore in that block's power, as a transaction's would be. Were the order reversed, a slash for the next height would be sized from stake whose entries say it had already left, and the delegators who stayed would pay for it. `TestLiquidStakingEndsTheBlockBeforeStaking` pins the order.
+
+To watch a slash land while stake is moving, run the movement rehearsal. Its node signs alone while 40 other validators never sign. One deposit goes to an idle validator, a second policy revision spreads it across all of them one move a block, and the idle validators are slashed 1% for downtime while the moves are still running. The rehearsal reads the module's stake at each idle validator from the block before the infraction and checks that the pool lost 1% of that, that each idle validator's own delegator paid 1% of its stake, that the stake which left the source after the infraction was charged and the charge burned, that stake which had just arrived elsewhere was moved on before the burn, that the receipt supply did not change and that the module did not pause. The downtime window is set so that a move falls in the block that fixed the slashed power; a run where none did is repeated.
+
+Delayed double-sign evidence goes through CometBFT and x/evidence in a second rehearsal. Its fixture keeps the consensus keys of four idle validators, and `scripts/rehearsal/equivocate` signs two conflicting precommits with one of them for a past height and broadcasts the evidence. It can only accuse a key it is given. The rehearsal accuses one validator for the height whose power was fixed in the block its stake arrived, another for the height before, the source for a height when it held the whole deposit, a fourth for a height after the moves, and a tombstoned one again. Each time it reads the module's stake from the block that fixed the power and checks that the pool lost 5% of that and the validator's own delegator 5% of its stake.
+
+```sh
+go build -o build/equivocate ./scripts/rehearsal/equivocate
+scripts/rehearsal/check-xluna-double-sign build/terrad build/equivocate
+```
 
 ```sh
 make build
