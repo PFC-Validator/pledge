@@ -38,7 +38,7 @@ func DefaultParams() Params {
 		MaxDepartedEntries:          1_024,
 		LiabilityReserveBps:         1_000,
 		AllocationPageSize:          256,
-		// About a week of six-second blocks.
+		// About a week of six-second blocks past a deposit's deadline.
 		OperationRetentionBlocks: 100_800,
 	}
 }

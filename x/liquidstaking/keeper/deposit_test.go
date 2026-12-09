@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"fmt"
 	"testing"
 	"time"
 
@@ -207,10 +208,12 @@ func TestFailedDepositChangesNothing(t *testing.T) {
 	require.EqualValues(t, 1_200, f.supply())
 }
 
-// The record of a deposit's operation ID is kept for the retention and then
-// removed, a page of records a block. Until then a repeat returns the stored
-// result; afterwards the ID is free and the same request is a new deposit.
-func TestOperationRecordsExpire(t *testing.T) {
+// The record of a deposit that named a deadline is removed once the
+// deadline has been passed for the retention, a page of records a block.
+// Until then a repeat returns the stored result. Afterwards the deadline
+// refuses it, so the deposit cannot run twice. A deposit without a deadline
+// keeps its record.
+func TestOperationRecordsExpireAfterTheirDeadline(t *testing.T) {
 	f := newFixture(t, 2, 1_000_000, func(p *types.Params) { p.OperationRetentionBlocks = 5 })
 	alice := f.users[0]
 	f.activate(1, 1)
@@ -219,61 +222,88 @@ func TestOperationRecordsExpire(t *testing.T) {
 			operations++
 			return false, nil
 		}))
-		require.NoError(t, f.k.OperationAge.Walk(f.ctx, nil, func(collections.Triple[int64, []byte, string]) (bool, error) {
+		require.NoError(t, f.k.OperationExpiry.Walk(f.ctx, nil, func(collections.Triple[int64, []byte, string]) (bool, error) {
 			listed++
 			return false, nil
 		}))
 		return operations, listed
 	}
-	once := func() int64 {
-		minted, _, err := f.k.Deposit(f.ctx, alice, alice, sdk.NewInt64Coin(bond, 5_000), math.ZeroInt(), 0, "retry-me")
-		require.NoError(t, err)
-		return minted.Int64()
+	deposit := func(id string, deadline int64) (int64, error) {
+		minted, _, err := f.k.Deposit(f.ctx, alice, alice, sdk.NewInt64Coin(bond, 5_000), math.ZeroInt(), deadline, id)
+		return minted.Int64(), err
 	}
-	first := once()
+	start := f.ctx.BlockHeight()
+	deadline := start + 3
+	first, err := deposit("with-deadline", deadline)
+	require.NoError(t, err)
+	kept, err := deposit("no-deadline", 0)
+	require.NoError(t, err)
 	supply := f.supply()
-	for block := 0; block < 4; block++ {
+
+	// The deadline passes at start+3. The record answers a repeat before
+	// it and for five blocks after it.
+	for f.ctx.BlockHeight() < deadline+4 {
 		f.endBlock(time.Second)
-		require.Equal(t, first, once(), "a repeat inside the retention returns the stored result")
+		again, err := deposit("with-deadline", deadline)
+		require.NoError(t, err, "height %d", f.ctx.BlockHeight())
+		require.Equal(t, first, again)
 		require.Equal(t, supply, f.supply())
 	}
 	operations, listed := records()
-	require.Equal(t, 1, operations)
-	require.Equal(t, 1, listed)
+	require.Equal(t, 2, operations)
+	require.Equal(t, 1, listed, "only the record with a deadline is listed for removal")
 
-	// More records than one block removes, all written at one height.
+	// More records than one block removes, all with one later deadline.
+	later := f.ctx.BlockHeight() + 2
 	extra := types.OperationPrunePage + 2
 	for i := 0; i < extra; i++ {
-		f.mustDeposit(alice, 1_000)
+		_, _, err := f.k.Deposit(f.ctx, alice, alice, sdk.NewInt64Coin(bond, 1_000), math.ZeroInt(), later, fmt.Sprint("extra-", i))
+		require.NoError(t, err)
 	}
-	f.endBlock(time.Second) // the fifth block after the first deposit
-	operations, listed = records()
-	require.Equal(t, extra, operations, "the first record is gone")
-	require.Equal(t, extra, listed)
-	require.NotEqual(t, supply, func() int64 { once(); return f.supply() }(), "the ID is free: the same request deposits again")
+	supply = f.supply()
 
-	for block := 0; block < 3; block++ {
+	f.endBlock(time.Second) // deadline + 5
+	operations, listed = records()
+	require.Equal(t, 1+extra, operations, "the first record is removed")
+	require.Equal(t, extra, listed)
+	_, err = deposit("with-deadline", deadline)
+	require.ErrorIs(t, err, types.ErrDeadlinePassed, "without the record the deadline refuses the repeat")
+	require.Equal(t, supply, f.supply())
+
+	for f.ctx.BlockHeight() < later+4 {
 		f.endBlock(time.Second)
 	}
 	operations, _ = records()
-	require.Equal(t, extra+1, operations, "nothing is removed before its retention ends")
+	require.Equal(t, 1+extra, operations, "nothing is removed before its retention ends")
 	f.endBlock(time.Second)
 	operations, listed = records()
-	require.Equal(t, 3, operations, "one page is removed")
-	require.Equal(t, operations, listed)
+	require.Equal(t, 1+2, operations, "one page is removed")
+	require.Equal(t, 2, listed)
 	f.endBlock(time.Second)
-	operations, listed = records()
-	require.Equal(t, 0, operations+listed, "the rest, and the repeated ID with it")
-
-	// An exported state lists its records again when it is imported.
-	f.mustDeposit(alice, 1_000)
-	exported, err := f.k.ExportGenesis(f.ctx)
-	require.NoError(t, err)
-	require.Len(t, exported.Operations, 1)
-	require.NoError(t, f.k.OperationAge.Clear(f.ctx, nil))
-	require.NoError(t, f.k.InitGenesis(f.ctx, *exported))
 	operations, listed = records()
 	require.Equal(t, 1, operations)
+	require.Zero(t, listed)
+
+	// The deposit without a deadline keeps its record, and its repeat is
+	// still answered from it.
+	for block := 0; block < 20; block++ {
+		f.endBlock(time.Second)
+	}
+	again, err := deposit("no-deadline", 0)
+	require.NoError(t, err)
+	require.Equal(t, kept, again)
+	require.Equal(t, supply, f.supply())
+
+	// An exported state lists its records again when it is imported.
+	_, err = deposit("exported", f.ctx.BlockHeight()+50)
+	require.NoError(t, err)
+	exported, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, exported.Operations, 2)
+	require.NoError(t, f.k.OperationExpiry.Clear(f.ctx, nil))
+	require.NoError(t, f.k.InitGenesis(f.ctx, *exported))
+	operations, listed = records()
+	require.Equal(t, 2, operations)
 	require.Equal(t, 1, listed)
 	require.False(t, f.paused().Paused, f.paused().Reason)
 }

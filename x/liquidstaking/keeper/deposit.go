@@ -89,7 +89,7 @@ func (k *Keeper) Deposit(
 	}
 	record := types.OperationRecord{
 		Signer: signer.String(), OperationId: operationID, RequestHash: hash,
-		MintedShares: minted, LockedShares: locked, Height: ctx.BlockHeight(),
+		MintedShares: minted, LockedShares: locked, Height: ctx.BlockHeight(), DeadlineHeight: deadline,
 	}
 	if err := k.setOperation(cache, signer, record); err != nil {
 		return zero, zero, err
@@ -349,19 +349,27 @@ func (k *Keeper) checkPoolCap(ctx sdk.Context, pool, add math.Int, maxPoolShareB
 	return nil
 }
 
-// setOperation stores a deposit's operation record and lists it by height.
+// setOperation stores a deposit's operation record. A record with a
+// deadline is listed under it for removal.
 func (k *Keeper) setOperation(ctx context.Context, signer sdk.AccAddress, record types.OperationRecord) error {
 	if err := k.Operations.Set(ctx, collections.Join([]byte(signer), record.OperationId), record); err != nil {
 		return err
 	}
-	return k.OperationAge.Set(ctx, collections.Join3(record.Height, []byte(signer), record.OperationId))
+	if record.DeadlineHeight <= 0 {
+		return nil
+	}
+	return k.OperationExpiry.Set(ctx, collections.Join3(record.DeadlineHeight, []byte(signer), record.OperationId))
 }
 
-// pruneOperations removes operation records older than the retention, the
-// oldest first and at most a page a block. An operation ID protects a retry
-// of a deposit whose result the sender did not see, which matters for a
-// short time; without the removal the records would grow for the life of
-// the chain. It commits nothing if it fails.
+// pruneOperations removes the operation records whose deadline passed more
+// than the retention ago, the oldest deadline first and at most a page a
+// block. The shared replay contract keeps a consumed operation ID for as
+// long as its request could run again. A request with a deadline cannot
+// run once the deadline has passed, so its record is not needed after
+// that; the retention keeps it somewhat longer, so that a late retry still
+// gets the stored result and not a refusal. A request without a deadline
+// could run again at any time, and its record is kept. It commits nothing
+// if it fails.
 func (k *Keeper) pruneOperations(ctx sdk.Context) {
 	cache, commit := ctx.CacheContext()
 	if err := k.pruneOperationsPage(cache, types.OperationPrunePage); err != nil {
@@ -379,9 +387,12 @@ func (k *Keeper) pruneOperationsPage(ctx sdk.Context, page int) error {
 	if params.OperationRetentionBlocks == 0 || params.OperationRetentionBlocks > uint64(ctx.BlockHeight()) {
 		return nil
 	}
+	// A deadline expires at equality: at this height and above, a deposit
+	// with a deadline of cutoff or less has been refused for the whole
+	// retention.
 	cutoff := ctx.BlockHeight() - int64(params.OperationRetentionBlocks)
 	var expired []collections.Triple[int64, []byte, string]
-	if err := k.OperationAge.Walk(ctx, nil, func(key collections.Triple[int64, []byte, string]) (bool, error) {
+	if err := k.OperationExpiry.Walk(ctx, nil, func(key collections.Triple[int64, []byte, string]) (bool, error) {
 		if key.K1() > cutoff || len(expired) >= page {
 			return true, nil
 		}
@@ -391,14 +402,14 @@ func (k *Keeper) pruneOperationsPage(ctx sdk.Context, page int) error {
 		return err
 	}
 	for _, key := range expired {
-		if err := k.OperationAge.Remove(ctx, key); err != nil {
+		if err := k.OperationExpiry.Remove(ctx, key); err != nil {
 			return err
 		}
 		opKey := collections.Join(key.K2(), key.K3())
-		// A record written again under the same ID after an earlier one
-		// was pruned belongs to the later height.
+		// The ID may have been used again, for a request with another
+		// deadline, after an earlier record under it was removed.
 		record, err := k.Operations.Get(ctx, opKey)
-		if errors.Is(err, collections.ErrNotFound) || (err == nil && record.Height != key.K1()) {
+		if errors.Is(err, collections.ErrNotFound) || (err == nil && record.DeadlineHeight != key.K1()) {
 			continue
 		}
 		if err != nil {

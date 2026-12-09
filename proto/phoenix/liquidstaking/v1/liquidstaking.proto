@@ -107,10 +107,12 @@ message Params {
   // field. It is separate from the automatic pause, which the module sets
   // itself when an invariant fails.
   bool deposits_disabled = 25;
-  // operation_retention_blocks is the number of blocks the module keeps the
-  // record of a deposit's operation ID. Within it, a repeat of the same
-  // deposit under the same ID returns the stored result. After it the
-  // record is removed and the ID is free again.
+  // operation_retention_blocks is the number of blocks past its deadline
+  // that the module keeps the record of a deposit's operation ID. Until
+  // then a repeat of the same deposit under the same ID returns the stored
+  // result. Afterwards the record is removed, and a repeat is refused
+  // because its deadline has passed. The record of a deposit that named no
+  // deadline is never removed: nothing else would stop its repeat.
   uint64 operation_retention_blocks = 26;
 }
 
@@ -402,7 +404,8 @@ message CompletionReceipt {
 }
 
 // OperationRecord binds a deposit operation ID to its request and result.
-// It is removed operation_retention_blocks after its height.
+// If the deposit named a deadline, the record is removed
+// operation_retention_blocks after it.
 message OperationRecord {
   string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   string operation_id = 2;
@@ -418,6 +421,8 @@ message OperationRecord {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // deadline_height is the deposit's deadline, zero if it named none.
+  int64 deadline_height = 7;
 }
 
 // PauseState stops deposits and donations until governance clears it.

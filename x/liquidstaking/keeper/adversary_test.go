@@ -263,8 +263,15 @@ func (w *world) step() {
 	user := f.users[r.Intn(len(f.users))]
 	switch p := r.Intn(100); {
 	case p < 26:
+		// Some deposits name a deadline, so their operation records
+		// expire.
+		amount, deadline := int64(1+r.Intn(40))*luna+int64(r.Intn(luna)), int64(0)
+		if r.Intn(3) == 0 {
+			deadline = f.ctx.BlockHeight() + int64(r.Intn(4))
+		}
 		w.tx("deposit", func() error {
-			_, err := f.deposit(user, int64(1+r.Intn(40))*luna+int64(r.Intn(luna)), 0)
+			f.ops++
+			_, _, err := f.k.Deposit(f.ctx, user, user, sdk.NewInt64Coin(bond, amount), math.ZeroInt(), deadline, fmt.Sprintf("op-%d", f.ops))
 			return err
 		})
 	case p < 40:
