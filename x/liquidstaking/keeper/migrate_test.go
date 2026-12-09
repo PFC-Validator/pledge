@@ -124,12 +124,15 @@ func TestPrototypeStateIsImported(t *testing.T) {
 func TestPrototypeImportKeepsDepositsOffAndHandlesAnEmptyPool(t *testing.T) {
 	f := prototype(t, false, []int64{500_000}, []uint64{1}, 500_000, 0)
 	require.NoError(t, f.k.MigratePrototype(f.ctx))
-	require.True(t, f.paused().Paused)
-	require.Contains(t, f.paused().Reason, "switched off")
+	// Governance's switch carries over. It is not the automatic pause.
+	require.False(t, f.paused().Paused, f.paused().Reason)
+	params, err := f.k.Params.Get(f.ctx)
+	require.NoError(t, err)
+	require.True(t, params.DepositsDisabled)
 	f.boundary()
-	_, err := f.deposit(f.users[0], 1_000_000, 0)
-	require.ErrorIs(t, err, types.ErrPaused)
-	// Exits do not depend on the pause.
+	_, err = f.deposit(f.users[0], 1_000_000, 0)
+	require.ErrorIs(t, err, types.ErrDepositsDisabled)
+	// Exits do not depend on the switch.
 	f.redeem(f.users[0], 100_000)
 	report := f.boundary()
 	require.True(t, stepOK(t, report, types.StepClose), stepReason(report, types.StepClose))

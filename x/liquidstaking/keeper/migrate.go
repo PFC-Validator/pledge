@@ -32,8 +32,9 @@ import (
 //   - schedules the prototype's roster as policy revision 1 for the first
 //     boundary. Until then no validator is eligible and deposits are refused.
 //
-// Deposits stay paused when governance had switched the prototype off, or
-// when the imported state does not pass the invariants. Stake the prototype
+// Deposits stay switched off when governance had switched the prototype off,
+// and the module is paused when the imported state does not pass the
+// invariants. Stake the prototype
 // delegated has no arrival records, so a slash for an infraction that
 // predates it is shared natively, as it was under the prototype.
 //
@@ -129,8 +130,16 @@ func (k *Keeper) MigratePrototype(ctx sdk.Context) error {
 		}
 	}
 
+	// Governance had switched the prototype's deposits off: they stay off,
+	// under the same switch, until governance turns them on with
+	// MsgSetParams.
 	if !old.Enabled && len(old.Targets) > 0 {
-		if err := k.setPause(ctx, "deposits were switched off before the upgrade"); err != nil {
+		params, err := k.Params.Get(ctx)
+		if err != nil {
+			return err
+		}
+		params.DepositsDisabled = true
+		if err := k.Params.Set(ctx, params); err != nil {
 			return err
 		}
 	}

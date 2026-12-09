@@ -126,6 +126,38 @@ func (s msgServer) SchedulePolicyRevision(goCtx context.Context, msg *types.MsgS
 	return &types.MsgSchedulePolicyRevisionResponse{}, nil
 }
 
+func (s msgServer) AddValidator(goCtx context.Context, msg *types.MsgAddValidator) (*types.MsgAddValidatorResponse, error) {
+	if msg.Authority != s.k.authority {
+		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "expected %s, got %s", s.k.authority, msg.Authority)
+	}
+	revision, err := s.k.AddValidators(sdk.UnwrapSDKContext(goCtx), msg.Validators)
+	if err != nil {
+		return nil, err
+	}
+	return &types.MsgAddValidatorResponse{Version: revision.Version, FirstEpoch: revision.FirstEpoch}, nil
+}
+
+func (s msgServer) RemoveValidator(goCtx context.Context, msg *types.MsgRemoveValidator) (*types.MsgRemoveValidatorResponse, error) {
+	if msg.Authority != s.k.authority {
+		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "expected %s, got %s", s.k.authority, msg.Authority)
+	}
+	revision, err := s.k.RemoveValidators(sdk.UnwrapSDKContext(goCtx), msg.Validators)
+	if err != nil {
+		return nil, err
+	}
+	return &types.MsgRemoveValidatorResponse{Version: revision.Version, FirstEpoch: revision.FirstEpoch}, nil
+}
+
+func (s msgServer) SetParams(goCtx context.Context, msg *types.MsgSetParams) (*types.MsgSetParamsResponse, error) {
+	if msg.Authority != s.k.authority {
+		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "expected %s, got %s", s.k.authority, msg.Authority)
+	}
+	if err := s.k.SetIssuance(sdk.UnwrapSDKContext(goCtx), msg.Params); err != nil {
+		return nil, err
+	}
+	return &types.MsgSetParamsResponse{}, nil
+}
+
 func (s msgServer) UpdateParams(goCtx context.Context, msg *types.MsgUpdateParams) (*types.MsgUpdateParamsResponse, error) {
 	if msg.Authority != s.k.authority {
 		return nil, errorsmod.Wrapf(govtypes.ErrInvalidSigner, "expected %s, got %s", s.k.authority, msg.Authority)

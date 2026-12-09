@@ -37,7 +37,7 @@ make network-daemon
 scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terrad
 ```
 
-A chain that already ran the `v2.23` upgrade with the deposit-only xLUNA prototype takes the `v2.23.1` upgrade instead. It adds no store. Its migration imports the prototype's pool: the delegations become the module's positions, the receipts keep their holders, and the fixed roster is scheduled as policy revision 1 for the first boundary. The delegator account gains the permission to burn, which no exit can close without. Any LUNA sitting in the delegator account moves to the rewards account, and rewards that accrued under the prototype enter the price at the first settlement, which the first deposit runs before it prices. The import also mints `min_locked_shares` (1,000 base units) into module custody so that supply cannot return to zero; existing holders give up that much value between them. Deposits stay paused if governance had switched the prototype off or if the imported state fails the invariants.
+A chain that already ran the `v2.23` upgrade with the deposit-only xLUNA prototype takes the `v2.23.1` upgrade instead. It adds no store. Its migration imports the prototype's pool: the delegations become the module's positions, the receipts keep their holders, and the fixed roster is scheduled as policy revision 1 for the first boundary. The delegator account gains the permission to burn, which no exit can close without. Any LUNA sitting in the delegator account moves to the rewards account, and rewards that accrued under the prototype enter the price at the first settlement, which the first deposit runs before it prices. The import also mints `min_locked_shares` (1,000 base units) into module custody so that supply cannot return to zero; existing holders give up that much value between them. If governance had switched the prototype's deposits off, they stay off under the module's own switch, `deposits_disabled`, until governance turns them on with `MsgSetParams`. If the imported state fails the invariants, the module is paused.
 
 The fixture below stakes through a prototype build, votes the upgrade and then takes a deposit, closes an exit and pays it on the imported pool. Build the prototype from the commit before the module replaced it:
 
@@ -52,7 +52,7 @@ scripts/rehearsal/check-prototype-upgrade ../pledge-prototype/build/terrad build
 
 `x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Governance chooses, with one parameter, whether the stake the module delegates counts in a governance tally with the validator it is delegated to, which is how the module starts, or is not counted at all; see [Governance tally](#governance-tally). The module also redelegates its stake toward the policy targets, without the native redelegation wait, and stays liable for stake it moved away from a validator that is later slashed. Use test funds.
 
-The module starts empty: no supply, no policy and so no eligible validator. Governance activates it with one message, `/phoenix.liquidstaking.v1.MsgSchedulePolicyRevision`. Supply the governance module account as `authority` and a `revision` with a `version`, the `first_epoch` it takes effect in and a `weights` table of validator operator addresses and positive integer weights. A revision is never retroactive, so `first_epoch` must be later than the current epoch. A revision may also set `max_commission_rate`; a validator charging more receives no target and no stake. The epoch is `ceil(unbonding_time / max_entries)`, three days with the default staking parameters.
+The module starts empty: no supply, no roster and so no eligible validator. Governance gives it a roster and changes it with three messages, each signed by the governance module account as `authority`; see [Roster and deposit switch](#roster-and-deposit-switch). The roster is stored as a policy revision: a `version`, the `first_epoch` it takes effect in and a `weights` table of validator operator addresses and positive integer weights. A revision is never retroactive, so it takes effect at an epoch boundary after the proposal passes. The epoch is `ceil(unbonding_time / max_entries)`, three days with the default staking parameters.
 
 ```sh
 pledged q liquidstaking pool --node "$RPC"      # backing, supply, rate and the three module accounts
@@ -132,6 +132,38 @@ go build -o build/equivocate ./scripts/rehearsal/equivocate
 scripts/rehearsal/check-xluna-double-sign build/terrad build/equivocate
 ```
 
+### Roster and deposit switch
+
+| Message | What it does |
+| --- | --- |
+| `MsgAddValidator` | Adds one or more validators, each with a weight, to the roster. |
+| `MsgRemoveValidator` | Takes one or more validators off the roster. |
+| `MsgSetParams` | Switches deposits on or off, and gives the module its first roster. |
+| `MsgSchedulePolicyRevision` | Replaces the whole weight table for a chosen future epoch and sets the commission ceiling. |
+
+`MsgAddValidator` and `MsgRemoveValidator` are how a roster changes. Each takes a list, so one message adds or removes several validators:
+
+```json
+{"@type": "/phoenix.liquidstaking.v1.MsgAddValidator", "authority": "<gov module account>",
+ "validators": [{"validator": "terravaloper1...", "weight": "1"}, {"validator": "terravaloper1...", "weight": "2"}]}
+{"@type": "/phoenix.liquidstaking.v1.MsgRemoveValidator", "authority": "<gov module account>",
+ "validators": ["terravaloper1...", "terravaloper1..."]}
+```
+
+Each message takes the newest roster governance has decided on, whether it is active yet or not, applies the change and schedules the result as the next policy revision. The revision takes effect at the next epoch boundary, or with the roster it edits if that one is scheduled for later, and the response names its version and epoch. Nothing is redelegated in the transaction itself: from that boundary the module moves its stake toward the new targets a page a block, by the same redelegation and under the same limits as any other rebalance, and a removed validator's stake goes to the others or leaves through exits. `q liquidstaking policy` shows the scheduled revision and `q liquidstaking movement` the plan.
+
+An addition is refused if a validator is already on the roster, is named twice, has zero weight or is not a validator x/staking knows; it does not have to be bonded, because eligibility is decided at each cutoff. A removal is refused if a validator is not on the roster or if none would remain. Both are refused if the result would exceed `max_tracked_validators`. To change a validator's weight, remove it and add it again in one proposal: both revisions name the same epoch, only the second takes effect, and the stake moves once.
+
+`MsgSetParams` carries `enabled` and `targets`. `enabled: false` switches deposits off and `enabled: true` switches them on; the setting is the parameter `deposits_disabled`. While deposits are off a new deposit fails with `deposits are switched off by governance`. Redemptions, claims, donations, settlement, rebalancing and the invariant check go on, and a retry of a deposit already made still returns its stored result. This switch is governance's decision. It is separate from the automatic pause, which the module sets itself when its records stop matching the chain and which `MsgClearPause` lifts. `targets` gives the module its first roster, as `MsgAddValidator` would. Once there is a roster, `targets` must be empty or repeat it, and a message that tries to change it fails and leaves the switch alone.
+
+`MsgSchedulePolicyRevision` remains for what the other messages do not do: replacing the whole table at once, choosing a later epoch, and setting `max_commission_rate`, above which a validator receives no target and no stake. Additions and removals carry the ceiling of the roster they edit.
+
+To watch these work on a running node, run the rehearsal. The module starts with no roster and four validators are bonded. Six proposals pass through real voting periods: `MsgSetParams` configures two validators, `MsgAddValidator` adds two more with weights 1 and 2, `MsgRemoveValidator` removes the first two, `MsgSetParams` switches deposits off and then on, and a last `MsgSetParams` that names a different roster fails. After each roster change the fixture waits for the delegations x/staking reports to match the weights, and the outside checker follows every block.
+
+```sh
+scripts/rehearsal/check-xluna-roster build/terrad
+```
+
 ### Governance tally
 
 An xLUNA holder cannot vote with the LUNA behind the receipt: the delegation belongs to the module, and the module does not vote. The parameter `exclude_stake_from_governance` decides what that stake counts for instead.
@@ -145,7 +177,7 @@ With `false` the tally is the SDK's own, unchanged. Quorum works as on a chain w
 
 With `true` nobody votes with the pool's stake, and quorum, threshold and veto are measured over stake that can vote. A proposal then passes on a smaller share of all bonded stake: `quorum × threshold × (1 − p)` of it voting Yes when the pool holds fraction p.
 
-A tally reads the parameter when the proposal's voting period ends, so a change applies to every proposal still open, and the proposal that changes it is itself tallied under the old setting. Change it with `/phoenix.liquidstaking.v1.MsgUpdateParams` from the governance module account. The message replaces all the module's parameters, so start from the current ones:
+A tally reads the parameter when the proposal's voting period ends, so a change applies to every proposal still open, and the proposal that changes it is itself tallied under the old setting. Change it with `/phoenix.liquidstaking.v1.MsgUpdateParams` from the governance module account. The message replaces all the module's parameters, the deposit switch among them, so start from the current ones:
 
 ```sh
 pledged q liquidstaking params --node "$RPC" -o json   # every governed limit, this switch among them

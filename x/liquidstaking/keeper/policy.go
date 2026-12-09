@@ -68,6 +68,145 @@ func (k *Keeper) SchedulePolicyRevision(ctx sdk.Context, revision types.PolicyRe
 	return nil
 }
 
+// newestRevision is the stored revision with the highest version: the last
+// roster governance decided on, whether it is active yet or not. The second
+// result is false while the module has no roster.
+func (k *Keeper) newestRevision(ctx sdk.Context) (types.PolicyRevision, bool, error) {
+	var newest types.PolicyRevision
+	found := false
+	err := k.Revisions.Walk(ctx, nil, func(version uint64, r types.PolicyRevision) (bool, error) {
+		if !found || version > newest.Version {
+			newest, found = r, true
+		}
+		return false, nil
+	})
+	return newest, found, err
+}
+
+// scheduleRoster schedules weights as the revision that follows base. It
+// takes effect at the next epoch, or at base's first epoch if that is later,
+// so an edit never takes effect before the roster it edits. The commission
+// ceiling carries over.
+func (k *Keeper) scheduleRoster(ctx sdk.Context, base types.PolicyRevision, weights []types.ValidatorWeight) (types.PolicyRevision, error) {
+	epoch, err := k.Epoch.Get(ctx)
+	if err != nil {
+		return types.PolicyRevision{}, err
+	}
+	revision := types.PolicyRevision{
+		Version: max(base.Version, epoch.ActiveRevision) + 1, FirstEpoch: max(epoch.Number+1, base.FirstEpoch),
+		Weights: weights, MaxCommissionRate: base.MaxCommissionRate,
+	}
+	if err := k.SchedulePolicyRevision(ctx, revision); err != nil {
+		return types.PolicyRevision{}, err
+	}
+	return revision.Canonical(), nil
+}
+
+// AddValidators schedules the newest roster with validators added to it.
+// Each must be a validator x/staking knows and must not be on that roster.
+// With no roster yet, the validators are the first one.
+func (k *Keeper) AddValidators(ctx sdk.Context, validators []types.ValidatorWeight) (types.PolicyRevision, error) {
+	if len(validators) == 0 {
+		return types.PolicyRevision{}, types.ErrInvalidRevision.Wrap("no validator to add")
+	}
+	base, _, err := k.newestRevision(ctx)
+	if err != nil {
+		return types.PolicyRevision{}, err
+	}
+	on := make(map[string]bool, len(base.Weights)+len(validators))
+	weights := append([]types.ValidatorWeight(nil), base.Weights...)
+	for _, w := range base.Weights {
+		on[w.Validator] = true
+	}
+	for _, w := range validators {
+		addr, err := sdk.ValAddressFromBech32(w.Validator)
+		if err != nil {
+			return types.PolicyRevision{}, types.ErrInvalidRevision.Wrapf("validator %q: %s", w.Validator, err)
+		}
+		if on[w.Validator] {
+			return types.PolicyRevision{}, types.ErrInvalidRevision.Wrapf(
+				"validator %s is already on the roster; remove it and add it again to change its weight", w.Validator)
+		}
+		if _, err := k.staking.GetValidator(ctx, addr); err != nil {
+			return types.PolicyRevision{}, types.ErrInvalidRevision.Wrapf("validator %s: %s", w.Validator, err)
+		}
+		on[w.Validator] = true
+		weights = append(weights, w)
+	}
+	return k.scheduleRoster(ctx, base, weights)
+}
+
+// RemoveValidators schedules the newest roster without the validators named.
+// Each must be on it, and one validator at least must remain: with an empty
+// roster no deposit could be placed.
+func (k *Keeper) RemoveValidators(ctx sdk.Context, validators []string) (types.PolicyRevision, error) {
+	if len(validators) == 0 {
+		return types.PolicyRevision{}, types.ErrInvalidRevision.Wrap("no validator to remove")
+	}
+	base, _, err := k.newestRevision(ctx)
+	if err != nil {
+		return types.PolicyRevision{}, err
+	}
+	leaving := make(map[string]bool, len(validators))
+	for _, validator := range validators {
+		listed := false
+		for _, w := range base.Weights {
+			listed = listed || w.Validator == validator
+		}
+		if !listed || leaving[validator] {
+			return types.PolicyRevision{}, types.ErrInvalidRevision.Wrapf("validator %s is not on the roster", validator)
+		}
+		leaving[validator] = true
+	}
+	var weights []types.ValidatorWeight
+	for _, w := range base.Weights {
+		if !leaving[w.Validator] {
+			weights = append(weights, w)
+		}
+	}
+	if len(weights) == 0 {
+		return types.PolicyRevision{}, types.ErrInvalidRevision.Wrap("the last validator cannot be removed; add another first")
+	}
+	return k.scheduleRoster(ctx, base, weights)
+}
+
+// SetIssuance is governance's switch for deposits. It also configures the
+// roster while the module has none. Once there is a roster, targets must be
+// empty or repeat it: a roster is changed by adding and removing validators.
+func (k *Keeper) SetIssuance(ctx sdk.Context, issuance types.IssuanceParams) error {
+	if len(issuance.Targets) > 0 {
+		base, found, err := k.newestRevision(ctx)
+		if err != nil {
+			return err
+		}
+		if !found {
+			if _, err := k.AddValidators(ctx, issuance.Targets); err != nil {
+				return err
+			}
+		} else {
+			same := len(base.Weights) == len(issuance.Targets)
+			given := types.PolicyRevision{Weights: issuance.Targets}.Canonical().Weights
+			for i := 0; same && i < len(given); i++ {
+				same = given[i] == base.Weights[i]
+			}
+			if !same {
+				return types.ErrInvalidRevision.Wrap("the roster is already configured; change it with MsgAddValidator or MsgRemoveValidator")
+			}
+		}
+	}
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	params.DepositsDisabled = !issuance.Enabled
+	if err := k.Params.Set(ctx, params); err != nil {
+		return err
+	}
+	ctx.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_deposits_switched",
+		sdk.NewAttribute("enabled", fmt.Sprint(issuance.Enabled))))
+	return nil
+}
+
 // trackedValidators is every validator the module has to follow: one with a
 // target now or in a stored revision, a delegation, an unbonding entry of a
 // batch, or a departed-stake entry that has not expired. The per-block

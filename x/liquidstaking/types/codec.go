@@ -15,6 +15,9 @@ func RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 	c.RegisterConcrete(&MsgCancelRedeem{}, "liquidstaking/MsgCancelRedeem", nil)
 	c.RegisterConcrete(&MsgClaim{}, "liquidstaking/MsgClaim", nil)
 	c.RegisterConcrete(&MsgSchedulePolicyRevision{}, "liquidstaking/MsgSchedulePolicyRevision", nil)
+	c.RegisterConcrete(&MsgAddValidator{}, "liquidstaking/MsgAddValidator", nil)
+	c.RegisterConcrete(&MsgRemoveValidator{}, "liquidstaking/MsgRemoveValidator", nil)
+	c.RegisterConcrete(&MsgSetParams{}, "liquidstaking/MsgSetParams", nil)
 	c.RegisterConcrete(&MsgUpdateParams{}, "liquidstaking/MsgUpdateParams", nil)
 	c.RegisterConcrete(&MsgClearPause{}, "liquidstaking/MsgClearPause", nil)
 	c.RegisterConcrete(&Params{}, "liquidstaking/Params", nil)
@@ -25,6 +28,7 @@ func RegisterInterfaces(r codectypes.InterfaceRegistry) {
 	r.RegisterImplementations((*sdk.Msg)(nil),
 		&MsgDeposit{}, &MsgDonate{}, &MsgRedeem{}, &MsgCancelRedeem{}, &MsgClaim{},
 		&MsgSchedulePolicyRevision{}, &MsgUpdateParams{}, &MsgClearPause{},
+		&MsgAddValidator{}, &MsgRemoveValidator{}, &MsgSetParams{},
 	)
 	msgservice.RegisterMsgServiceDesc(r, &_Msg_serviceDesc)
 }

@@ -531,8 +531,319 @@ func (m *MsgClaimResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgClaimResponse proto.InternalMessageInfo
 
-// MsgSchedulePolicyRevision is the one governance message for validator
-// targets.
+// MsgAddValidator adds one or more validators to the roster. It schedules a
+// policy revision made of the newest roster and the validators named here,
+// for the next epoch, or for the first epoch of the newest scheduled revision
+// if that is later. The stake is then moved toward the new targets by the
+// module's paged redelegation. A validator already on the roster is refused:
+// to change a weight, remove the validator and add it again in one proposal.
+type MsgAddValidator struct {
+	Authority  string            `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
+	Validators []ValidatorWeight `protobuf:"bytes,2,rep,name=validators,proto3" json:"validators"`
+}
+
+func (m *MsgAddValidator) Reset()         { *m = MsgAddValidator{} }
+func (m *MsgAddValidator) String() string { return proto.CompactTextString(m) }
+func (*MsgAddValidator) ProtoMessage()    {}
+func (*MsgAddValidator) Descriptor() ([]byte, []int) {
+	return fileDescriptor_3f536c4660268dbb, []int{10}
+}
+func (m *MsgAddValidator) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgAddValidator) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgAddValidator.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgAddValidator) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgAddValidator.Merge(m, src)
+}
+func (m *MsgAddValidator) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgAddValidator) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgAddValidator.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgAddValidator proto.InternalMessageInfo
+
+func (m *MsgAddValidator) GetAuthority() string {
+	if m != nil {
+		return m.Authority
+	}
+	return ""
+}
+
+func (m *MsgAddValidator) GetValidators() []ValidatorWeight {
+	if m != nil {
+		return m.Validators
+	}
+	return nil
+}
+
+// MsgAddValidatorResponse names the revision that was scheduled.
+type MsgAddValidatorResponse struct {
+	Version    uint64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	FirstEpoch uint64 `protobuf:"varint,2,opt,name=first_epoch,json=firstEpoch,proto3" json:"first_epoch,omitempty"`
+}
+
+func (m *MsgAddValidatorResponse) Reset()         { *m = MsgAddValidatorResponse{} }
+func (m *MsgAddValidatorResponse) String() string { return proto.CompactTextString(m) }
+func (*MsgAddValidatorResponse) ProtoMessage()    {}
+func (*MsgAddValidatorResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_3f536c4660268dbb, []int{11}
+}
+func (m *MsgAddValidatorResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgAddValidatorResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgAddValidatorResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgAddValidatorResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgAddValidatorResponse.Merge(m, src)
+}
+func (m *MsgAddValidatorResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgAddValidatorResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgAddValidatorResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgAddValidatorResponse proto.InternalMessageInfo
+
+func (m *MsgAddValidatorResponse) GetVersion() uint64 {
+	if m != nil {
+		return m.Version
+	}
+	return 0
+}
+
+func (m *MsgAddValidatorResponse) GetFirstEpoch() uint64 {
+	if m != nil {
+		return m.FirstEpoch
+	}
+	return 0
+}
+
+// MsgRemoveValidator takes one or more validators off the roster, by the
+// same rule as MsgAddValidator. A removed validator loses its target at that
+// epoch's cutoff and its stake is moved to the others or leaves through
+// exits. The last validator cannot be removed.
+type MsgRemoveValidator struct {
+	Authority  string   `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
+	Validators []string `protobuf:"bytes,2,rep,name=validators,proto3" json:"validators,omitempty"`
+}
+
+func (m *MsgRemoveValidator) Reset()         { *m = MsgRemoveValidator{} }
+func (m *MsgRemoveValidator) String() string { return proto.CompactTextString(m) }
+func (*MsgRemoveValidator) ProtoMessage()    {}
+func (*MsgRemoveValidator) Descriptor() ([]byte, []int) {
+	return fileDescriptor_3f536c4660268dbb, []int{12}
+}
+func (m *MsgRemoveValidator) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgRemoveValidator) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgRemoveValidator.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgRemoveValidator) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgRemoveValidator.Merge(m, src)
+}
+func (m *MsgRemoveValidator) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgRemoveValidator) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgRemoveValidator.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgRemoveValidator proto.InternalMessageInfo
+
+func (m *MsgRemoveValidator) GetAuthority() string {
+	if m != nil {
+		return m.Authority
+	}
+	return ""
+}
+
+func (m *MsgRemoveValidator) GetValidators() []string {
+	if m != nil {
+		return m.Validators
+	}
+	return nil
+}
+
+// MsgRemoveValidatorResponse names the revision that was scheduled.
+type MsgRemoveValidatorResponse struct {
+	Version    uint64 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
+	FirstEpoch uint64 `protobuf:"varint,2,opt,name=first_epoch,json=firstEpoch,proto3" json:"first_epoch,omitempty"`
+}
+
+func (m *MsgRemoveValidatorResponse) Reset()         { *m = MsgRemoveValidatorResponse{} }
+func (m *MsgRemoveValidatorResponse) String() string { return proto.CompactTextString(m) }
+func (*MsgRemoveValidatorResponse) ProtoMessage()    {}
+func (*MsgRemoveValidatorResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_3f536c4660268dbb, []int{13}
+}
+func (m *MsgRemoveValidatorResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgRemoveValidatorResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgRemoveValidatorResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgRemoveValidatorResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgRemoveValidatorResponse.Merge(m, src)
+}
+func (m *MsgRemoveValidatorResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgRemoveValidatorResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgRemoveValidatorResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgRemoveValidatorResponse proto.InternalMessageInfo
+
+func (m *MsgRemoveValidatorResponse) GetVersion() uint64 {
+	if m != nil {
+		return m.Version
+	}
+	return 0
+}
+
+func (m *MsgRemoveValidatorResponse) GetFirstEpoch() uint64 {
+	if m != nil {
+		return m.FirstEpoch
+	}
+	return 0
+}
+
+// MsgSetParams is governance's switch for deposits, and configures the
+// roster the first time. The module's limits are changed by MsgUpdateParams.
+type MsgSetParams struct {
+	Authority string         `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
+	Params    IssuanceParams `protobuf:"bytes,2,opt,name=params,proto3" json:"params"`
+}
+
+func (m *MsgSetParams) Reset()         { *m = MsgSetParams{} }
+func (m *MsgSetParams) String() string { return proto.CompactTextString(m) }
+func (*MsgSetParams) ProtoMessage()    {}
+func (*MsgSetParams) Descriptor() ([]byte, []int) {
+	return fileDescriptor_3f536c4660268dbb, []int{14}
+}
+func (m *MsgSetParams) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgSetParams) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgSetParams.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgSetParams) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgSetParams.Merge(m, src)
+}
+func (m *MsgSetParams) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgSetParams) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgSetParams.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgSetParams proto.InternalMessageInfo
+
+func (m *MsgSetParams) GetAuthority() string {
+	if m != nil {
+		return m.Authority
+	}
+	return ""
+}
+
+func (m *MsgSetParams) GetParams() IssuanceParams {
+	if m != nil {
+		return m.Params
+	}
+	return IssuanceParams{}
+}
+
+// MsgSetParamsResponse is empty.
+type MsgSetParamsResponse struct {
+}
+
+func (m *MsgSetParamsResponse) Reset()         { *m = MsgSetParamsResponse{} }
+func (m *MsgSetParamsResponse) String() string { return proto.CompactTextString(m) }
+func (*MsgSetParamsResponse) ProtoMessage()    {}
+func (*MsgSetParamsResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_3f536c4660268dbb, []int{15}
+}
+func (m *MsgSetParamsResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *MsgSetParamsResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_MsgSetParamsResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *MsgSetParamsResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_MsgSetParamsResponse.Merge(m, src)
+}
+func (m *MsgSetParamsResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *MsgSetParamsResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_MsgSetParamsResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_MsgSetParamsResponse proto.InternalMessageInfo
+
+// MsgSchedulePolicyRevision schedules a whole weight table, with its
+// commission ceiling, for a chosen future epoch.
 type MsgSchedulePolicyRevision struct {
 	Authority string         `protobuf:"bytes,1,opt,name=authority,proto3" json:"authority,omitempty"`
 	Revision  PolicyRevision `protobuf:"bytes,2,opt,name=revision,proto3" json:"revision"`
@@ -542,7 +853,7 @@ func (m *MsgSchedulePolicyRevision) Reset()         { *m = MsgSchedulePolicyRevi
 func (m *MsgSchedulePolicyRevision) String() string { return proto.CompactTextString(m) }
 func (*MsgSchedulePolicyRevision) ProtoMessage()    {}
 func (*MsgSchedulePolicyRevision) Descriptor() ([]byte, []int) {
-	return fileDescriptor_3f536c4660268dbb, []int{10}
+	return fileDescriptor_3f536c4660268dbb, []int{16}
 }
 func (m *MsgSchedulePolicyRevision) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -593,7 +904,7 @@ func (m *MsgSchedulePolicyRevisionResponse) Reset()         { *m = MsgSchedulePo
 func (m *MsgSchedulePolicyRevisionResponse) String() string { return proto.CompactTextString(m) }
 func (*MsgSchedulePolicyRevisionResponse) ProtoMessage()    {}
 func (*MsgSchedulePolicyRevisionResponse) Descriptor() ([]byte, []int) {
-	return fileDescriptor_3f536c4660268dbb, []int{11}
+	return fileDescriptor_3f536c4660268dbb, []int{17}
 }
 func (m *MsgSchedulePolicyRevisionResponse) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -632,7 +943,7 @@ func (m *MsgUpdateParams) Reset()         { *m = MsgUpdateParams{} }
 func (m *MsgUpdateParams) String() string { return proto.CompactTextString(m) }
 func (*MsgUpdateParams) ProtoMessage()    {}
 func (*MsgUpdateParams) Descriptor() ([]byte, []int) {
-	return fileDescriptor_3f536c4660268dbb, []int{12}
+	return fileDescriptor_3f536c4660268dbb, []int{18}
 }
 func (m *MsgUpdateParams) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -683,7 +994,7 @@ func (m *MsgUpdateParamsResponse) Reset()         { *m = MsgUpdateParamsResponse
 func (m *MsgUpdateParamsResponse) String() string { return proto.CompactTextString(m) }
 func (*MsgUpdateParamsResponse) ProtoMessage()    {}
 func (*MsgUpdateParamsResponse) Descriptor() ([]byte, []int) {
-	return fileDescriptor_3f536c4660268dbb, []int{13}
+	return fileDescriptor_3f536c4660268dbb, []int{19}
 }
 func (m *MsgUpdateParamsResponse) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -721,7 +1032,7 @@ func (m *MsgClearPause) Reset()         { *m = MsgClearPause{} }
 func (m *MsgClearPause) String() string { return proto.CompactTextString(m) }
 func (*MsgClearPause) ProtoMessage()    {}
 func (*MsgClearPause) Descriptor() ([]byte, []int) {
-	return fileDescriptor_3f536c4660268dbb, []int{14}
+	return fileDescriptor_3f536c4660268dbb, []int{20}
 }
 func (m *MsgClearPause) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -765,7 +1076,7 @@ func (m *MsgClearPauseResponse) Reset()         { *m = MsgClearPauseResponse{} }
 func (m *MsgClearPauseResponse) String() string { return proto.CompactTextString(m) }
 func (*MsgClearPauseResponse) ProtoMessage()    {}
 func (*MsgClearPauseResponse) Descriptor() ([]byte, []int) {
-	return fileDescriptor_3f536c4660268dbb, []int{15}
+	return fileDescriptor_3f536c4660268dbb, []int{21}
 }
 func (m *MsgClearPauseResponse) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -805,6 +1116,12 @@ func init() {
 	proto.RegisterType((*MsgCancelRedeemResponse)(nil), "phoenix.liquidstaking.v1.MsgCancelRedeemResponse")
 	proto.RegisterType((*MsgClaim)(nil), "phoenix.liquidstaking.v1.MsgClaim")
 	proto.RegisterType((*MsgClaimResponse)(nil), "phoenix.liquidstaking.v1.MsgClaimResponse")
+	proto.RegisterType((*MsgAddValidator)(nil), "phoenix.liquidstaking.v1.MsgAddValidator")
+	proto.RegisterType((*MsgAddValidatorResponse)(nil), "phoenix.liquidstaking.v1.MsgAddValidatorResponse")
+	proto.RegisterType((*MsgRemoveValidator)(nil), "phoenix.liquidstaking.v1.MsgRemoveValidator")
+	proto.RegisterType((*MsgRemoveValidatorResponse)(nil), "phoenix.liquidstaking.v1.MsgRemoveValidatorResponse")
+	proto.RegisterType((*MsgSetParams)(nil), "phoenix.liquidstaking.v1.MsgSetParams")
+	proto.RegisterType((*MsgSetParamsResponse)(nil), "phoenix.liquidstaking.v1.MsgSetParamsResponse")
 	proto.RegisterType((*MsgSchedulePolicyRevision)(nil), "phoenix.liquidstaking.v1.MsgSchedulePolicyRevision")
 	proto.RegisterType((*MsgSchedulePolicyRevisionResponse)(nil), "phoenix.liquidstaking.v1.MsgSchedulePolicyRevisionResponse")
 	proto.RegisterType((*MsgUpdateParams)(nil), "phoenix.liquidstaking.v1.MsgUpdateParams")
@@ -816,70 +1133,83 @@ func init() {
 func init() { proto.RegisterFile("phoenix/liquidstaking/v1/tx.proto", fileDescriptor_3f536c4660268dbb) }
 
 var fileDescriptor_3f536c4660268dbb = []byte{
-	// 1003 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbc, 0x57, 0xcf, 0x6f, 0xe3, 0x44,
-	0x14, 0xae, 0x93, 0x36, 0xdb, 0xbc, 0x6d, 0x59, 0xd6, 0xec, 0x6e, 0x93, 0x20, 0xb2, 0xad, 0x17,
-	0xd1, 0xd0, 0xdd, 0xda, 0x9b, 0x2e, 0x42, 0x28, 0x20, 0x21, 0x5a, 0x0e, 0x14, 0xa9, 0x10, 0xb9,
-	0x42, 0x48, 0x2b, 0xa1, 0x6a, 0x62, 0x0f, 0xf6, 0xa8, 0xf1, 0x8c, 0xf1, 0x4c, 0xc2, 0xf6, 0x86,
-	0x38, 0xee, 0x89, 0x3f, 0x82, 0x03, 0xc7, 0x1e, 0xf6, 0x00, 0x37, 0x8e, 0x7b, 0x41, 0x5a, 0xed,
-	0x09, 0x71, 0x58, 0xad, 0xda, 0x43, 0xff, 0x03, 0xce, 0xc8, 0xf6, 0xd8, 0xb1, 0x93, 0xe6, 0x47,
-	0x73, 0xe0, 0x12, 0x79, 0xde, 0x7c, 0xef, 0xc7, 0xf7, 0xbd, 0x37, 0xe3, 0x18, 0x36, 0x7c, 0x97,
-	0x61, 0x4a, 0x9e, 0x18, 0x5d, 0xf2, 0x43, 0x8f, 0xd8, 0x5c, 0xa0, 0x63, 0x42, 0x1d, 0xa3, 0xdf,
-	0x34, 0xc4, 0x13, 0xdd, 0x0f, 0x98, 0x60, 0x6a, 0x45, 0x42, 0xf4, 0x1c, 0x44, 0xef, 0x37, 0x6b,
-	0x37, 0x91, 0x47, 0x28, 0x33, 0xa2, 0xdf, 0x18, 0x5c, 0xab, 0x5b, 0x8c, 0x7b, 0x8c, 0x1b, 0x1d,
-	0xc4, 0xb1, 0xd1, 0x6f, 0x76, 0xb0, 0x40, 0x4d, 0xc3, 0x62, 0x84, 0xca, 0xfd, 0x35, 0xb9, 0xef,
-	0xf1, 0x28, 0x89, 0xc7, 0x1d, 0xb9, 0x51, 0x8d, 0x37, 0x8e, 0xa2, 0x95, 0x11, 0x2f, 0xe4, 0xd6,
-	0x2d, 0x87, 0x39, 0x2c, 0xb6, 0x87, 0x4f, 0xd2, 0xfa, 0x60, 0x6c, 0xe5, 0xf9, 0x3a, 0x23, 0xb4,
-	0xf6, 0x6f, 0x01, 0xe0, 0x80, 0x3b, 0x9f, 0x63, 0x9f, 0x71, 0x22, 0xd4, 0x87, 0x50, 0xe2, 0xc4,
-	0xa1, 0x38, 0xa8, 0x28, 0xeb, 0x4a, 0xa3, 0xbc, 0x5b, 0x79, 0xf9, 0x6c, 0xfb, 0x96, 0x4c, 0xfa,
-	0x99, 0x6d, 0x07, 0x98, 0xf3, 0x43, 0x11, 0x10, 0xea, 0x98, 0x12, 0xa7, 0x7e, 0x08, 0xe5, 0x00,
-	0x5b, 0xc4, 0x27, 0x98, 0x8a, 0x4a, 0x61, 0x8a, 0xd3, 0x00, 0xaa, 0x7e, 0x02, 0x25, 0xe4, 0xb1,
-	0x1e, 0x15, 0x95, 0xe2, 0xba, 0xd2, 0xb8, 0xbe, 0x53, 0xd5, 0xa5, 0x47, 0xa8, 0x90, 0x2e, 0x15,
-	0xd2, 0xf7, 0x18, 0xa1, 0xbb, 0xe5, 0xe7, 0xaf, 0xee, 0x2e, 0xfc, 0x76, 0x71, 0xba, 0xa5, 0x98,
-	0xd2, 0x47, 0xfd, 0x12, 0xc0, 0x23, 0xf4, 0x88, 0xbb, 0x28, 0xc0, 0xbc, 0xb2, 0x18, 0xa5, 0xbd,
-	0x1f, 0xc2, 0xfe, 0x79, 0x75, 0xf7, 0x76, 0x1c, 0x88, 0xdb, 0xc7, 0x3a, 0x61, 0x86, 0x87, 0x84,
-	0xab, 0xef, 0x53, 0xf1, 0xf2, 0xd9, 0x36, 0xc8, 0x0c, 0xfb, 0x54, 0x98, 0x65, 0x8f, 0xd0, 0xc3,
-	0xc8, 0x5b, 0xdd, 0x84, 0x1b, 0x36, 0x46, 0x76, 0x97, 0x50, 0x7c, 0xe4, 0x62, 0xe2, 0xb8, 0xa2,
-	0xb2, 0xb4, 0xae, 0x34, 0x8a, 0xe6, 0x1b, 0x89, 0xf9, 0x8b, 0xc8, 0xaa, 0x6e, 0xc0, 0x0a, 0xf3,
-	0x71, 0x80, 0x04, 0x61, 0xf4, 0x88, 0xd8, 0x95, 0x52, 0x98, 0xd6, 0xbc, 0x9e, 0xda, 0xf6, 0xed,
-	0x56, 0xe3, 0xe7, 0x8b, 0xd3, 0x2d, 0x29, 0xcd, 0xd3, 0x8b, 0xd3, 0xad, 0x4a, 0xbe, 0x09, 0x03,
-	0xa5, 0xb5, 0xdf, 0x15, 0x50, 0x07, 0x4b, 0x13, 0x73, 0x9f, 0x51, 0x8e, 0xd5, 0x36, 0xac, 0x7a,
-	0x84, 0x0a, 0x6c, 0x27, 0xdc, 0x94, 0xab, 0x73, 0x5b, 0x89, 0x23, 0x48, 0x7a, 0x6d, 0x58, 0xed,
-	0x32, 0xeb, 0x78, 0x10, 0xb1, 0x30, 0x47, 0xc4, 0x38, 0x42, 0x1c, 0x51, 0xfb, 0x55, 0x81, 0x72,
-	0x58, 0x3a, 0xa3, 0x48, 0xe0, 0x39, 0x46, 0x66, 0xd0, 0xfa, 0xc2, 0xd5, 0x5b, 0xdf, 0xda, 0x1c,
-	0x92, 0x78, 0x6d, 0x54, 0xe2, 0xa8, 0x30, 0xed, 0x2d, 0xb8, 0x99, 0x2e, 0x12, 0x7d, 0xb5, 0xf3,
-	0xb8, 0x76, 0x13, 0xdb, 0x18, 0x7b, 0xff, 0xe3, 0xb8, 0xef, 0x41, 0x49, 0xca, 0x5f, 0xbc, 0xba,
-	0xfc, 0xd2, 0x75, 0x06, 0xea, 0x31, 0x2f, 0x4d, 0x8f, 0xa8, 0xc7, 0x8b, 0x74, 0xb4, 0xaa, 0xb0,
-	0xdc, 0x41, 0xc2, 0x72, 0xc3, 0xd1, 0x0d, 0xe9, 0x2e, 0x9a, 0xd7, 0xa2, 0xf5, 0xbe, 0xad, 0xfd,
-	0xa9, 0xc0, 0x8d, 0x03, 0xee, 0xec, 0x21, 0x6a, 0xe1, 0xae, 0xd4, 0x26, 0xc7, 0x54, 0x99, 0x87,
-	0x69, 0x61, 0x7e, 0xa6, 0x0f, 0x43, 0xa6, 0x83, 0xa0, 0x21, 0xd9, 0x77, 0x46, 0xc8, 0x66, 0xcb,
-	0xd5, 0xaa, 0xb0, 0x36, 0x64, 0x4a, 0x7b, 0xfe, 0x87, 0x02, 0xcb, 0xe1, 0x5e, 0x17, 0x91, 0x79,
-	0x5a, 0x9e, 0xd5, 0xad, 0x90, 0xd3, 0x4d, 0xfd, 0x08, 0x20, 0xad, 0x31, 0xec, 0x6c, 0x71, 0x62,
-	0xc0, 0x0c, 0xb6, 0xf5, 0xde, 0x50, 0x2b, 0xef, 0x8c, 0xb2, 0x0b, 0xcb, 0xd5, 0x0e, 0xe1, 0xcd,
-	0xe4, 0x39, 0x6d, 0xe4, 0xa7, 0xb0, 0xe8, 0x23, 0xd9, 0xc4, 0x2b, 0xea, 0x1b, 0x39, 0x6a, 0xaf,
-	0x15, 0xa8, 0x1e, 0x70, 0xe7, 0xd0, 0x72, 0xb1, 0xdd, 0xeb, 0xe2, 0x36, 0xeb, 0x12, 0xeb, 0xc4,
-	0xc4, 0x7d, 0xc2, 0x09, 0xa3, 0x61, 0xe3, 0x51, 0x4f, 0xb8, 0x2c, 0x20, 0xe2, 0x64, 0x7a, 0xe3,
-	0x53, 0xa8, 0xfa, 0x35, 0x2c, 0x07, 0x32, 0x86, 0x3c, 0xd8, 0x0d, 0x7d, 0xdc, 0x2b, 0x52, 0xcf,
-	0xe7, 0xcc, 0x9e, 0xf3, 0x34, 0x48, 0xab, 0x15, 0x0d, 0x41, 0x9a, 0x20, 0x94, 0x69, 0x73, 0x44,
-	0xa6, 0xcb, 0x49, 0x68, 0xf7, 0x60, 0x63, 0xec, 0x66, 0x3a, 0x18, 0x72, 0xec, 0xbf, 0xf1, 0x6d,
-	0x24, 0x70, 0x1b, 0x05, 0xc8, 0xe3, 0x73, 0xb3, 0xdf, 0x83, 0x92, 0x1f, 0x45, 0x90, 0xdc, 0xd7,
-	0x27, 0x70, 0x8f, 0x70, 0xb9, 0xbb, 0x2d, 0x76, 0x95, 0x63, 0x9f, 0x63, 0x3c, 0x3a, 0xf6, 0xd9,
-	0x72, 0xe5, 0xd8, 0x67, 0x4d, 0x29, 0xbb, 0x1f, 0x61, 0x35, 0x1a, 0x1d, 0x8c, 0x82, 0x36, 0xea,
-	0x71, 0x3c, 0x2f, 0xb5, 0x96, 0x3e, 0x5a, 0xd5, 0xdb, 0x97, 0x8c, 0x6b, 0x92, 0x47, 0x5b, 0x83,
-	0xdb, 0x39, 0x43, 0x52, 0xd1, 0xce, 0x5f, 0x25, 0x28, 0x1e, 0x70, 0x47, 0xfd, 0x0e, 0xae, 0x25,
-	0x7f, 0x38, 0xde, 0x1d, 0x2f, 0xd3, 0xe0, 0xed, 0x58, 0x7b, 0x30, 0x0b, 0x2a, 0x3d, 0x1f, 0x8f,
-	0xa1, 0x24, 0xdf, 0x4d, 0xf7, 0x26, 0xfb, 0x45, 0xa0, 0xda, 0xfd, 0x19, 0x40, 0xd9, 0xd8, 0xf2,
-	0x7e, 0x9c, 0x1c, 0x3b, 0x06, 0x4d, 0x89, 0x3d, 0x74, 0x41, 0x77, 0x61, 0x25, 0x77, 0x03, 0xbf,
-	0x3f, 0xd1, 0x39, 0x0b, 0xad, 0x35, 0x67, 0x86, 0xa6, 0xd9, 0xbe, 0x85, 0xa5, 0xf8, 0x46, 0xd4,
-	0x26, 0xfb, 0x86, 0x98, 0xda, 0xd6, 0x74, 0x4c, 0x1a, 0xf8, 0xa9, 0x02, 0x77, 0xc6, 0x5c, 0x2d,
-	0x8f, 0x26, 0x86, 0xb9, 0xdc, 0xa9, 0xf6, 0xf1, 0x1c, 0x4e, 0x59, 0x4d, 0x73, 0xc7, 0x7b, 0xb2,
-	0xa6, 0x59, 0xe8, 0x14, 0x4d, 0x2f, 0x3b, 0x72, 0xea, 0xf7, 0x00, 0x99, 0xf3, 0xb6, 0x39, 0x45,
-	0xb4, 0x04, 0x58, 0x33, 0x66, 0x04, 0x26, 0x79, 0x6a, 0x4b, 0x3f, 0x85, 0xd7, 0xc6, 0xee, 0x57,
-	0xcf, 0xcf, 0xea, 0xca, 0x8b, 0xb3, 0xba, 0xf2, 0xfa, 0xac, 0xae, 0xfc, 0x72, 0x5e, 0x5f, 0x78,
-	0x71, 0x5e, 0x5f, 0xf8, 0xfb, 0xbc, 0xbe, 0xf0, 0xf8, 0x03, 0x87, 0x08, 0xb7, 0xd7, 0xd1, 0x2d,
-	0xe6, 0x19, 0x02, 0x07, 0x01, 0xda, 0xf6, 0x18, 0xc5, 0x27, 0x86, 0xc5, 0x02, 0x6c, 0xf4, 0x77,
-	0x8c, 0xe1, 0xaf, 0x03, 0x71, 0xe2, 0x63, 0xde, 0x29, 0x45, 0xdf, 0x04, 0x8f, 0xfe, 0x0b, 0x00,
-	0x00, 0xff, 0xff, 0xd0, 0x60, 0xa5, 0xc1, 0xfd, 0x0c, 0x00, 0x00,
+	// 1216 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbc, 0x58, 0xcf, 0x4f, 0xdc, 0x46,
+	0x14, 0xc6, 0xbb, 0xc9, 0x86, 0x7d, 0x40, 0x69, 0x5c, 0x02, 0x8b, 0xab, 0x2c, 0xe0, 0x54, 0x61,
+	0x43, 0xc0, 0x0e, 0x10, 0x55, 0xd5, 0xb6, 0x52, 0x05, 0xb4, 0x52, 0x69, 0x45, 0x8b, 0x96, 0xb4,
+	0x48, 0x91, 0x2a, 0x34, 0xd8, 0x13, 0xef, 0x88, 0xb5, 0x67, 0xeb, 0x99, 0xdd, 0x86, 0x5b, 0xd5,
+	0x63, 0x4e, 0xbd, 0xf5, 0x1f, 0xe8, 0xa1, 0x47, 0x0e, 0x1c, 0xda, 0x5b, 0x55, 0xf5, 0x90, 0x63,
+	0xca, 0xa9, 0xea, 0x21, 0x8a, 0xe0, 0xc0, 0x7f, 0xd0, 0x73, 0x65, 0x7b, 0xec, 0xb5, 0xd7, 0xfb,
+	0x8b, 0x4d, 0xd5, 0x0b, 0x62, 0xde, 0x7c, 0xef, 0xc7, 0xf7, 0xbd, 0xf1, 0x9b, 0xd1, 0xc2, 0x42,
+	0xbd, 0x4a, 0xb1, 0x43, 0x9e, 0xea, 0x35, 0xf2, 0x4d, 0x83, 0x98, 0x8c, 0xa3, 0x23, 0xe2, 0x58,
+	0x7a, 0x73, 0x55, 0xe7, 0x4f, 0xb5, 0xba, 0x4b, 0x39, 0x95, 0x0b, 0x02, 0xa2, 0x25, 0x20, 0x5a,
+	0x73, 0x55, 0xb9, 0x89, 0x6c, 0xe2, 0x50, 0xdd, 0xff, 0x1b, 0x80, 0x95, 0xa2, 0x41, 0x99, 0x4d,
+	0x99, 0x7e, 0x88, 0x18, 0xd6, 0x9b, 0xab, 0x87, 0x98, 0xa3, 0x55, 0xdd, 0xa0, 0xc4, 0x11, 0xfb,
+	0x33, 0x62, 0xdf, 0x66, 0x7e, 0x12, 0x9b, 0x59, 0x62, 0x63, 0x36, 0xd8, 0x38, 0xf0, 0x57, 0x7a,
+	0xb0, 0x10, 0x5b, 0x53, 0x16, 0xb5, 0x68, 0x60, 0xf7, 0xfe, 0x13, 0xd6, 0xe5, 0xae, 0x95, 0x27,
+	0xeb, 0xf4, 0xd1, 0xea, 0x3f, 0x19, 0x80, 0x1d, 0x66, 0x7d, 0x84, 0xeb, 0x94, 0x11, 0x2e, 0x3f,
+	0x80, 0x1c, 0x23, 0x96, 0x83, 0xdd, 0x82, 0x34, 0x2f, 0x95, 0xf2, 0x9b, 0x85, 0xb3, 0xd3, 0x95,
+	0x29, 0x91, 0x74, 0xc3, 0x34, 0x5d, 0xcc, 0xd8, 0x1e, 0x77, 0x89, 0x63, 0x55, 0x04, 0x4e, 0x7e,
+	0x17, 0xf2, 0x2e, 0x36, 0x48, 0x9d, 0x60, 0x87, 0x17, 0x32, 0x7d, 0x9c, 0x5a, 0x50, 0xf9, 0x03,
+	0xc8, 0x21, 0x9b, 0x36, 0x1c, 0x5e, 0xc8, 0xce, 0x4b, 0xa5, 0xb1, 0xb5, 0x59, 0x4d, 0x78, 0x78,
+	0x0a, 0x69, 0x42, 0x21, 0x6d, 0x8b, 0x12, 0x67, 0x33, 0xff, 0xfc, 0xe5, 0xdc, 0xc8, 0xcf, 0x97,
+	0x27, 0x4b, 0x52, 0x45, 0xf8, 0xc8, 0x9f, 0x02, 0xd8, 0xc4, 0x39, 0x60, 0x55, 0xe4, 0x62, 0x56,
+	0xb8, 0xe6, 0xa7, 0xbd, 0xef, 0xc1, 0xfe, 0x7e, 0x39, 0x77, 0x2b, 0x08, 0xc4, 0xcc, 0x23, 0x8d,
+	0x50, 0xdd, 0x46, 0xbc, 0xaa, 0x6d, 0x3b, 0xfc, 0xec, 0x74, 0x05, 0x44, 0x86, 0x6d, 0x87, 0x57,
+	0xf2, 0x36, 0x71, 0xf6, 0x7c, 0x6f, 0x79, 0x11, 0x26, 0x4d, 0x8c, 0xcc, 0x1a, 0x71, 0xf0, 0x41,
+	0x15, 0x13, 0xab, 0xca, 0x0b, 0xd7, 0xe7, 0xa5, 0x52, 0xb6, 0xf2, 0x46, 0x68, 0xfe, 0xc4, 0xb7,
+	0xca, 0x0b, 0x30, 0x4e, 0xeb, 0xd8, 0x45, 0x9c, 0x50, 0xe7, 0x80, 0x98, 0x85, 0x9c, 0x97, 0xb6,
+	0x32, 0x16, 0xd9, 0xb6, 0xcd, 0x72, 0xe9, 0xfb, 0xcb, 0x93, 0x25, 0x21, 0xcd, 0xb3, 0xcb, 0x93,
+	0xa5, 0x42, 0xb2, 0x09, 0x2d, 0xa5, 0xd5, 0x5f, 0x24, 0x90, 0x5b, 0xcb, 0x0a, 0x66, 0x75, 0xea,
+	0x30, 0x2c, 0xef, 0xc2, 0x84, 0x4d, 0x1c, 0x8e, 0xcd, 0x90, 0x9b, 0x74, 0x75, 0x6e, 0xe3, 0x41,
+	0x04, 0x41, 0x6f, 0x17, 0x26, 0x6a, 0xd4, 0x38, 0x6a, 0x45, 0xcc, 0x0c, 0x11, 0x31, 0x88, 0x10,
+	0x44, 0x54, 0x7f, 0x92, 0x20, 0xef, 0x95, 0x4e, 0x1d, 0xc4, 0xf1, 0x10, 0x47, 0xa6, 0xd5, 0xfa,
+	0xcc, 0xd5, 0x5b, 0x5f, 0x5e, 0x6c, 0x93, 0x78, 0x26, 0x2d, 0xb1, 0x5f, 0x98, 0xfa, 0x16, 0xdc,
+	0x8c, 0x16, 0xa1, 0xbe, 0xea, 0x45, 0x50, 0x7b, 0x05, 0x9b, 0x18, 0xdb, 0xff, 0xe3, 0x71, 0xdf,
+	0x82, 0x9c, 0x90, 0x3f, 0x7b, 0x75, 0xf9, 0x85, 0xeb, 0x00, 0xd4, 0x03, 0x5e, 0xaa, 0xe6, 0x53,
+	0x0f, 0x16, 0xd1, 0xd1, 0x9a, 0x85, 0xd1, 0x43, 0xc4, 0x8d, 0xaa, 0x77, 0x74, 0x3d, 0xba, 0xd7,
+	0x2a, 0x37, 0xfc, 0xf5, 0xb6, 0xa9, 0xfe, 0x26, 0xc1, 0xe4, 0x0e, 0xb3, 0xb6, 0x90, 0x63, 0xe0,
+	0x9a, 0xd0, 0x26, 0xc1, 0x54, 0x1a, 0x86, 0x69, 0x66, 0x78, 0xa6, 0x0f, 0x3c, 0xa6, 0xad, 0xa0,
+	0x1e, 0xd9, 0xdb, 0x29, 0xb2, 0xf1, 0x72, 0xd5, 0x59, 0x98, 0x69, 0x33, 0x45, 0x3d, 0xff, 0x55,
+	0x82, 0x51, 0x6f, 0xaf, 0x86, 0xc8, 0x30, 0x2d, 0x8f, 0xeb, 0x96, 0x49, 0xe8, 0x26, 0xbf, 0x07,
+	0x10, 0xd5, 0xe8, 0x75, 0x36, 0xdb, 0x33, 0x60, 0x0c, 0x5b, 0xbe, 0xdb, 0xd6, 0xca, 0xe9, 0x34,
+	0x3b, 0xaf, 0x5c, 0x75, 0x0f, 0xde, 0x0c, 0xff, 0x8f, 0x1a, 0xf9, 0x21, 0x5c, 0xab, 0x23, 0xd1,
+	0xc4, 0x2b, 0xea, 0xeb, 0x3b, 0xaa, 0x7f, 0x06, 0xed, 0xde, 0x30, 0xcd, 0xaf, 0x50, 0x8d, 0x98,
+	0x88, 0x53, 0xff, 0x60, 0xa3, 0x06, 0xaf, 0x52, 0x97, 0xf0, 0xe3, 0xfe, 0xed, 0x8e, 0xa0, 0xf2,
+	0x23, 0x80, 0x66, 0x18, 0xc4, 0x6b, 0x79, 0xb6, 0x34, 0xb6, 0x76, 0x4f, 0xeb, 0x76, 0x35, 0x6a,
+	0x51, 0xc2, 0x7d, 0x7f, 0xa6, 0xc6, 0x3f, 0xf0, 0x58, 0x1c, 0xd1, 0xff, 0x28, 0x4b, 0xe7, 0xfe,
+	0xc7, 0xeb, 0x57, 0x1f, 0xf9, 0xfd, 0x8f, 0x9b, 0x22, 0xbd, 0x0a, 0x70, 0xa3, 0x89, 0x5d, 0x46,
+	0xa8, 0x13, 0x9e, 0x7b, 0xb1, 0x94, 0xe7, 0x60, 0xec, 0x09, 0x71, 0x19, 0x3f, 0xc0, 0x75, 0x6a,
+	0x54, 0x45, 0x77, 0xc1, 0x37, 0x7d, 0xec, 0x59, 0xd4, 0x3f, 0x82, 0x29, 0x5d, 0xc1, 0x36, 0x6d,
+	0xe2, 0xd7, 0x17, 0x6b, 0x23, 0x25, 0x56, 0x7e, 0x73, 0xe1, 0xec, 0x74, 0xe5, 0xb6, 0x70, 0x8c,
+	0x32, 0xb4, 0x1d, 0x9c, 0x98, 0x32, 0xeb, 0x69, 0x65, 0xe6, 0x3b, 0x8c, 0x81, 0x44, 0xbd, 0xea,
+	0x3e, 0x28, 0x69, 0xeb, 0x7f, 0xa1, 0xcf, 0xef, 0x12, 0x8c, 0xef, 0x30, 0x6b, 0x0f, 0xf3, 0x5d,
+	0xe4, 0x22, 0x9b, 0x0d, 0xad, 0xcc, 0x67, 0x90, 0xab, 0xfb, 0x11, 0xc4, 0x9d, 0x50, 0xea, 0x7e,
+	0x84, 0xb6, 0x19, 0x6b, 0x78, 0x9f, 0x79, 0x90, 0x31, 0x71, 0x45, 0x04, 0x21, 0xca, 0x2b, 0x69,
+	0x8d, 0x94, 0x94, 0x46, 0x51, 0xcd, 0xea, 0x34, 0x4c, 0xc5, 0xd7, 0xd1, 0xdc, 0x78, 0x25, 0xc1,
+	0xac, 0xb7, 0x61, 0x54, 0xb1, 0xd9, 0xa8, 0xe1, 0x5d, 0x5a, 0x23, 0xc6, 0x71, 0x05, 0x37, 0x89,
+	0xaf, 0xcd, 0xb0, 0x4c, 0xbf, 0x80, 0x51, 0x57, 0xc4, 0xe8, 0xcf, 0x35, 0x99, 0x33, 0xce, 0x35,
+	0x0a, 0x52, 0x2e, 0xa7, 0xd9, 0x2e, 0xa6, 0xd9, 0x76, 0x24, 0xa1, 0xde, 0x81, 0x85, 0xae, 0x9b,
+	0x91, 0x0e, 0xe2, 0x76, 0xf8, 0xb2, 0x6e, 0x22, 0x8e, 0x5f, 0xb3, 0xcf, 0x5b, 0x6d, 0x7d, 0x9e,
+	0xef, 0xc1, 0xbd, 0x6b, 0x7f, 0x07, 0x9a, 0x0e, 0xf1, 0x72, 0xc5, 0xed, 0x10, 0x37, 0x45, 0xec,
+	0xbe, 0x85, 0x09, 0x7f, 0xc2, 0x62, 0xe4, 0xee, 0xa2, 0x06, 0xc3, 0xc3, 0x52, 0x2b, 0x6b, 0xe9,
+	0xaa, 0xde, 0xee, 0x30, 0xd5, 0xc3, 0x3c, 0xea, 0x0c, 0xdc, 0x4a, 0x18, 0xc2, 0x8a, 0xd6, 0x7e,
+	0xcc, 0x43, 0x76, 0x87, 0x59, 0xf2, 0xd7, 0x70, 0x23, 0x7c, 0x97, 0xbf, 0xd3, 0x5d, 0xa6, 0xd6,
+	0x23, 0x52, 0x59, 0x1e, 0x04, 0x15, 0x7d, 0xf6, 0x8f, 0x21, 0x27, 0x9e, 0x70, 0x77, 0x7a, 0xfb,
+	0xf9, 0x20, 0xe5, 0xfe, 0x00, 0xa0, 0x78, 0x6c, 0xf1, 0x8c, 0xe8, 0x1d, 0x3b, 0x00, 0xf5, 0x89,
+	0xdd, 0xf6, 0x8e, 0xa9, 0xc1, 0x78, 0xe2, 0xa1, 0x72, 0xaf, 0xa7, 0x73, 0x1c, 0xaa, 0xac, 0x0e,
+	0x0c, 0x8d, 0xb2, 0xed, 0xc3, 0xf5, 0xe0, 0xe1, 0xa0, 0xf6, 0xf6, 0xf5, 0x30, 0xca, 0x52, 0x7f,
+	0x4c, 0x9c, 0x46, 0xe2, 0x02, 0xee, 0x4d, 0x23, 0x0e, 0xed, 0x43, 0xa3, 0xe3, 0x1d, 0xd8, 0x80,
+	0xc9, 0xf6, 0x4b, 0x6c, 0xb9, 0x8f, 0xe8, 0x09, 0xb4, 0xf2, 0xf0, 0x2a, 0xe8, 0x28, 0xad, 0x01,
+	0xf9, 0xd6, 0xdd, 0x70, 0xb7, 0x67, 0x88, 0x08, 0xa7, 0x68, 0x83, 0xe1, 0xa2, 0x24, 0xcf, 0x24,
+	0x98, 0xee, 0x32, 0xa4, 0xd7, 0x7b, 0x87, 0xea, 0xe8, 0xa4, 0xbc, 0x3f, 0x84, 0x53, 0xbc, 0xad,
+	0x89, 0x41, 0xd9, 0xbb, 0xad, 0x71, 0x68, 0x9f, 0xb6, 0x76, 0x1a, 0x5e, 0xf2, 0x13, 0x80, 0xd8,
+	0xe4, 0x5a, 0xec, 0x73, 0xfc, 0x42, 0xa0, 0xa2, 0x0f, 0x08, 0x0c, 0xf3, 0x28, 0xd7, 0xbf, 0xf3,
+	0x06, 0xf0, 0xe6, 0xe7, 0xcf, 0xcf, 0x8b, 0xd2, 0x8b, 0xf3, 0xa2, 0xf4, 0xea, 0xbc, 0x28, 0xfd,
+	0x70, 0x51, 0x1c, 0x79, 0x71, 0x51, 0x1c, 0xf9, 0xeb, 0xa2, 0x38, 0xf2, 0xf8, 0xa1, 0x45, 0x78,
+	0xb5, 0x71, 0xa8, 0x19, 0xd4, 0xd6, 0x39, 0x76, 0x5d, 0xb4, 0x62, 0x53, 0x07, 0x1f, 0xeb, 0x06,
+	0x75, 0xb1, 0xde, 0x5c, 0xd3, 0xdb, 0x7f, 0x8e, 0xe0, 0xc7, 0x75, 0xcc, 0x0e, 0x73, 0xfe, 0x8f,
+	0x10, 0xeb, 0xff, 0x06, 0x00, 0x00, 0xff, 0xff, 0x41, 0x90, 0x84, 0xd9, 0x6e, 0x11, 0x00, 0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -905,7 +1235,14 @@ type MsgClient interface {
 	CancelRedeem(ctx context.Context, in *MsgCancelRedeem, opts ...grpc.CallOption) (*MsgCancelRedeemResponse, error)
 	// Claim pays recorded recipients of a claimable batch.
 	Claim(ctx context.Context, in *MsgClaim, opts ...grpc.CallOption) (*MsgClaimResponse, error)
-	// SchedulePolicyRevision schedules a weight table for a future epoch.
+	// AddValidator adds validators to the roster, each with a weight.
+	AddValidator(ctx context.Context, in *MsgAddValidator, opts ...grpc.CallOption) (*MsgAddValidatorResponse, error)
+	// RemoveValidator takes validators off the roster.
+	RemoveValidator(ctx context.Context, in *MsgRemoveValidator, opts ...grpc.CallOption) (*MsgRemoveValidatorResponse, error)
+	// SetParams switches deposits on or off and configures the first roster.
+	SetParams(ctx context.Context, in *MsgSetParams, opts ...grpc.CallOption) (*MsgSetParamsResponse, error)
+	// SchedulePolicyRevision schedules a whole weight table, with its gates,
+	// for a chosen future epoch.
 	SchedulePolicyRevision(ctx context.Context, in *MsgSchedulePolicyRevision, opts ...grpc.CallOption) (*MsgSchedulePolicyRevisionResponse, error)
 	// UpdateParams replaces the module parameters.
 	UpdateParams(ctx context.Context, in *MsgUpdateParams, opts ...grpc.CallOption) (*MsgUpdateParamsResponse, error)
@@ -966,6 +1303,33 @@ func (c *msgClient) Claim(ctx context.Context, in *MsgClaim, opts ...grpc.CallOp
 	return out, nil
 }
 
+func (c *msgClient) AddValidator(ctx context.Context, in *MsgAddValidator, opts ...grpc.CallOption) (*MsgAddValidatorResponse, error) {
+	out := new(MsgAddValidatorResponse)
+	err := c.cc.Invoke(ctx, "/phoenix.liquidstaking.v1.Msg/AddValidator", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *msgClient) RemoveValidator(ctx context.Context, in *MsgRemoveValidator, opts ...grpc.CallOption) (*MsgRemoveValidatorResponse, error) {
+	out := new(MsgRemoveValidatorResponse)
+	err := c.cc.Invoke(ctx, "/phoenix.liquidstaking.v1.Msg/RemoveValidator", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *msgClient) SetParams(ctx context.Context, in *MsgSetParams, opts ...grpc.CallOption) (*MsgSetParamsResponse, error) {
+	out := new(MsgSetParamsResponse)
+	err := c.cc.Invoke(ctx, "/phoenix.liquidstaking.v1.Msg/SetParams", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *msgClient) SchedulePolicyRevision(ctx context.Context, in *MsgSchedulePolicyRevision, opts ...grpc.CallOption) (*MsgSchedulePolicyRevisionResponse, error) {
 	out := new(MsgSchedulePolicyRevisionResponse)
 	err := c.cc.Invoke(ctx, "/phoenix.liquidstaking.v1.Msg/SchedulePolicyRevision", in, out, opts...)
@@ -1006,7 +1370,14 @@ type MsgServer interface {
 	CancelRedeem(context.Context, *MsgCancelRedeem) (*MsgCancelRedeemResponse, error)
 	// Claim pays recorded recipients of a claimable batch.
 	Claim(context.Context, *MsgClaim) (*MsgClaimResponse, error)
-	// SchedulePolicyRevision schedules a weight table for a future epoch.
+	// AddValidator adds validators to the roster, each with a weight.
+	AddValidator(context.Context, *MsgAddValidator) (*MsgAddValidatorResponse, error)
+	// RemoveValidator takes validators off the roster.
+	RemoveValidator(context.Context, *MsgRemoveValidator) (*MsgRemoveValidatorResponse, error)
+	// SetParams switches deposits on or off and configures the first roster.
+	SetParams(context.Context, *MsgSetParams) (*MsgSetParamsResponse, error)
+	// SchedulePolicyRevision schedules a whole weight table, with its gates,
+	// for a chosen future epoch.
 	SchedulePolicyRevision(context.Context, *MsgSchedulePolicyRevision) (*MsgSchedulePolicyRevisionResponse, error)
 	// UpdateParams replaces the module parameters.
 	UpdateParams(context.Context, *MsgUpdateParams) (*MsgUpdateParamsResponse, error)
@@ -1032,6 +1403,15 @@ func (*UnimplementedMsgServer) CancelRedeem(ctx context.Context, req *MsgCancelR
 }
 func (*UnimplementedMsgServer) Claim(ctx context.Context, req *MsgClaim) (*MsgClaimResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Claim not implemented")
+}
+func (*UnimplementedMsgServer) AddValidator(ctx context.Context, req *MsgAddValidator) (*MsgAddValidatorResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method AddValidator not implemented")
+}
+func (*UnimplementedMsgServer) RemoveValidator(ctx context.Context, req *MsgRemoveValidator) (*MsgRemoveValidatorResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method RemoveValidator not implemented")
+}
+func (*UnimplementedMsgServer) SetParams(ctx context.Context, req *MsgSetParams) (*MsgSetParamsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method SetParams not implemented")
 }
 func (*UnimplementedMsgServer) SchedulePolicyRevision(ctx context.Context, req *MsgSchedulePolicyRevision) (*MsgSchedulePolicyRevisionResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method SchedulePolicyRevision not implemented")
@@ -1137,6 +1517,60 @@ func _Msg_Claim_Handler(srv interface{}, ctx context.Context, dec func(interface
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Msg_AddValidator_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgAddValidator)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).AddValidator(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/phoenix.liquidstaking.v1.Msg/AddValidator",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).AddValidator(ctx, req.(*MsgAddValidator))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Msg_RemoveValidator_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgRemoveValidator)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).RemoveValidator(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/phoenix.liquidstaking.v1.Msg/RemoveValidator",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).RemoveValidator(ctx, req.(*MsgRemoveValidator))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Msg_SetParams_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(MsgSetParams)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(MsgServer).SetParams(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/phoenix.liquidstaking.v1.Msg/SetParams",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(MsgServer).SetParams(ctx, req.(*MsgSetParams))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Msg_SchedulePolicyRevision_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(MsgSchedulePolicyRevision)
 	if err := dec(in); err != nil {
@@ -1214,6 +1648,18 @@ var _Msg_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Claim",
 			Handler:    _Msg_Claim_Handler,
+		},
+		{
+			MethodName: "AddValidator",
+			Handler:    _Msg_AddValidator_Handler,
+		},
+		{
+			MethodName: "RemoveValidator",
+			Handler:    _Msg_RemoveValidator_Handler,
+		},
+		{
+			MethodName: "SetParams",
+			Handler:    _Msg_SetParams_Handler,
 		},
 		{
 			MethodName: "SchedulePolicyRevision",
@@ -1622,6 +2068,218 @@ func (m *MsgClaimResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
 	return len(dAtA) - i, nil
 }
 
+func (m *MsgAddValidator) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgAddValidator) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgAddValidator) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Validators) > 0 {
+		for iNdEx := len(m.Validators) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Validators[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintTx(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0x12
+		}
+	}
+	if len(m.Authority) > 0 {
+		i -= len(m.Authority)
+		copy(dAtA[i:], m.Authority)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Authority)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgAddValidatorResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgAddValidatorResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgAddValidatorResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.FirstEpoch != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.FirstEpoch))
+		i--
+		dAtA[i] = 0x10
+	}
+	if m.Version != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.Version))
+		i--
+		dAtA[i] = 0x8
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgRemoveValidator) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgRemoveValidator) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgRemoveValidator) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if len(m.Validators) > 0 {
+		for iNdEx := len(m.Validators) - 1; iNdEx >= 0; iNdEx-- {
+			i -= len(m.Validators[iNdEx])
+			copy(dAtA[i:], m.Validators[iNdEx])
+			i = encodeVarintTx(dAtA, i, uint64(len(m.Validators[iNdEx])))
+			i--
+			dAtA[i] = 0x12
+		}
+	}
+	if len(m.Authority) > 0 {
+		i -= len(m.Authority)
+		copy(dAtA[i:], m.Authority)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Authority)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgRemoveValidatorResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgRemoveValidatorResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgRemoveValidatorResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.FirstEpoch != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.FirstEpoch))
+		i--
+		dAtA[i] = 0x10
+	}
+	if m.Version != 0 {
+		i = encodeVarintTx(dAtA, i, uint64(m.Version))
+		i--
+		dAtA[i] = 0x8
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgSetParams) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgSetParams) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgSetParams) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	{
+		size, err := m.Params.MarshalToSizedBuffer(dAtA[:i])
+		if err != nil {
+			return 0, err
+		}
+		i -= size
+		i = encodeVarintTx(dAtA, i, uint64(size))
+	}
+	i--
+	dAtA[i] = 0x12
+	if len(m.Authority) > 0 {
+		i -= len(m.Authority)
+		copy(dAtA[i:], m.Authority)
+		i = encodeVarintTx(dAtA, i, uint64(len(m.Authority)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *MsgSetParamsResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *MsgSetParamsResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *MsgSetParamsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	return len(dAtA) - i, nil
+}
+
 func (m *MsgSchedulePolicyRevision) Marshal() (dAtA []byte, err error) {
 	size := m.Size()
 	dAtA = make([]byte, size)
@@ -1962,6 +2620,98 @@ func (m *MsgClaimResponse) Size() (n int) {
 	_ = l
 	l = m.Paid.Size()
 	n += 1 + l + sovTx(uint64(l))
+	return n
+}
+
+func (m *MsgAddValidator) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Authority)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	if len(m.Validators) > 0 {
+		for _, e := range m.Validators {
+			l = e.Size()
+			n += 1 + l + sovTx(uint64(l))
+		}
+	}
+	return n
+}
+
+func (m *MsgAddValidatorResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Version != 0 {
+		n += 1 + sovTx(uint64(m.Version))
+	}
+	if m.FirstEpoch != 0 {
+		n += 1 + sovTx(uint64(m.FirstEpoch))
+	}
+	return n
+}
+
+func (m *MsgRemoveValidator) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Authority)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	if len(m.Validators) > 0 {
+		for _, s := range m.Validators {
+			l = len(s)
+			n += 1 + l + sovTx(uint64(l))
+		}
+	}
+	return n
+}
+
+func (m *MsgRemoveValidatorResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if m.Version != 0 {
+		n += 1 + sovTx(uint64(m.Version))
+	}
+	if m.FirstEpoch != 0 {
+		n += 1 + sovTx(uint64(m.FirstEpoch))
+	}
+	return n
+}
+
+func (m *MsgSetParams) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Authority)
+	if l > 0 {
+		n += 1 + l + sovTx(uint64(l))
+	}
+	l = m.Params.Size()
+	n += 1 + l + sovTx(uint64(l))
+	return n
+}
+
+func (m *MsgSetParamsResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
 	return n
 }
 
@@ -3135,6 +3885,577 @@ func (m *MsgClaimResponse) Unmarshal(dAtA []byte) error {
 				return err
 			}
 			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgAddValidator) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgAddValidator: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgAddValidator: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Authority", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Authority = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Validators", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Validators = append(m.Validators, ValidatorWeight{})
+			if err := m.Validators[len(m.Validators)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgAddValidatorResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgAddValidatorResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgAddValidatorResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Version", wireType)
+			}
+			m.Version = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Version |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field FirstEpoch", wireType)
+			}
+			m.FirstEpoch = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.FirstEpoch |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgRemoveValidator) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgRemoveValidator: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgRemoveValidator: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Authority", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Authority = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Validators", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Validators = append(m.Validators, string(dAtA[iNdEx:postIndex]))
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgRemoveValidatorResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgRemoveValidatorResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgRemoveValidatorResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Version", wireType)
+			}
+			m.Version = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.Version |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		case 2:
+			if wireType != 0 {
+				return fmt.Errorf("proto: wrong wireType = %d for field FirstEpoch", wireType)
+			}
+			m.FirstEpoch = 0
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				m.FirstEpoch |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgSetParams) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgSetParams: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgSetParams: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Authority", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Authority = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Params", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowTx
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthTx
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthTx
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if err := m.Params.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipTx(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthTx
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *MsgSetParamsResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowTx
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: MsgSetParamsResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: MsgSetParamsResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
 		default:
 			iNdEx = preIndex
 			skippy, err := skipTx(dAtA[iNdEx:])

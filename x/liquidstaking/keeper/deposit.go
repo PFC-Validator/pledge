@@ -74,6 +74,13 @@ func (k *Keeper) Deposit(
 		return zero, zero, err
 	}
 
+	// Governance's switch stops new deposits. A repeated request for a
+	// deposit that was already made is answered above.
+	if params, err := k.Params.Get(ctx); err != nil {
+		return zero, zero, err
+	} else if params.DepositsDisabled {
+		return zero, zero, types.ErrDepositsDisabled
+	}
 	cache, commit := ctx.CacheContext()
 	minted, locked, err = k.deposit(cache, signer, recipient, amount, minShares, deadline)
 	if err != nil {

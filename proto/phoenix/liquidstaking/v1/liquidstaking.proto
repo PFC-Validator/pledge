@@ -101,12 +101,29 @@ message Params {
   // is left out of that total. A tally uses the value in force when the
   // proposal's voting period ends.
   bool exclude_stake_from_governance = 24;
+  // deposits_disabled is governance's switch for new deposits. While true a
+  // deposit is refused. Redemptions, claims, donations, settlement and the
+  // module's scheduled work go on. MsgSetParams sets it from its enabled
+  // field. It is separate from the automatic pause, which the module sets
+  // itself when an invariant fails.
+  bool deposits_disabled = 25;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.
 message ValidatorWeight {
   string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
   uint64 weight = 2;
+}
+
+// IssuanceParams is what MsgSetParams carries: the deposit switch and, the
+// first time only, the roster.
+message IssuanceParams {
+  // enabled opens deposits when true and switches them off when false.
+  bool enabled = 1;
+  // targets configures the roster while the module has none. Afterwards it
+  // must be empty or repeat the current roster: MsgAddValidator and
+  // MsgRemoveValidator change a roster that exists.
+  repeated ValidatorWeight targets = 2 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
 }
 
 // PrototypeParams is the whole state of the deposit-only prototype

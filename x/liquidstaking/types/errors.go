@@ -26,4 +26,5 @@ var (
 	ErrTooManyClaims      = errorsmod.Register(ModuleName, 22, "too many recipients in one claim")
 	ErrWithdrawAddress    = errorsmod.Register(ModuleName, 23, "reward withdraw address is not the rewards account")
 	ErrInvariant          = errorsmod.Register(ModuleName, 24, "liquid staking invariant does not hold")
+	ErrDepositsDisabled   = errorsmod.Register(ModuleName, 25, "deposits are switched off by governance")
 )
