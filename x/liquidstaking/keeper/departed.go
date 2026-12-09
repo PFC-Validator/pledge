@@ -42,6 +42,14 @@ func (k *Keeper) addDeparted(ctx sdk.Context, source string, sequence uint64, am
 	case err != nil:
 		return err
 	}
+	base, _, err := k.arrivalBase(ctx, source)
+	if err != nil {
+		return err
+	}
+	if entry.ArrivalUnits.IsNil() {
+		entry.ArrivalUnits = math.ZeroInt()
+	}
+	entry.ArrivalUnits = entry.ArrivalUnits.Add(arrivalUnits(base, amount))
 	entry.InitialBalance, entry.RemainingBalance = entry.InitialBalance.Add(amount), entry.RemainingBalance.Add(amount)
 	if err := k.Departed.Set(ctx, key, entry); err != nil {
 		return err
@@ -169,10 +177,12 @@ func (k *Keeper) settleMoved(
 	}
 	now := ctx.BlockTime()
 
-	arrived, err := k.arrivedSince(ctx, valAddr, infractionHeight)
+	arrivedUnits, base, err := k.arrivedSince(ctx, valAddr, infractionHeight)
 	if err != nil {
 		return zero, zero, err
 	}
+	// What the arrived stake is worth now, after the slashes since.
+	arrived := base.Scale.MulInt(arrivedUnits).TruncateInt()
 	type liable struct {
 		key   departedKey
 		entry types.DepartedEntry
@@ -197,14 +207,27 @@ func (k *Keeper) settleMoved(
 
 	// Arrived stake first cancels departed stake, oldest entry first. What
 	// is left of each entry pays the slash factor on what first left, as
-	// far as its remaining balance goes.
-	exempt := arrived
+	// far as its remaining balance goes. The two are compared in the units
+	// of the arrival record, which a slash does not change: stake that
+	// came and went cancels in full, although a slash since then has made
+	// a unit worth less than the amount that left.
+	exemptUnits := arrivedUnits
 	charged, owed := zero, zero
 	for _, l := range entries {
 		e := l.entry
-		skip := math.MinInt(exempt, e.InitialBalance)
-		exempt = exempt.Sub(skip)
-		charge := slashFactor.MulInt(e.InitialBalance.Sub(skip)).TruncateInt()
+		units := e.ArrivalUnits
+		if units.IsNil() || !units.IsPositive() || e.CreationHeight < base.FloorHeight {
+			// The entry is older than the arrival record: compare it at
+			// what a unit is worth now.
+			units = arrivalUnits(base, e.InitialBalance)
+		}
+		skip := math.MinInt(exemptUnits, units)
+		exemptUnits = exemptUnits.Sub(skip)
+		liable := e.InitialBalance
+		if skip.IsPositive() {
+			liable = e.InitialBalance.Mul(units.Sub(skip)).Quo(units)
+		}
+		charge := slashFactor.MulInt(liable).TruncateInt()
 		pay := math.MinInt(charge, e.RemainingBalance)
 		charged, owed = charged.Add(charge), owed.Add(pay)
 		if !pay.IsPositive() {
@@ -222,6 +245,7 @@ func (k *Keeper) settleMoved(
 	}
 
 	// Arrived stake that is still here leaves before the burn.
+	exempt := base.Scale.MulInt(exemptUnits).TruncateInt()
 	b, err := k.readBacking(ctx)
 	if err != nil {
 		return zero, zero, err

@@ -53,31 +53,36 @@ func (k *Keeper) arrivedThrough(ctx context.Context, base types.ArrivalBase, hei
 }
 
 // arrivedSince is the stake the module added to the validator at or after
-// height, at what slashes of the validator since have left of it. It was
-// not at the validator for an infraction at that height.
+// height, in the units of its arrival record, with the base that converts
+// them: a unit is worth base.Scale now. That stake was not at the validator
+// for an infraction at that height.
 //
 // The answer is never too large. Every conversion rounds down, arrivals
 // before the validator's floor are left out, and when entries at or after
 // height have expired and been removed, what they held is left out as well.
-// Stake that arrived and left again before a slash is scaled by it all the
-// same, so it can be counted as slightly less than it was.
-func (k *Keeper) arrivedSince(ctx context.Context, addr sdk.ValAddress, height int64) (math.Int, error) {
+func (k *Keeper) arrivedSince(ctx context.Context, addr sdk.ValAddress, height int64) (math.Int, types.ArrivalBase, error) {
 	base, found, err := k.arrivalBase(ctx, addr.String())
 	if err != nil || !found {
-		return math.ZeroInt(), err
+		return math.ZeroInt(), base, err
 	}
 	if base.FloorHeight > height {
 		height = base.FloorHeight
 	}
 	total, err := k.arrivedThrough(ctx, base, nil)
 	if err != nil {
-		return math.Int{}, err
+		return math.Int{}, base, err
 	}
 	before, err := k.arrivedThrough(ctx, base, &height)
 	if err != nil {
-		return math.Int{}, err
+		return math.Int{}, base, err
 	}
-	return base.Scale.MulInt(total.Sub(before)).TruncateInt(), nil
+	return total.Sub(before), base, nil
+}
+
+// arrivalUnits converts an amount of stake at the validator into the units
+// of its arrival record at the scale now in force.
+func arrivalUnits(base types.ArrivalBase, amount math.Int) math.Int {
+	return math.LegacyNewDecFromInt(amount).QuoTruncate(base.Scale).TruncateInt()
 }
 
 // addArrival records stake the module added to a validator in this block,
@@ -110,7 +115,7 @@ func (k *Keeper) addArrival(goCtx context.Context, addr sdk.ValAddress, amount m
 	case err != nil:
 		return err
 	}
-	entry.Cumulative = entry.Cumulative.Add(math.LegacyNewDecFromInt(amount).QuoTruncate(base.Scale).TruncateInt())
+	entry.Cumulative = entry.Cumulative.Add(arrivalUnits(base, amount))
 	if err := k.Arrivals.Set(ctx, key, entry); err != nil {
 		return err
 	}

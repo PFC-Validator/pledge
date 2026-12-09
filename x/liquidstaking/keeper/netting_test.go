@@ -287,10 +287,10 @@ func TestEarlierInfractionSlashedSecond(t *testing.T) {
 }
 
 // Stake that arrived after two infractions is sheltered at the first slash
-// and is then stake that came and went. The second slash charges it only
-// the part the first slash took out of its arrival record: the product of
-// the two fractions, 0.25% here, which the validator's own delegators are
-// spared.
+// and is then stake that came and went. The second slash charges it
+// nothing: the arrival and the departure cancel in the units of the arrival
+// record, although the first slash made the arrival worth less than what
+// left. The validator's own delegators pay the whole of both slashes.
 func TestTransitStakeAcrossTwoSlashes(t *testing.T) {
 	f := concentrated(t, moving(nil))
 	b := f.vals[1]
@@ -309,18 +309,19 @@ func TestTransitStakeAcrossTwoSlashes(t *testing.T) {
 	second := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
 	require.Equal(t, "9500000", second.record.Arrived.String())
 	require.InDelta(t, 10*luna, second.record.Departed.Int64(), 2)
-	require.InDelta(t, 25_000, second.record.Charged.Int64(), 1)
-	require.InDelta(t, 25_000, second.pool, 3)
-	require.InDelta(t, 475_000, second.others, 3)
+	require.True(t, second.record.Charged.IsZero(), second.record.Charged.String())
+	require.InDelta(t, 0, second.pool, 3)
+	require.InDelta(t, 500_000, second.others, 3)
 	f.endBlock(time.Minute)
 	f.stakingSound()
 }
 
 // An entry that one settlement has charged keeps what first left as its
 // liability for a second infraction at the same height; the remaining
-// balance only bounds what can be collected. The second charge is the slash
-// factor on what first left less the arrivals, at what the first slash left
-// of them, and it is burned at the other validators.
+// balance only bounds what can be collected. The second charge is again the
+// slash factor on what first left less what arrived, and it is burned at
+// the other validators. Each side pays 5% of what it had at the infraction,
+// both times.
 func TestChargedEntryUnderASecondSlash(t *testing.T) {
 	f := three(t)
 	b := f.vals[1]
@@ -346,20 +347,21 @@ func TestChargedEntryUnderASecondSlash(t *testing.T) {
 	f.endBlock(time.Minute)
 
 	// Double sign at the same height, nothing new at B. The 5 that arrived
-	// are worth 4.75 after the first slash. The entry still owes 5% of the
-	// 10 that left less that, 262,500, and its balance falls by it. What is
-	// at B pays the native share: the burn less the charge, 737,500, over
-	// the 15 shares there, a third of which are the module's.
+	// are worth 4.75 after the first slash, and still cancel 5 of the 10
+	// that left. The entry owes 5% of the other 5, 250,000, and its balance
+	// falls by it. What is at B pays the native share: the burn less the
+	// charge, 750,000, over the 15 shares there, a third of which are the
+	// module's. The pool pays 500,000 in all, 5% of the 10 it had.
 	second := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
 	require.Equal(t, "4750000", second.record.Arrived.String())
 	require.Equal(t, "10000000", second.record.Departed.String())
-	require.Equal(t, "262500", second.record.Charged.String())
-	require.Equal(t, "262500", second.record.Burned.String())
+	require.Equal(t, "250000", second.record.Charged.String())
+	require.Equal(t, "250000", second.record.Burned.String())
 	require.True(t, second.record.Sheltered.IsZero())
-	require.InDelta(t, 262_500+245_833, second.pool, 3)
-	require.InDelta(t, 491_667, second.others, 3)
-	require.EqualValues(t, 9_487_500, f.left(b)[0].RemainingBalance.Int64())
-	require.InDelta(t, 4_504_167, f.held(b), 3)
+	require.InDelta(t, 250_000+250_000, second.pool, 3)
+	require.InDelta(t, 500_000, second.others, 3)
+	require.EqualValues(t, 9_500_000, f.left(b)[0].RemainingBalance.Int64())
+	require.InDelta(t, 4_500_000, f.held(b), 3)
 	f.endBlock(time.Minute)
 	f.stakingSound()
 }
@@ -655,4 +657,48 @@ func TestSlashAttributionUnderRandomMovement(t *testing.T) {
 			f.stakingSound()
 		})
 	}
+}
+
+// Stake that passes through a validator and has left before a slash is not
+// charged at a later slash for an older infraction, however much of it
+// there was. The first slash makes a unit of the arrival record worth less,
+// and the departure is kept in the same units, so the two still cancel.
+func TestStakeThatCameAndWentBeforeASlashIsNotCharged(t *testing.T) {
+	f := newFixture(t, 3, 10*luna, moving(func(p *types.Params) { p.ModuleRedelegationCooldown = 0 }))
+	a, b := f.vals[0], f.vals[1]
+	f.activate(1, 0, 0)
+	f.mustDeposit(f.users[0], 30*luna)
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight() // the pool has nothing at B
+	f.endBlock(time.Minute)
+
+	// 30 LUNA go to B and come back.
+	f.rebalance(0, 1, 0)
+	require.EqualValues(t, 30*luna, f.held(b))
+	f.rebalance(1, 0, 0)
+	require.Zero(t, f.held(b))
+	require.EqualValues(t, 30*luna, f.held(a))
+	f.endBlock(time.Minute)
+	f.endBlock(time.Minute)
+
+	// Downtime at B for the block before, after the stake left: the pool
+	// has nothing there.
+	first := f.slash(b, f.ctx.BlockHeight()-1, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOWNTIME)
+	require.InDelta(t, 0, first.pool, 3)
+	require.EqualValues(t, 500_000, first.others)
+	f.endBlock(time.Minute)
+
+	// Evidence for the height before the stake came. Compared at what the
+	// first slash left of the arrival, 28.5 would cancel only 28.5 of the 30
+	// that left, and the pool would be charged 5% of 1.5 LUNA.
+	second := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.Equal(t, "28500000", second.record.Arrived.String())
+	require.Equal(t, "30000000", second.record.Departed.String())
+	require.True(t, second.record.Charged.IsZero(), second.record.Charged.String())
+	require.True(t, second.record.Sheltered.IsZero())
+	require.InDelta(t, 0, second.pool, 3)
+	require.InDelta(t, 500_000, second.others, 3)
+	require.EqualValues(t, 30*luna, f.backing())
+	f.endBlock(time.Minute)
+	f.stakingSound()
 }

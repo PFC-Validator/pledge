@@ -560,6 +560,16 @@ message DepartedEntry {
   ];
   // expiry_time is creation time plus the unbonding time then in force.
   google.protobuf.Timestamp expiry_time = 7 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+  // arrival_units is what first left, in the units of the validator's
+  // arrival record when it left: the amount divided by the arrival scale
+  // then in force. A settlement cancels arrived stake against departed
+  // stake in these units, so stake that came and went cancels exactly,
+  // whatever slashes the validator has taken since.
+  string arrival_units = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // ChargedInfraction marks a slash already billed to departed stake.
