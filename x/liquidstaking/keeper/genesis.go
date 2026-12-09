@@ -201,7 +201,7 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 		if err != nil {
 			return err
 		}
-		if err := k.Operations.Set(ctx, collections.Join([]byte(signer), o.OperationId), o); err != nil {
+		if err := k.setOperation(ctx, signer, o); err != nil {
 			return err
 		}
 	}

@@ -21,6 +21,8 @@ const (
 	// ReceiptDenom is the bank denom of the receipt share.
 	ReceiptDenom = "uxluna"
 
+	// OperationPrunePage bounds the operation records one block removes.
+	OperationPrunePage = 128
 	// MaxOperationIDLength bounds the operation ID of a deposit.
 	MaxOperationIDLength = 64
 	// BasisPoints is the denominator of every bps parameter.
@@ -55,6 +57,7 @@ var (
 	ArrivalsKey     = collections.NewPrefix(25)
 	ArrivalBasesKey = collections.NewPrefix(26)
 	AllocationKey   = collections.NewPrefix(27)
+	OperationAgeKey = collections.NewPrefix(28)
 )
 
 // Triggers recorded on a settlement checkpoint.

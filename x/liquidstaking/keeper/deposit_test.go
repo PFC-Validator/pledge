@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	"cosmossdk.io/collections"
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
@@ -204,4 +205,75 @@ func TestFailedDepositChangesNothing(t *testing.T) {
 	require.Equal(t, stale+1, checkpoints(), "a fresh settlement is not repeated")
 	require.EqualValues(t, 1_452, f.backing())
 	require.EqualValues(t, 1_200, f.supply())
+}
+
+// The record of a deposit's operation ID is kept for the retention and then
+// removed, a page of records a block. Until then a repeat returns the stored
+// result; afterwards the ID is free and the same request is a new deposit.
+func TestOperationRecordsExpire(t *testing.T) {
+	f := newFixture(t, 2, 1_000_000, func(p *types.Params) { p.OperationRetentionBlocks = 5 })
+	alice := f.users[0]
+	f.activate(1, 1)
+	records := func() (operations, listed int) {
+		require.NoError(t, f.k.Operations.Walk(f.ctx, nil, func(collections.Pair[[]byte, string], types.OperationRecord) (bool, error) {
+			operations++
+			return false, nil
+		}))
+		require.NoError(t, f.k.OperationAge.Walk(f.ctx, nil, func(collections.Triple[int64, []byte, string]) (bool, error) {
+			listed++
+			return false, nil
+		}))
+		return operations, listed
+	}
+	once := func() int64 {
+		minted, _, err := f.k.Deposit(f.ctx, alice, alice, sdk.NewInt64Coin(bond, 5_000), math.ZeroInt(), 0, "retry-me")
+		require.NoError(t, err)
+		return minted.Int64()
+	}
+	first := once()
+	supply := f.supply()
+	for block := 0; block < 4; block++ {
+		f.endBlock(time.Second)
+		require.Equal(t, first, once(), "a repeat inside the retention returns the stored result")
+		require.Equal(t, supply, f.supply())
+	}
+	operations, listed := records()
+	require.Equal(t, 1, operations)
+	require.Equal(t, 1, listed)
+
+	// More records than one block removes, all written at one height.
+	extra := types.OperationPrunePage + 2
+	for i := 0; i < extra; i++ {
+		f.mustDeposit(alice, 1_000)
+	}
+	f.endBlock(time.Second) // the fifth block after the first deposit
+	operations, listed = records()
+	require.Equal(t, extra, operations, "the first record is gone")
+	require.Equal(t, extra, listed)
+	require.NotEqual(t, supply, func() int64 { once(); return f.supply() }(), "the ID is free: the same request deposits again")
+
+	for block := 0; block < 3; block++ {
+		f.endBlock(time.Second)
+	}
+	operations, _ = records()
+	require.Equal(t, extra+1, operations, "nothing is removed before its retention ends")
+	f.endBlock(time.Second)
+	operations, listed = records()
+	require.Equal(t, 3, operations, "one page is removed")
+	require.Equal(t, operations, listed)
+	f.endBlock(time.Second)
+	operations, listed = records()
+	require.Equal(t, 0, operations+listed, "the rest, and the repeated ID with it")
+
+	// An exported state lists its records again when it is imported.
+	f.mustDeposit(alice, 1_000)
+	exported, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(t, err)
+	require.Len(t, exported.Operations, 1)
+	require.NoError(t, f.k.OperationAge.Clear(f.ctx, nil))
+	require.NoError(t, f.k.InitGenesis(f.ctx, *exported))
+	operations, listed = records()
+	require.Equal(t, 1, operations)
+	require.Equal(t, 1, listed)
+	require.False(t, f.paused().Paused, f.paused().Reason)
 }

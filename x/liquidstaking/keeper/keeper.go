@@ -79,6 +79,9 @@ type Keeper struct {
 	Checkpoints  collections.Map[uint64, types.Checkpoint]
 	Reports      collections.Map[uint64, types.BoundaryReport]
 	Operations   collections.Map[collections.Pair[[]byte, string], types.OperationRecord]
+	// OperationAge lists the operation records by the height they were
+	// written at, so that the oldest can be removed without a scan.
+	OperationAge collections.KeySet[collections.Triple[int64, []byte, string]]
 
 	// fault lets tests fail a named point. It is nil in a running node.
 	fault func(point string) error
@@ -118,6 +121,8 @@ func NewKeeper(
 	k.Checkpoints = collections.NewMap(sb, types.CheckpointsKey, "checkpoints", collections.Uint64Key, codec.CollValue[types.Checkpoint](cdc))
 	k.Reports = collections.NewMap(sb, types.ReportsKey, "reports", collections.Uint64Key, codec.CollValue[types.BoundaryReport](cdc))
 	k.Operations = collections.NewMap(sb, types.OperationsKey, "operations", collections.PairKeyCodec(collections.BytesKey, collections.StringKey), codec.CollValue[types.OperationRecord](cdc))
+	k.OperationAge = collections.NewKeySet(sb, types.OperationAgeKey, "operation_age",
+		collections.TripleKeyCodec(collections.Int64Key, collections.BytesKey, collections.StringKey))
 	k.Positions = collections.NewMap(sb, types.PositionsKey, "positions", collections.StringKey, codec.CollValue[types.Position](cdc))
 	k.Accounting = collections.NewItem(sb, types.AccountingKey, "accounting", codec.CollValue[types.Accounting](cdc))
 	k.Slashed = collections.NewKeySet(sb, types.SlashedKey, "slashed", collections.StringKey)

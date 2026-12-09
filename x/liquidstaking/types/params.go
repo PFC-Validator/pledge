@@ -38,6 +38,8 @@ func DefaultParams() Params {
 		MaxDepartedEntries:          1_024,
 		LiabilityReserveBps:         1_000,
 		AllocationPageSize:          256,
+		// About a week of six-second blocks.
+		OperationRetentionBlocks: 100_800,
 	}
 }
 
@@ -80,6 +82,8 @@ func (p Params) Validate() error {
 		return errorsmod.Wrap(ErrInvalidParams, "max_departed_entries must be positive while movement is enabled")
 	case p.AllocationPageSize == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "allocation_page_size must be positive")
+	case p.OperationRetentionBlocks == 0 || p.OperationRetentionBlocks > 1<<62:
+		return errorsmod.Wrap(ErrInvalidParams, "operation_retention_blocks must be positive")
 	case p.MaxClaimsPerTx == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "max_claims_per_tx must be positive")
 	}

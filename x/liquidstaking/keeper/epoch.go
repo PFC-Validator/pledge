@@ -41,6 +41,7 @@ func (k *Keeper) EndBlocker(ctx sdk.Context) (err error) {
 	// runs before a boundary so that a finished batch does not hold up the
 	// next close.
 	allocated := k.runAllocationPage(ctx)
+	k.pruneOperations(ctx)
 	if ctx.BlockTime().Before(epoch.NextBoundary) {
 		// Between boundaries, each block executes one page of the plan.
 		k.runMovementPage(ctx)

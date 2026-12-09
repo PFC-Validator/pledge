@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"errors"
@@ -90,7 +91,7 @@ func (k *Keeper) Deposit(
 		Signer: signer.String(), OperationId: operationID, RequestHash: hash,
 		MintedShares: minted, LockedShares: locked, Height: ctx.BlockHeight(),
 	}
-	if err := k.Operations.Set(cache, opKey, record); err != nil {
+	if err := k.setOperation(cache, signer, record); err != nil {
 		return zero, zero, err
 	}
 	cache.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_deposit",
@@ -344,6 +345,68 @@ func (k *Keeper) checkPoolCap(ctx sdk.Context, pool, add math.Int, maxPoolShareB
 	}
 	if pool.Add(add).MulRaw(types.BasisPoints).GT(bonded.Add(add).MulRaw(int64(maxPoolShareBps))) {
 		return types.ErrPoolCap.Wrapf("pool would exceed %d bps of bonded stake", maxPoolShareBps)
+	}
+	return nil
+}
+
+// setOperation stores a deposit's operation record and lists it by height.
+func (k *Keeper) setOperation(ctx context.Context, signer sdk.AccAddress, record types.OperationRecord) error {
+	if err := k.Operations.Set(ctx, collections.Join([]byte(signer), record.OperationId), record); err != nil {
+		return err
+	}
+	return k.OperationAge.Set(ctx, collections.Join3(record.Height, []byte(signer), record.OperationId))
+}
+
+// pruneOperations removes operation records older than the retention, the
+// oldest first and at most a page a block. An operation ID protects a retry
+// of a deposit whose result the sender did not see, which matters for a
+// short time; without the removal the records would grow for the life of
+// the chain. It commits nothing if it fails.
+func (k *Keeper) pruneOperations(ctx sdk.Context) {
+	cache, commit := ctx.CacheContext()
+	if err := k.pruneOperationsPage(cache, types.OperationPrunePage); err != nil {
+		k.Logger(ctx).Error("operation records were not pruned", "error", err)
+		return
+	}
+	commit()
+}
+
+func (k *Keeper) pruneOperationsPage(ctx sdk.Context, page int) error {
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if params.OperationRetentionBlocks == 0 || params.OperationRetentionBlocks > uint64(ctx.BlockHeight()) {
+		return nil
+	}
+	cutoff := ctx.BlockHeight() - int64(params.OperationRetentionBlocks)
+	var expired []collections.Triple[int64, []byte, string]
+	if err := k.OperationAge.Walk(ctx, nil, func(key collections.Triple[int64, []byte, string]) (bool, error) {
+		if key.K1() > cutoff || len(expired) >= page {
+			return true, nil
+		}
+		expired = append(expired, key)
+		return false, nil
+	}); err != nil {
+		return err
+	}
+	for _, key := range expired {
+		if err := k.OperationAge.Remove(ctx, key); err != nil {
+			return err
+		}
+		opKey := collections.Join(key.K2(), key.K3())
+		// A record written again under the same ID after an earlier one
+		// was pruned belongs to the later height.
+		record, err := k.Operations.Get(ctx, opKey)
+		if errors.Is(err, collections.ErrNotFound) || (err == nil && record.Height != key.K1()) {
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if err := k.Operations.Remove(ctx, opKey); err != nil {
+			return err
+		}
 	}
 	return nil
 }

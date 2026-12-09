@@ -107,6 +107,11 @@ message Params {
   // field. It is separate from the automatic pause, which the module sets
   // itself when an invariant fails.
   bool deposits_disabled = 25;
+  // operation_retention_blocks is the number of blocks the module keeps the
+  // record of a deposit's operation ID. Within it, a repeat of the same
+  // deposit under the same ID returns the stored result. After it the
+  // record is removed and the ID is free again.
+  uint64 operation_retention_blocks = 26;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.
@@ -397,6 +402,7 @@ message CompletionReceipt {
 }
 
 // OperationRecord binds a deposit operation ID to its request and result.
+// It is removed operation_retention_blocks after its height.
 message OperationRecord {
   string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   string operation_id = 2;
