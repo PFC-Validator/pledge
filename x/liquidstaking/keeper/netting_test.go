@@ -402,6 +402,63 @@ func TestMoveInTheBlockBeforeAnInfraction(t *testing.T) {
 	f.stakingSound()
 }
 
+// The reserve keeps enough delegated to pay the charge for a slash of the
+// size governance allows. A larger one finds the two limits of a charge:
+// the module's delegations elsewhere, and what is left of the entry. Past
+// either, the rest is not collected, as x/staking does not collect what a
+// redelegation's destination no longer holds. The slash proceeds, the
+// validator's own delegators pay no more than their share, and the module
+// does not pause.
+func TestChargeBeyondWhatCanBeCollected(t *testing.T) {
+	f := concentrated(t, moving(func(p *types.Params) { p.ModuleRedelegationCooldown = 0 }))
+	a, b, c := f.vals[0], f.vals[1], f.vals[2]
+	user := f.users[0]
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight() // all 30 LUNA are at A
+	f.boundary()
+	f.pages()
+	require.Len(t, f.left(a), 2)
+	// The holder leaves with nearly everything, so little stays delegated.
+	f.redeem(user, f.bal(user, receipt)-luna/2)
+	f.boundary()
+	f.endBlock(time.Minute)
+	elsewhere := f.held(b) + f.held(c)
+	require.Less(t, elsewhere, int64(12*luna))
+
+	slash := func(reason stakingtypes.Infraction) (types.ChargedInfraction, int64) {
+		outside := f.outside(a)
+		_, err := f.app.StakingKeeper.SlashWithInfractionReason(f.ctx, a.cons, infraction, 40, math.LegacyMustNewDecFromStr("0.6"), reason)
+		require.NoError(t, err)
+		require.False(t, f.paused().Paused, f.paused().Reason)
+		for _, rec := range f.movement().Charged {
+			if rec.Validator == a.addr.String() && rec.Reason == int32(reason) {
+				return rec, outside - f.outside(a)
+			}
+		}
+		t.Fatal("no settlement was recorded")
+		return types.ChargedInfraction{}, 0
+	}
+
+	// 60% of the 20 LUNA that left is 12: more than the module holds elsewhere.
+	first, others := slash(stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.EqualValues(t, 12*luna, first.Charged.Int64())
+	require.InDelta(t, elsewhere, first.Burned.Int64(), 2, "all it had at the other validators")
+	require.Zero(t, f.held(b)+f.held(c))
+	require.LessOrEqual(t, others, int64(6*luna+3), "A's own delegators pay 60% of their 10 LUNA at most")
+	// The entries at A are charged in full all the same: 8 of their 20
+	// LUNA are left. What was burned at B and C left them without a native
+	// record and is liable there in turn.
+	require.Equal(t, 8*luna+first.Burned.Int64(), f.accounting().DepartedStake.Int64())
+
+	// A second charge of 12 finds 8 left on the entries and nothing to burn.
+	second, _ := slash(stakingtypes.Infraction_INFRACTION_DOWNTIME)
+	require.EqualValues(t, 12*luna, second.Charged.Int64())
+	require.True(t, second.Burned.IsZero(), second.Burned.String())
+	require.Equal(t, first.Burned.Int64(), f.accounting().DepartedStake.Int64())
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
 // Slashes that leave next to nothing of a validator drop its earlier
 // arrivals instead of scaling them further.
 func TestArrivalScaleFloor(t *testing.T) {
