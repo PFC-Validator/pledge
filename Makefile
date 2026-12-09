@@ -7,7 +7,7 @@ BINDIR ?= $(GOPATH)/bin
 BUILDDIR ?= $(CURDIR)/build
 DOCKER := $(shell which docker)
 SHA256_CMD = sha256sum
-GO_VERSION ?= "1.25.14"
+GO_VERSION ?= "1.27.5"
 # don't override user values
 ifeq (,$(VERSION))
   VERSION := $(shell cat PLEDGE_VERSION)
