@@ -103,3 +103,57 @@ func TestNetworkShareCeiling(t *testing.T) {
 	f.endBlock(time.Minute)
 	require.False(t, f.paused().Paused, f.paused().Reason)
 }
+
+// Rewards that a ceiling keeps out of the price for several epochs still
+// belong to the holders who earned them. When room opens, a deposit puts
+// them in the price before it prices, however recent the last settlement
+// is, and while they cannot all be delegated no deposit is accepted.
+func TestHeldRewardsAreNotSharedWithALaterDeposit(t *testing.T) {
+	f := newFixture(t, 2, 10_000_000, func(p *types.Params) { p.MaxValidatorNetworkShareBps = 6_000 })
+	b := f.vals[1]
+	alice, bob, carol := f.users[0], f.users[1], f.users[2]
+	f.activate(1, 0)
+	f.mustDeposit(alice, 5_000_000) // A is at 15 of 25 bonded, its ceiling
+	require.NoError(t, f.s.FundAcc(bob, sdk.NewCoins(sdk.NewInt64Coin(bond, 3_000_000))))
+	require.NoError(t, f.s.FundAcc(carol, sdk.NewCoins(sdk.NewInt64Coin(bond, 1_000_000))))
+
+	// Three epochs of rewards wait in the rewards account.
+	for i := 0; i < 3; i++ {
+		f.sendToRewards(bob, 1_000_000)
+		report := f.boundary()
+		require.True(t, stepOK(t, report, types.StepSettle), stepReason(report, types.StepSettle))
+	}
+	require.EqualValues(t, 5_000_000, f.backing())
+	require.EqualValues(t, 3_000_000, f.bal(f.k.RewardsAddress(), bond))
+
+	// A little outside stake on B makes room at A for some of them, not
+	// all: 16 of 26 is under 60%, 17 of 27 is over. The deposit's
+	// settlement delegates what fits, and the deposit is refused because
+	// rewards are still waiting. It changes nothing.
+	f.nativeDelegate(bob, b, 1_000_000)
+	before := f.snapshot(carol)
+	_, err := f.deposit(carol, 500_000, 0)
+	require.ErrorIs(t, err, types.ErrHeadroom)
+	require.ErrorContains(t, err, "earlier rewards are waiting")
+	require.Equal(t, before, f.snapshot(carol))
+	require.EqualValues(t, 3_000_000, f.bal(f.k.RewardsAddress(), bond))
+
+	// More outside stake makes room for all of them and for the deposit, in
+	// the same block as the last settlement's epoch: nothing here waits for
+	// a boundary. The deposit first puts the 3,000,000 in the price, so B
+	// is 8,000,000 with S at 5,000,000 when 500,000 buys 312,500 shares.
+	f.nativeDelegate(bob, b, 20_000_000)
+	minted := f.mustDeposit(carol, 500_000)
+	require.EqualValues(t, 312_500, minted)
+	require.Zero(t, f.bal(f.k.RewardsAddress(), bond))
+	require.EqualValues(t, 8_500_000, f.backing())
+	require.EqualValues(t, 5_312_500, f.supply())
+
+	// The depositor owns the deposit and the earlier holders own every
+	// reward that waited.
+	f.boundary()
+	backing, supply := f.backing(), f.supply()
+	require.EqualValues(t, 500_000, minted*backing/supply)
+	require.EqualValues(t, 8_000_000, (supply-minted)*backing/supply)
+	require.False(t, f.paused().Paused, f.paused().Reason)
+}

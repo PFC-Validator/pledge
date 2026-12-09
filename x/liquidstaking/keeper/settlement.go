@@ -39,25 +39,6 @@ func (k *Keeper) settlementState(ctx context.Context) (types.SettlementState, bo
 	return s, err == nil, err
 }
 
-// settlementIsStale reports whether the last successful settlement is older
-// than the settlement interval. A deposit that finds it stale settles first.
-func (k *Keeper) settlementIsStale(ctx sdk.Context, params types.Params) (bool, error) {
-	state, found, err := k.settlementState(ctx)
-	if err != nil {
-		return false, err
-	}
-	if !found {
-		return true, nil
-	}
-	interval := params.SettlementInterval
-	if interval == 0 {
-		if interval, err = k.EpochLength(ctx); err != nil {
-			return false, err
-		}
-	}
-	return ctx.BlockTime().Sub(state.LastTime) > interval, nil
-}
-
 // delegate moves amount from the delegator account's balance into a
 // delegation, after rechecking that the validator may receive it.
 func (k *Keeper) delegate(ctx context.Context, plan []allocation) error {

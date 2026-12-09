@@ -271,8 +271,17 @@ func (w *world) step() {
 		}
 		w.tx("deposit", func() error {
 			f.ops++
-			_, _, err := f.k.Deposit(f.ctx, user, user, sdk.NewInt64Coin(bond, amount), math.ZeroInt(), deadline, fmt.Sprintf("op-%d", f.ops))
-			return err
+			minted, _, err := f.k.Deposit(f.ctx, user, user, sdk.NewInt64Coin(bond, amount), math.ZeroInt(), deadline, fmt.Sprintf("op-%d", f.ops))
+			if err != nil {
+				return err
+			}
+			// A deposit prices with every earlier reward in the price:
+			// none waits in the rewards account, and what was minted is
+			// worth no more than what was paid.
+			require.Zero(f.t, f.bal(f.k.RewardsAddress(), bond), "a deposit priced while rewards waited")
+			require.True(f.t, minted.Mul(f.k.Backing(f.ctx)).LTE(math.NewInt(amount).Mul(f.k.Supply(f.ctx).Amount)),
+				"a deposit of %d minted %s shares, worth more than it paid", amount, minted)
+			return nil
 		})
 	case p < 40:
 		if held := f.bal(user, receipt); held > 0 {

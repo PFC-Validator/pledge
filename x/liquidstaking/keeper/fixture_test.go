@@ -9,6 +9,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/ed25519"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 	"github.com/stretchr/testify/require"
 
@@ -190,6 +191,17 @@ func (f *fixture) bal(addr sdk.AccAddress, denom string) int64 {
 
 func (f *fixture) supply() int64  { return f.k.Supply(f.ctx).Amount.Int64() }
 func (f *fixture) backing() int64 { return f.k.Backing(f.ctx).Int64() }
+
+// accrue gives a validator's delegators rewards through x/distribution, as a
+// block's fees and inflation would. They stay at the validator until they
+// are withdrawn.
+func (f *fixture) accrue(v validator, amount int64) {
+	reward := sdk.NewCoins(sdk.NewInt64Coin(bond, amount))
+	require.NoError(f.t, f.s.FundModule(distrtypes.ModuleName, reward))
+	val, err := f.app.StakingKeeper.GetValidator(f.ctx, v.addr)
+	require.NoError(f.t, err)
+	require.NoError(f.t, f.app.DistrKeeper.AllocateTokensToValidator(f.ctx, val, sdk.NewDecCoinsFromCoins(reward...)))
+}
 
 // sendToRewards puts coins in the rewards account by an ordinary transfer.
 func (f *fixture) sendToRewards(from sdk.AccAddress, amount int64) {

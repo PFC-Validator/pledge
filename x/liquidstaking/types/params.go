@@ -7,9 +7,7 @@ import (
 	"cosmossdk.io/math"
 )
 
-// DefaultParams returns rehearsal starting values, and one decided value:
-// the settlement interval is one hour, so a deposit is priced without at
-// most an hour of rewards. The specification leaves
+// DefaultParams returns rehearsal starting values. The specification leaves
 // the production values open: the pool-size cap, MaxEpochMint and the minimum
 // sizes are chosen from rehearsal measurements before activation.
 func DefaultParams() Params {
@@ -17,7 +15,6 @@ func DefaultParams() Params {
 		MinInitialDeposit:        math.NewInt(1_000_000),
 		MinLockedShares:          math.NewInt(1_000),
 		MaxDepositTargets:        4,
-		SettlementInterval:       time.Hour,
 		MaxEpochMintBps:          1_000,
 		MaxEpochMintFloor:        math.NewInt(1_000_000_000_000),
 		MaxPoolShareBps:          2_500,
@@ -54,8 +51,6 @@ func (p Params) Validate() error {
 		return errorsmod.Wrap(ErrInvalidParams, "min_locked_shares must be below min_initial_deposit")
 	case p.MaxDepositTargets == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "max_deposit_targets must be positive")
-	case p.SettlementInterval < 0 || p.SettlementInterval > 365*24*time.Hour:
-		return errorsmod.Wrap(ErrInvalidParams, "settlement_interval out of range")
 	case p.MaxEpochMintBps > BasisPoints:
 		return errorsmod.Wrap(ErrInvalidParams, "max_epoch_mint_bps exceeds 10000")
 	case p.MaxEpochMintFloor.IsNil() || p.MaxEpochMintFloor.IsNegative():

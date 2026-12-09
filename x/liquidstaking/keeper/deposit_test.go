@@ -94,13 +94,14 @@ func TestBootstrapIssuanceAndPortability(t *testing.T) {
 }
 
 // LS2 and the specification's price-and-ownership example.
-func TestStaleSettlementPricesAfterSettling(t *testing.T) {
+func TestDepositSettlesBeforeItPrices(t *testing.T) {
 	f := newFixture(t, 1, 1_000_000, nil)
 	alice, bob, carol := f.users[0], f.users[1], f.users[2]
 	f.activate(1)
 	require.EqualValues(t, 900, f.mustDeposit(alice, 1_000)) // B = S = 1,000
 
-	// Queue 200 shares, then let the settlement go stale with 100 pending.
+	// Queue 200 shares, then let the boundary's settlement fail with 100
+	// pending.
 	_, err := f.k.Redeem(f.ctx, alice, alice, math.NewInt(200))
 	require.NoError(t, err)
 	f.sendToRewards(carol, 100)
@@ -115,8 +116,7 @@ func TestStaleSettlementPricesAfterSettling(t *testing.T) {
 	require.False(t, stepOK(t, report, types.StepSettle))
 	require.EqualValues(t, 1_000, f.backing())
 	require.EqualValues(t, 100, f.bal(f.k.RewardsAddress(), bond))
-	// One hour later the last settlement is older than the interval.
-	f.endBlock(time.Hour)
+	f.endBlock(time.Minute)
 
 	// The 110 deposit settles first, so B is 1,100 when it prices. It mints
 	// 100 shares and takes none of the earlier rewards.
@@ -131,43 +131,76 @@ func TestStaleSettlementPricesAfterSettling(t *testing.T) {
 	require.EqualValues(t, 1_000, cp.BackingBefore.Int64())
 	require.EqualValues(t, 1_100, cp.BackingAfter.Int64())
 
-	// With a fresh settlement a deposit prices on current backing: 1 pending
-	// unit is shared pro rata at the next settlement.
-	f.sendToRewards(carol, 1)
-	minted, err = f.deposit(carol, 121, 0)
+	// However recent the last settlement is, the next deposit settles
+	// again: 11 more units go into the price first, so B is 1,221 and S is
+	// 1,100 when 111 buys 100 shares.
+	f.sendToRewards(carol, 11)
+	minted, err = f.deposit(carol, 111, 0)
 	require.NoError(t, err)
-	require.EqualValues(t, 110, minted.Int64())
-	require.EqualValues(t, 1_331, f.backing())
-	require.EqualValues(t, 1, f.bal(f.k.RewardsAddress(), bond), "the rate moves only at settlement")
+	require.EqualValues(t, 100, minted.Int64())
+	require.EqualValues(t, 1_332, f.backing())
+	require.EqualValues(t, 1_200, f.supply())
+	require.Zero(t, f.bal(f.k.RewardsAddress(), bond))
 
-	// The next boundary compounds that unit and closes the batch: 200 shares
-	// at 1,332 / 1,210 are worth 220.
+	// The boundary closes the batch: 200 shares at 1,332 / 1,200 are worth
+	// 222.
 	report = f.boundary()
 	require.True(t, stepOK(t, report, types.StepSettle), stepReason(report, types.StepSettle))
 	require.True(t, stepOK(t, report, types.StepClose), stepReason(report, types.StepClose))
 	closed := f.batch(1)
 	require.Equal(t, types.BATCH_STATUS_UNBONDING, closed.Status)
 	require.EqualValues(t, 200, closed.Shares.Int64())
-	require.EqualValues(t, 220, closed.Principal.Int64())
-	require.EqualValues(t, 1_112, f.backing())
-	require.EqualValues(t, 1_010, f.supply())
+	require.EqualValues(t, 222, closed.Principal.Int64())
+	require.EqualValues(t, 1_110, f.backing())
+	require.EqualValues(t, 1_000, f.supply())
+}
+
+// A depositor who arrives just before rewards enter the price receives none
+// of them. The rewards are real distribution rewards, still at the validator
+// when the deposit is made, and the deposit comes one block after the last
+// settlement.
+func TestDepositJustBeforeSettlementTakesNoEarlierRewards(t *testing.T) {
+	f := newFixture(t, 1, 1_000_000, nil)
+	alice, mallory := f.users[0], f.users[1]
+	f.activate(1)
+	f.mustDeposit(alice, 1_000_000) // half of the validator's stake
+	f.boundary()                    // a settlement, as recent as one can be
+
+	// 200,000 for the validator's delegators: 100,000 is the pool's.
+	f.accrue(f.vals[0], 200_000)
+	f.endBlock(time.Minute)
+	require.EqualValues(t, 1_000_000, f.backing(), "the rewards are still at the validator")
+	require.EqualValues(t, 1_000_000, f.supply())
+
+	// The deposit puts those rewards in the price first: B is 1,100,000
+	// when 110,000 buys 100,000 shares.
+	minted := f.mustDeposit(mallory, 110_000)
+	require.EqualValues(t, 100_000, minted)
+	require.EqualValues(t, 1_210_000, f.backing())
+	require.EqualValues(t, 1_100_000, f.supply())
+	require.Zero(t, f.bal(f.k.RewardsAddress(), bond))
+
+	// The next boundary has nothing from before the deposit to add. The
+	// depositor owns what was deposited and the earlier holders own all of
+	// the rewards.
+	f.boundary()
+	backing, supply := f.backing(), f.supply()
+	require.EqualValues(t, 1_210_000, backing)
+	require.EqualValues(t, 110_000, minted*backing/supply)
+	require.EqualValues(t, 1_100_000, (supply-minted)*backing/supply)
 }
 
 // A deposit is all or nothing, also when it fails after its settlement and
 // delegation have run. Two deposits in one block price in sequence.
 func TestFailedDepositChangesNothing(t *testing.T) {
-	// The module starts with a settlement interval of one hour, shorter
-	// than the epoch: a deposit more than an hour after the last settlement
-	// settles before it prices.
 	f := newFixture(t, 2, 1_000_000, nil)
-	require.Equal(t, time.Hour, types.DefaultParams().SettlementInterval)
 	alice, bob, carol := f.users[0], f.users[1], f.users[2]
 	f.activate(1, 1)
 	f.mustDeposit(alice, 1_000)
 	f.sendToRewards(carol, 100)
 	f.boundary() // B = 1,100
 	f.sendToRewards(carol, 110)
-	f.endBlock(2 * time.Hour) // stale, and no boundary is due
+	f.endBlock(time.Minute) // no boundary is due
 	require.EqualValues(t, 1_100, f.backing())
 	require.EqualValues(t, 110, f.bal(f.k.RewardsAddress(), bond))
 	checkpoints := func() uint64 {
@@ -195,7 +228,8 @@ func TestFailedDepositChangesNothing(t *testing.T) {
 	}
 
 	// The first deposit settles: B = 1,210 with S = 1,000, so 121 buys 100.
-	// The second, in the same block, prices on B = 1,331 and S = 1,100.
+	// The second, in the same block, settles again, finds nothing to add
+	// and prices on B = 1,331 and S = 1,100.
 	first, err := f.deposit(bob, 121, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 100, first.Int64())
@@ -203,7 +237,7 @@ func TestFailedDepositChangesNothing(t *testing.T) {
 	second, err := f.deposit(carol, 121, 0)
 	require.NoError(t, err)
 	require.EqualValues(t, 100, second.Int64())
-	require.Equal(t, stale+1, checkpoints(), "a fresh settlement is not repeated")
+	require.Equal(t, stale+2, checkpoints(), "every deposit settles")
 	require.EqualValues(t, 1_452, f.backing())
 	require.EqualValues(t, 1_200, f.supply())
 }

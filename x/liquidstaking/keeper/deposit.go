@@ -154,17 +154,23 @@ func (k *Keeper) deposit(
 		return fail(types.ErrNeedsReconcile.Wrap("supply exists with zero backing"))
 	}
 	if !bootstrap {
-		stale, err := k.settlementIsStale(ctx, params)
-		if err != nil {
+		// New shares take part in every reward that enters the price after
+		// they are minted, so the rewards the present holders have earned
+		// go in first: each deposit withdraws and compounds them before it
+		// prices, whenever the last settlement was. Pricing without them,
+		// even for a short interval, would hand part of them to the
+		// depositor.
+		if _, err := k.settle(ctx, types.TriggerDeposit); err != nil {
 			return fail(err)
 		}
-		if stale {
-			if _, err := k.settle(ctx, types.TriggerDeposit); err != nil {
-				return fail(err)
-			}
-			if before, err = k.readBacking(ctx); err != nil {
-				return fail(err)
-			}
+		if before, err = k.readBacking(ctx); err != nil {
+			return fail(err)
+		}
+		// What the settlement could not delegate stays in the rewards
+		// account and still belongs to the present holders. No validator
+		// has room for it, so none has room for this deposit either.
+		if k.bank.GetBalance(ctx, k.rewards, denom).Amount.IsPositive() {
+			return fail(types.ErrHeadroom.Wrap("earlier rewards are waiting for room at a validator"))
 		}
 	}
 

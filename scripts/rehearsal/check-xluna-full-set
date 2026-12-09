@@ -92,12 +92,11 @@ def trial(home, count):
     bonded_pool = address(hashlib.sha256(b"bonded_tokens_pool").digest()[:20], "Acc")
     bank["balances"].append({"address": bonded_pool, "coins": [coin(total_bond)]})
     bank["supply"] = [coin(1_000_000_000_000 + total_bond)]
-    # Start with the policy already active for every validator, raise the
-    # roster and pool limits to the fixture's size, and settle before any
-    # deposit that follows the previous settlement by more than a second.
+    # Start with the policy already active for every validator and raise the
+    # roster and pool limits to the fixture's size.
     module = state["liquidstaking"]
     module["params"].update(max_tracked_validators=count, max_pool_share_bps=10000,
-                            settlement_interval="1s", boundary_step_gas=str(block_gas))
+                            boundary_step_gas=str(block_gas))
     module["revisions"] = [{"version": "1", "first_epoch": "0", "weights": roster}]
     module["epoch"].update(active_revision="1", eligible=roster)
     # Only one validator signs. A long window keeps the rest from being jailed
@@ -170,20 +169,22 @@ def trial(home, count):
         last = int(rpc_get("status")["sync_info"]["latest_block_height"])
         wait(lambda: int(rpc_get("status")["sync_info"]["latest_block_height"]) >= last + 4)
         before = query("liquidstaking", "pool")
-        # The measured deposit finds the settlement stale. It withdraws rewards
-        # from every position and compounds them before it prices: the
-        # worst-case deposit for this roster.
+        # Every deposit withdraws rewards from every position and compounds
+        # them before it prices. This one follows several blocks of rewards:
+        # the worst-case deposit for this roster.
         settling = stake(0)
         after = query("liquidstaking", "pool")
         compounded = int(after["backing"]) - int(before["backing"]) - deposit
         assert compounded > 0, (before, after)
         assert after["settlement"]["last_height"] == str(settling["height"])
-        # A deposit in the next block prices on the fresh settlement.
-        fresh = stake(0)
+        # A deposit in the next block settles again, with one block of
+        # rewards to compound.
+        following = stake(0)
+        assert query("liquidstaking", "pool")["settlement"]["last_height"] == str(following["height"])
         supply = int(query("bank", "total-supply-of", "uxluna")["amount"]["amount"])
         return {"validators": count, "block_gas": block_gas,
                 "first_deposit": fills[0], "largest_fill_gas": max(f["gas"] for f in fills),
-                "deposit_with_settlement": settling, "deposit_fresh": fresh,
+                "deposit_with_settlement": settling, "deposit_next_block": following,
                 "compounded_uluna": compounded, "uxluna_supply": supply}
     finally:
         if proc.poll() is None:

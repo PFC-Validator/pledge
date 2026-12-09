@@ -275,8 +275,8 @@ func planDeposit(amount math.Int, slots []slot, maxTargets uint32, headroom func
 // order. What no eligible validator can accept is returned and stays in the
 // rewards account for a later settlement. With no eligible validator at all
 // there is no plan and ErrNoEligible is returned, which fails the boundary's
-// settlement and leaves it stale: a deposit retries it once a validator is
-// eligible again, before it prices.
+// settlement. The next deposit runs it again before it prices, once a
+// validator is eligible again.
 func planCompound(amount math.Int, slots []slot, headroom func(slot) *math.Int) ([]allocation, math.Int, error) {
 	ordered := byDeficit(slots)
 	if len(ordered) == 0 {

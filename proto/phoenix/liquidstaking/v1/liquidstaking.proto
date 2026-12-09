@@ -27,10 +27,10 @@ message Params {
   ];
   // max_deposit_targets bounds the validators one deposit may delegate to.
   uint32 max_deposit_targets = 3;
-  // settlement_interval is the age after which a deposit settles rewards
-  // before it prices. The module starts with one hour. Zero means one epoch.
-  google.protobuf.Duration settlement_interval = 4
-      [(gogoproto.stdduration) = true, (gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+  // 4 was settlement_interval. Every deposit settles rewards before it
+  // prices, so there is no interval to set.
+  reserved 4;
+  reserved "settlement_interval";
   // max_epoch_mint_bps limits shares minted between two boundaries to this
   // fraction of the supply at the earlier boundary.
   uint32 max_epoch_mint_bps = 5;
