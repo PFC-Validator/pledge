@@ -13,7 +13,6 @@ fi
 # Get the path of the cosmos-sdk repo from go/pkg/mod
 gogo_proto_dir=$(go list -f '{{ .Dir }}' -m github.com/gogo/protobuf)
 cosmos_sdk_dir=$(go list -f '{{ .Dir }}' -m github.com/cosmos/cosmos-sdk)
-alliance_dir=$(go list -f '{{ .Dir }}' -m github.com/terra-money/alliance)
 ibc_dir=$(go list -f '{{ .Dir }}' -m github.com/cosmos/ibc-go/v7)
 ibc_pfm=$(go list -f '{{ .Dir }}' -m github.com/cosmos/ibc-apps/middleware/packet-forward-middleware/v7)
 icq_proto_dir=$(go list -f '{{ .Dir }}' -m github.com/cosmos/ibc-apps/modules/async-icq/v7)
@@ -26,7 +25,7 @@ if [ -d $temp_dir ]; then
   mv ./$temp_dir ./vendor
 fi
 
-proto_dirs=$(find $icq_proto_dir/proto $cosmos_sdk_dir/proto $alliance_dir/proto $ibc_dir/proto $ibc_pfm/proto $wasm_dir/proto $cosmos_proto_dir/proto ./proto -path -prune -o -name '*.proto' -print0 | xargs -0 -n1 dirname | sort | uniq)
+proto_dirs=$(find $icq_proto_dir/proto $cosmos_sdk_dir/proto $ibc_dir/proto $ibc_pfm/proto $wasm_dir/proto $cosmos_proto_dir/proto ./proto -path -prune -o -name '*.proto' -print0 | xargs -0 -n1 dirname | sort | uniq)
 for dir in $proto_dirs; do
   # generate swagger files (filter query files)
   query_file=$(find "${dir}" -maxdepth 1 \( -name 'query.proto' -o -name 'service.proto' \))
@@ -36,7 +35,6 @@ for dir in $proto_dirs; do
     -I "$gogo_proto_dir" \
     -I "$gogo_proto_dir/protobuf" \
     -I "$cosmos_sdk_dir/proto" \
-    -I "$alliance_dir/proto" \
     -I "$ibc_dir/proto" \
     -I "$ibc_pfm/proto" \
     -I "$wasm_dir/proto" \

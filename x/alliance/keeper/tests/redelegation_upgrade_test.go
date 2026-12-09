@@ -1,0 +1,197 @@
+package tests_test
+
+import (
+	"testing"
+	"time"
+
+	"cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	"github.com/cosmos/cosmos-sdk/types/query"
+	minttypes "github.com/cosmos/cosmos-sdk/x/mint/types"
+	teststaking "github.com/cosmos/cosmos-sdk/x/staking/testutil"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+	"github.com/stretchr/testify/require"
+
+	"github.com/terra-money/core/v2/x/alliance/keeper"
+	test_helpers "github.com/terra-money/core/v2/x/alliance/testutil"
+	"github.com/terra-money/core/v2/x/alliance/types"
+)
+
+func TestRedelegationUpgradeReplay(t *testing.T) {
+	app := test_helpers.Setup(t)
+	ctx := app.NewContext(false).WithBlockTime(time.Unix(1_750_000_000, 0).UTC()).WithBlockHeight(100)
+	const denom = "alliance"
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 4, sdk.NewCoins(sdk.NewInt64Coin(denom, 1_000)))
+	delAddr := addrs[0]
+	srcA, srcB, dst := sdk.ValAddress(addrs[1]), sdk.ValAddress(addrs[2]), sdk.ValAddress(addrs[3])
+	pubKeys := test_helpers.CreateTestPubKeys(3)
+	asset := types.NewAllianceAsset(denom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime())
+	require.NoError(t, app.AllianceKeeper.SetAsset(ctx, asset))
+	for i, addr := range []sdk.ValAddress{srcA, srcB, dst} {
+		test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, addr, pubKeys[i]))
+		val, err := app.AllianceKeeper.GetAllianceValidator(ctx, addr)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Delegate(ctx, delAddr, val, sdk.NewInt64Coin(denom, 100))
+		require.NoError(t, err)
+	}
+
+	store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+	legacyCompletion := ctx.BlockTime().Add(time.Hour)
+	legacyA := types.Redelegation{
+		DelegatorAddress: delAddr.String(), SrcValidatorAddress: srcA.String(), DstValidatorAddress: dst.String(),
+		Balance: sdk.NewInt64Coin(denom, 30),
+	}
+	legacyB := legacyA
+	legacyB.SrcValidatorAddress = srcB.String()
+	legacyB.Balance = sdk.NewInt64Coin(denom, 40)
+	merged := legacyA
+	merged.Balance = legacyA.Balance.Add(legacyB.Balance)
+
+	// Seed the v5 snapshot directly. The old primary key omitted the source.
+	legacyPrimary := append(types.GetRedelegationsKey(delAddr, denom, dst), sdk.FormatTimeBytes(legacyCompletion)...)
+	legacyQueue := types.GetRedelegationQueueKey(legacyCompletion)
+	legacyIndexA := types.GetRedelegationIndexKey(srcA, legacyCompletion, denom, dst, delAddr)
+	legacyIndexB := types.GetRedelegationIndexKey(srcB, legacyCompletion, denom, dst, delAddr)
+	legacyPrimary[0], legacyQueue[0], legacyIndexA[0], legacyIndexB[0] = 0x22, 0x23, 0x31, 0x31
+	require.NoError(t, store.Set(legacyPrimary, app.AppCodec().MustMarshal(&merged)))
+	require.NoError(t, store.Set(legacyQueue, app.AppCodec().MustMarshal(&types.QueuedRedelegation{Entries: []*types.Redelegation{&legacyA, &legacyB}})))
+	require.NoError(t, store.Set(legacyIndexA, []byte{}))
+	require.NoError(t, store.Set(legacyIndexB, []byte{}))
+
+	unbondingKey := types.GetUndelegationQueueKey(legacyCompletion, delAddr)
+	unbondingIndex := types.GetUnbondingIndexKey(dst, legacyCompletion, denom, delAddr)
+	unbonding := &types.QueuedUndelegation{Entries: []*types.Undelegation{{
+		DelegatorAddress: delAddr.String(), ValidatorAddress: dst.String(), Balance: sdk.NewInt64Coin(denom, 5),
+	}}}
+	unbondingValue := app.AppCodec().MustMarshal(unbonding)
+	require.NoError(t, store.Set(unbondingKey, unbondingValue))
+	require.NoError(t, store.Set(unbondingIndex, []byte{}))
+	priorDelegation, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
+	require.True(t, found)
+	moduleAddr := app.AccountKeeper.GetModuleAddress(types.ModuleName)
+	priorBalance := app.BankKeeper.GetBalance(ctx, moduleAddr, denom)
+
+	bondDenom, err := app.StakingKeeper.BondDenom(ctx)
+	require.NoError(t, err)
+	adjustment := sdk.NewCoins(sdk.NewInt64Coin(bondDenom, 10))
+	require.NoError(t, app.BankKeeper.MintCoins(ctx, minttypes.ModuleName, adjustment))
+	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToModule(ctx, minttypes.ModuleName, stakingtypes.NotBondedPoolName, adjustment))
+	bondedAddr := app.AccountKeeper.GetModuleAddress(stakingtypes.BondedPoolName)
+	notBondedAddr := app.AccountKeeper.GetModuleAddress(stakingtypes.NotBondedPoolName)
+	bondedBefore := app.BankKeeper.GetBalance(ctx, bondedAddr, bondDenom)
+	notBondedBefore := app.BankKeeper.GetBalance(ctx, notBondedAddr, bondDenom)
+	assertPoolsRestored := func() {
+		t.Helper()
+		require.Equal(t, bondedBefore, app.BankKeeper.GetBalance(ctx, bondedAddr, bondDenom))
+		require.Equal(t, notBondedBefore, app.BankKeeper.GetBalance(ctx, notBondedAddr, bondDenom))
+	}
+
+	fromVersion := app.GetModuleManager().GetVersionMap()
+	fromVersion[types.ModuleName] = 5
+	t.Run("failed reconciliation rolls back the redelegation reset", func(t *testing.T) {
+		failureCtx, _ := ctx.CacheContext()
+		val, err := app.StakingKeeper.GetValidator(failureCtx, dst)
+		require.NoError(t, err)
+		val.Tokens = val.Tokens.Add(notBondedBefore.Amount).AddRaw(1)
+		require.NoError(t, app.StakingKeeper.SetValidator(failureCtx, val))
+		_, err = app.GetModuleManager().RunMigrations(failureCtx, app.GetConfigurator(), fromVersion)
+		require.ErrorContains(t, err, "reconcile staking pools")
+		failureStore := app.AllianceKeeper.StoreService().OpenKVStore(failureCtx)
+		for _, key := range [][]byte{legacyPrimary, legacyQueue, legacyIndexA, legacyIndexB} {
+			found, err := failureStore.Has(key)
+			require.NoError(t, err)
+			require.True(t, found, "legacy key %x", key)
+		}
+	})
+
+	runMigration := func() {
+		t.Helper()
+		version, err := app.GetModuleManager().RunMigrations(ctx, app.GetConfigurator(), fromVersion)
+		require.NoError(t, err)
+		require.Equal(t, uint64(6), version[types.ModuleName])
+	}
+	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToModule(ctx, stakingtypes.BondedPoolName, stakingtypes.NotBondedPoolName, adjustment))
+	runMigration()
+	assertPoolsRestored()
+	for _, key := range [][]byte{legacyPrimary, legacyQueue, legacyIndexA, legacyIndexB} {
+		found, err := store.Has(key)
+		require.NoError(t, err)
+		require.False(t, found, "legacy key %x", key)
+	}
+	require.False(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
+	require.Zero(t, app.AllianceKeeper.CompleteRedelegations(ctx.WithBlockTime(legacyCompletion.Add(time.Second))))
+	afterMigration, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
+	require.True(t, found)
+	require.Equal(t, priorDelegation, afterMigration)
+	require.Equal(t, priorBalance, app.BankKeeper.GetBalance(ctx, moduleAddr, denom))
+	unbondingAfter, err := store.Get(unbondingKey)
+	require.NoError(t, err)
+	require.Equal(t, unbondingValue, unbondingAfter)
+	unbondingIndexFound, err := store.Has(unbondingIndex)
+	require.NoError(t, err)
+	require.True(t, unbondingIndexFound)
+
+	redelegate := func(src sdk.ValAddress, amount int64) time.Time {
+		t.Helper()
+		srcVal, err := app.AllianceKeeper.GetAllianceValidator(ctx, src)
+		require.NoError(t, err)
+		dstVal, err := app.AllianceKeeper.GetAllianceValidator(ctx, dst)
+		require.NoError(t, err)
+		completion, err := app.AllianceKeeper.Redelegate(ctx, delAddr, srcVal, dstVal, sdk.NewInt64Coin(denom, amount))
+		require.NoError(t, err)
+		return *completion
+	}
+	completion := redelegate(srcA, 30)
+	require.Equal(t, completion, redelegate(srcB, 50))
+	require.Equal(t, completion, redelegate(srcA, 10))
+	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToModule(ctx, stakingtypes.NotBondedPoolName, stakingtypes.BondedPoolName, adjustment))
+	runMigration()
+	assertPoolsRestored()
+	runMigration()
+	assertPoolsRestored()
+	require.True(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
+
+	queryServer := keeper.NewQueryServerImpl(app.AllianceKeeper)
+	request := &types.QueryAllianceRedelegationsRequest{
+		Denom: denom, DelegatorAddr: delAddr.String(), Pagination: &query.PageRequest{Limit: 1},
+	}
+	first, err := queryServer.AllianceRedelegations(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, first.Redelegations, 1)
+	require.NotEmpty(t, first.Pagination.NextKey)
+	request.Pagination.Key = first.Pagination.NextKey
+	second, err := queryServer.AllianceRedelegations(ctx, request)
+	require.NoError(t, err)
+	require.Len(t, second.Redelegations, 1)
+	require.Empty(t, second.Pagination.NextKey)
+	balances := map[string]sdk.Coin{
+		srcA.String(): sdk.NewInt64Coin(denom, 40),
+		srcB.String(): sdk.NewInt64Coin(denom, 50),
+	}
+	for _, record := range []types.RedelegationEntry{first.Redelegations[0], second.Redelegations[0]} {
+		require.Equal(t, completion, record.CompletionTime)
+		require.Equal(t, balances[record.SrcValidatorAddress], record.Balance)
+	}
+	require.ElementsMatch(t, []string{srcA.String(), srcB.String()},
+		[]string{first.Redelegations[0].SrcValidatorAddress, second.Redelegations[0].SrcValidatorAddress})
+
+	delegationBeforeSlash, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
+	require.True(t, found)
+	dstBeforeSlash, err := app.AllianceKeeper.GetAllianceValidator(ctx, dst)
+	require.NoError(t, err)
+	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcA, math.LegacyNewDecWithPrec(5, 1)))
+	assetAfterSlash, found := app.AllianceKeeper.GetAssetByDenom(ctx, denom)
+	require.True(t, found)
+	// The destination loses shares for half of source A's 40 tokens at the post-slash exchange rate.
+	sharesToSlash := types.GetDelegationSharesFromTokens(dstBeforeSlash, assetAfterSlash, math.NewInt(20))
+	delegationAfterSlash, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
+	require.True(t, found)
+	require.Equal(t, delegationBeforeSlash.Shares.Sub(sharesToSlash), delegationAfterSlash.Shares)
+	require.Equal(t, 3, app.AllianceKeeper.CompleteRedelegations(ctx.WithBlockTime(completion.Add(time.Second))))
+	require.False(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
+	for _, src := range []sdk.ValAddress{srcA, srcB} {
+		indexExists, err := store.Has(types.GetRedelegationIndexKey(src, completion, denom, dst, delAddr))
+		require.NoError(t, err)
+		require.False(t, indexExists)
+	}
+}

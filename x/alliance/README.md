@@ -1,0 +1,21 @@
+# x/alliance
+
+This is the Alliance module, kept in this repository. `custom/bank` is the bank wrapper that Alliance needs and came from the same source.
+
+## Origin
+
+- Source: `github.com/phoenix-directive/alliance` at tag `v0.5.2`, commit `4a887a1`.
+- Licence: Apache 2.0, copyright Terraform Labs Pte. The upstream `LICENSE` file is in this directory and in `custom/bank`.
+- Go packages moved from `github.com/terra-money/alliance/...` to `github.com/terra-money/core/v2/...`. Protobuf package names, message names, store keys and amino names are unchanged.
+
+## Changes from upstream
+
+- Ported to Cosmos SDK 0.55: store and log import paths, `TotalBondedTokens` renamed to `TotalValidatorPower`, a no-op `AfterValidatorConsKeyUpdated` hook, and a bank module without a params subspace.
+- `go_package` in `proto/alliance/alliance/*.proto` names the package here, and the generated code was regenerated with `scripts/protocgen-alliance.sh`.
+- The tests run against the Pledge application through `x/alliance/testutil`, which replaces upstream's standalone test application.
+
+Not brought over: upstream's standalone application and `allianced` binary, its gomock keeper mocks, and the `tests/e2e` and `tests/benchmark` suites, which need that application.
+
+## Taking a later upstream change
+
+Paths under `x/alliance`, `custom/bank` and `proto/alliance` match upstream's layout, so an upstream diff applies from the repository root once its import paths are rewritten.
