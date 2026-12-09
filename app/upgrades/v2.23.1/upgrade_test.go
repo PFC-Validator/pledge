@@ -1,8 +1,11 @@
 package v2_23_1_test
 
 import (
+	"bytes"
 	"testing"
+	"time"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/stretchr/testify/require"
 
@@ -12,22 +15,40 @@ import (
 )
 
 // A chain that ran the prototype has Alliance at consensus version 6 already,
-// with its pending redelegations under the retired key prefixes.
-func TestUpgradeClearsRedelegationsUnderRetiredKeys(t *testing.T) {
+// with its pending redelegations under the retired key prefixes. The upgrade
+// must preserve their slash exposure and transitive lock under the new keys.
+func TestUpgradeMigratesRedelegationsUnderRetiredKeys(t *testing.T) {
 	app := testutil.Setup(t)
-	ctx := app.NewContext(false)
+	ctx := app.NewContext(false).WithBlockTime(time.Unix(1_750_000_000, 0).UTC())
 	store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
 
-	retired := [][]byte{{0x22, 0x01}, {0x23, 0x02}, {0x31, 0x03}}
+	delAddr := sdk.AccAddress(bytes.Repeat([]byte{0x01}, 20))
+	srcVal := sdk.ValAddress(bytes.Repeat([]byte{0x02}, 20))
+	dstVal := sdk.ValAddress(bytes.Repeat([]byte{0x03}, 20))
+	completion := ctx.BlockTime().Add(time.Hour)
+	redelegation := &alliancetypes.Redelegation{
+		DelegatorAddress: delAddr.String(), SrcValidatorAddress: srcVal.String(), DstValidatorAddress: dstVal.String(),
+		Balance: sdk.NewInt64Coin("alliance", 10),
+	}
+	legacyPrimary := append(alliancetypes.GetRedelegationsKey(delAddr, redelegation.Balance.Denom, dstVal), sdk.FormatTimeBytes(completion)...)
+	legacyQueue := alliancetypes.GetRedelegationQueueKey(completion)
+	legacyIndex := alliancetypes.GetRedelegationIndexKey(srcVal, completion, redelegation.Balance.Denom, dstVal, delAddr)
+	legacyPrimary[0], legacyQueue[0], legacyIndex[0] = 0x22, 0x23, 0x31
+	primaryValue, err := redelegation.Marshal()
+	require.NoError(t, err)
+	queueValue, err := (&alliancetypes.QueuedRedelegation{Entries: []*alliancetypes.Redelegation{redelegation}}).Marshal()
+	require.NoError(t, err)
+	require.NoError(t, store.Set(legacyPrimary, primaryValue))
+	require.NoError(t, store.Set(legacyQueue, queueValue))
+	require.NoError(t, store.Set(legacyIndex, []byte{}))
+
+	retired := [][]byte{legacyPrimary, legacyQueue, legacyIndex}
 	kept := [][]byte{
 		append(append([]byte{}, alliancetypes.DelegationKey...), 0x04),
 		append(append([]byte{}, alliancetypes.UndelegationQueueKey...), 0x05),
-		append(append([]byte{}, alliancetypes.RedelegationKey...), 0x06),
-		append(append([]byte{}, alliancetypes.RedelegationQueueKey...), 0x07),
 		append(append([]byte{}, alliancetypes.UndelegationByValidatorIndexKey...), 0x08),
-		append(append([]byte{}, alliancetypes.RedelegationByValidatorIndexKey...), 0x09),
 	}
-	for _, key := range append(append([][]byte{}, retired...), kept...) {
+	for _, key := range kept {
 		require.NoError(t, store.Set(key, []byte{0x01}))
 	}
 
@@ -47,5 +68,21 @@ func TestUpgradeClearsRedelegationsUnderRetiredKeys(t *testing.T) {
 		found, err := store.Has(key)
 		require.NoError(t, err)
 		require.True(t, found, "current key %x", key)
+	}
+
+	newPrimary := alliancetypes.GetRedelegationKey(delAddr, redelegation.Balance.Denom, srcVal, dstVal, completion)
+	b, err := store.Get(newPrimary)
+	require.NoError(t, err)
+	require.NotNil(t, b)
+	var migrated alliancetypes.Redelegation
+	require.NoError(t, migrated.Unmarshal(b))
+	require.Equal(t, *redelegation, migrated)
+	for _, key := range [][]byte{
+		alliancetypes.GetRedelegationQueueKey(completion),
+		alliancetypes.GetRedelegationIndexKey(srcVal, completion, redelegation.Balance.Denom, dstVal, delAddr),
+	} {
+		found, err := store.Has(key)
+		require.NoError(t, err)
+		require.True(t, found, "migrated key %x", key)
 	}
 }

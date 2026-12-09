@@ -214,6 +214,18 @@ func TestUpdateParams(t *testing.T) {
 	require.Equal(t, time.Duration(100), params.RewardDelayTime)
 	require.Equal(t, time.Duration(100), params.TakeRateClaimInterval)
 	require.Equal(t, timeNow, params.LastTakeRateClaimTime)
+
+	// A zero take-rate interval would reach a division by zero in EndBlock.
+	_, err = msgServer.UpdateParams(ctx, &types.MsgUpdateParams{
+		Authority: govAddr,
+		Params: types.Params{
+			RewardDelayTime:       0,
+			TakeRateClaimInterval: 0,
+			LastTakeRateClaimTime: timeNow,
+		},
+	})
+	require.ErrorContains(t, err, "duration must be positive")
+	require.Equal(t, params, app.AllianceKeeper.GetParams(ctx))
 }
 
 func TestUnauthorizedUpdateParams(t *testing.T) {

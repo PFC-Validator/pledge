@@ -118,8 +118,24 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 		require.NoError(t, err)
 		require.False(t, found, "legacy key %x", key)
 	}
-	require.False(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
-	require.Zero(t, app.AllianceKeeper.CompleteRedelegations(ctx.WithBlockTime(legacyCompletion.Add(time.Second))))
+	require.True(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
+	for _, entry := range []types.Redelegation{legacyA, legacyB} {
+		src, err := sdk.ValAddressFromBech32(entry.SrcValidatorAddress)
+		require.NoError(t, err)
+		key := types.GetRedelegationKey(delAddr, denom, src, dst, legacyCompletion)
+		b, err := store.Get(key)
+		require.NoError(t, err)
+		require.NotNil(t, b)
+		var migrated types.Redelegation
+		require.NoError(t, migrated.Unmarshal(b))
+		require.Equal(t, entry, migrated)
+		hasIndex, err := store.Has(types.GetRedelegationIndexKey(src, legacyCompletion, denom, dst, delAddr))
+		require.NoError(t, err)
+		require.True(t, hasIndex)
+	}
+	queue, err := store.Get(types.GetRedelegationQueueKey(legacyCompletion))
+	require.NoError(t, err)
+	require.NotNil(t, queue)
 	afterMigration, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
 	require.True(t, found)
 	require.Equal(t, priorDelegation, afterMigration)
@@ -130,6 +146,17 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 	unbondingIndexFound, err := store.Has(unbondingIndex)
 	require.NoError(t, err)
 	require.True(t, unbondingIndexFound)
+
+	// The migrated source index keeps destination stake exposed to a slash
+	// whose evidence arrives after the software upgrade.
+	destinationBeforeSlash, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
+	require.True(t, found)
+	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcA, math.LegacyNewDecWithPrec(5, 1)))
+	destinationAfterSlash, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
+	require.True(t, found)
+	require.True(t, destinationAfterSlash.Shares.LT(destinationBeforeSlash.Shares))
+	require.Equal(t, 2, app.AllianceKeeper.CompleteRedelegations(ctx.WithBlockTime(legacyCompletion.Add(time.Second))))
+	require.False(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
 
 	redelegate := func(src sdk.ValAddress, amount int64) time.Time {
 		t.Helper()

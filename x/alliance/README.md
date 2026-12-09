@@ -11,6 +11,8 @@ This is the Alliance module, kept in this repository. `custom/bank` is the bank 
 ## Changes from upstream
 
 - Ported to Cosmos SDK 0.55: store and log import paths, `TotalBondedTokens` renamed to `TotalValidatorPower`, a no-op `AfterValidatorConsKeyUpdated` hook, and a bank module without a params subspace.
+- The v5-to-v6 migration reconstructs source-aware redelegation records from the legacy completion queue instead of deleting in-flight records, preserving slash exposure and transitive redelegation locks across the upgrade.
+- Transaction handlers reject malformed zero-value coins before using their integer amounts, and the take-rate claim interval must be strictly positive so governance cannot schedule a division by zero in end block.
 - `go_package` in `proto/alliance/alliance/*.proto` names the package here, and the generated code was regenerated with `scripts/protocgen-alliance.sh`.
 - The tests run against the Pledge application through `x/alliance/testutil`, which replaces upstream's standalone test application.
 

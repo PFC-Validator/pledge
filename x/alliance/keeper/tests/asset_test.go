@@ -496,7 +496,6 @@ func TestRebalancingAfterChangesToUnbondedValidator(t *testing.T) {
 	requireBondedPoolMatchesBondedValidators(t, app, ctx)
 
 	allianceModuleAddr := app.AccountKeeper.GetModuleAddress(types.ModuleName)
-	val2, _ = app.AllianceKeeper.GetAllianceValidator(ctx, valAddr2)
 	_, err = app.StakingKeeper.GetDelegation(ctx, allianceModuleAddr, valAddr2)
 	require.Error(t, err, "no delegation")
 

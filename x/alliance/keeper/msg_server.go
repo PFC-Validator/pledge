@@ -21,7 +21,7 @@ type MsgServer struct {
 var _ types.MsgServer = MsgServer{}
 
 func (m MsgServer) Delegate(ctx context.Context, msg *types.MsgDelegate) (*types.MsgDelegateResponse, error) {
-	if !msg.Amount.Amount.GT(math.ZeroInt()) {
+	if !msg.Amount.IsValid() || !msg.Amount.IsPositive() {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance delegation amount must be more than zero")
 	}
 
@@ -49,7 +49,7 @@ func (m MsgServer) Delegate(ctx context.Context, msg *types.MsgDelegate) (*types
 }
 
 func (m MsgServer) Redelegate(ctx context.Context, msg *types.MsgRedelegate) (*types.MsgRedelegateResponse, error) {
-	if msg.Amount.Amount.LTE(math.ZeroInt()) {
+	if !msg.Amount.IsValid() || !msg.Amount.IsPositive() {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance redelegation amount must be more than zero")
 	}
 
@@ -87,7 +87,7 @@ func (m MsgServer) Redelegate(ctx context.Context, msg *types.MsgRedelegate) (*t
 }
 
 func (m MsgServer) Undelegate(ctx context.Context, msg *types.MsgUndelegate) (*types.MsgUndelegateResponse, error) {
-	if msg.Amount.Amount.LTE(math.ZeroInt()) {
+	if !msg.Amount.IsValid() || !msg.Amount.IsPositive() {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance undelegate amount must be more than zero")
 	}
 
@@ -118,6 +118,9 @@ func (m MsgServer) ClaimDelegationRewards(ctx context.Context, msg *types.MsgCla
 	if msg.Denom == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance denom must have a value")
 	}
+	if err := sdk.ValidateDenom(msg.Denom); err != nil {
+		return nil, status.Errorf(codes.InvalidArgument, "invalid Alliance denom: %v", err)
+	}
 
 	delAddr, err := sdk.AccAddressFromBech32(msg.DelegatorAddress)
 	if err != nil {
@@ -143,7 +146,10 @@ func (m MsgServer) UpdateParams(ctx context.Context, msg *types.MsgUpdateParams)
 	if _, err := sdk.AccAddressFromBech32(msg.Authority); err != nil {
 		return nil, sdkerrors.Wrap(err, "invalid authority address")
 	}
-	if err := types.ValidatePositiveDuration(msg.Params.RewardDelayTime); err != nil {
+	if err := types.ValidateNonNegativeDuration(msg.Params.RewardDelayTime); err != nil {
+		return nil, err
+	}
+	if err := types.ValidatePositiveDuration(msg.Params.TakeRateClaimInterval); err != nil {
 		return nil, err
 	}
 
@@ -192,7 +198,7 @@ func (m MsgServer) CreateAlliance(ctx context.Context, msg *types.MsgCreateAllia
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance takeRate must be 0 or greater but strictly less than 1")
 	}
 
-	if msg.RewardChangeRate.IsZero() || msg.RewardChangeRate.IsNegative() {
+	if msg.RewardChangeRate.IsNil() || msg.RewardChangeRate.IsZero() || msg.RewardChangeRate.IsNegative() {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance rewardChangeRate must be strictly a positive number")
 	}
 
@@ -234,6 +240,9 @@ func (m MsgServer) UpdateAlliance(ctx context.Context, msg *types.MsgUpdateAllia
 	if msg.Denom == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance denom must have a value")
 	}
+	if err := sdk.ValidateDenom(msg.Denom); err != nil {
+		return nil, sdkerrors.Wrap(err, "invalid denom")
+	}
 
 	if msg.RewardWeight.IsNil() || msg.RewardWeight.LT(math.LegacyZeroDec()) {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance rewardWeight must be zero or a positive number")
@@ -243,7 +252,13 @@ func (m MsgServer) UpdateAlliance(ctx context.Context, msg *types.MsgUpdateAllia
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance takeRate must be more or equals to 0 but strictly less than 1")
 	}
 
-	if msg.RewardChangeRate.IsZero() || msg.RewardChangeRate.IsNegative() {
+	if msg.RewardWeightRange.Min.IsNil() || msg.RewardWeightRange.Min.IsNegative() ||
+		msg.RewardWeightRange.Max.IsNil() || msg.RewardWeightRange.Max.IsNegative() ||
+		msg.RewardWeightRange.Min.GT(msg.RewardWeightRange.Max) {
+		return nil, status.Errorf(codes.InvalidArgument, "Alliance rewardWeight range must be non-negative and ordered")
+	}
+
+	if msg.RewardChangeRate.IsNil() || msg.RewardChangeRate.IsZero() || msg.RewardChangeRate.IsNegative() {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance rewardChangeRate must be strictly a positive number")
 	}
 
@@ -284,6 +299,9 @@ func (m MsgServer) DeleteAlliance(ctx context.Context, msg *types.MsgDeleteAllia
 
 	if msg.Denom == "" {
 		return nil, status.Errorf(codes.InvalidArgument, "Alliance denom must have a value")
+	}
+	if err := sdk.ValidateDenom(msg.Denom); err != nil {
+		return nil, sdkerrors.Wrap(err, "invalid denom")
 	}
 
 	if m.GetAuthority() != msg.Authority {

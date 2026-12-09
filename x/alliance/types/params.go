@@ -29,7 +29,7 @@ func ParamKeyTable() paramtypes.KeyTable {
 
 func (p *Params) ParamSetPairs() paramtypes.ParamSetPairs {
 	return paramtypes.ParamSetPairs{
-		paramtypes.NewParamSetPair(RewardDelayTime, &p.RewardDelayTime, validatePositiveDuration),
+		paramtypes.NewParamSetPair(RewardDelayTime, &p.RewardDelayTime, validateNonNegativeDuration),
 		paramtypes.NewParamSetPair(TakeRateClaimInterval, &p.TakeRateClaimInterval, validatePositiveDuration),
 		paramtypes.NewParamSetPair(LastTakeRateClaimTime, &p.LastTakeRateClaimTime, validateTime),
 	}
@@ -40,10 +40,18 @@ func validatePositiveDuration(i interface{}) error {
 	if !ok {
 		return fmt.Errorf("invalid parameter type: %T", i)
 	}
-	if v < 0 {
+	if v <= 0 {
 		return fmt.Errorf("duration must be positive: %d", v)
 	}
 	return nil
+}
+
+func validateNonNegativeDuration(i interface{}) error {
+	v, ok := i.(time.Duration)
+	if !ok {
+		return fmt.Errorf("invalid parameter type: %T", i)
+	}
+	return ValidateNonNegativeDuration(v)
 }
 
 func validateTime(i interface{}) error {
@@ -96,8 +104,15 @@ func (r RewardHistories) GetIndexByDenom(denom string, alliance string) (ri *Rew
 }
 
 func ValidatePositiveDuration(t time.Duration) error {
-	if t < 0 {
+	if t <= 0 {
 		return fmt.Errorf("duration must be positive: %d", t)
+	}
+	return nil
+}
+
+func ValidateNonNegativeDuration(t time.Duration) error {
+	if t < 0 {
+		return fmt.Errorf("duration must not be negative: %d", t)
 	}
 	return nil
 }

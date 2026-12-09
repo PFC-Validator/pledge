@@ -76,7 +76,7 @@ func (m *MsgCreateAllianceProposal) ValidateBasic() error {
 		return status.Errorf(codes.InvalidArgument, "Alliance takeRate must be more or equals to 0 but strictly less than 1")
 	}
 
-	if m.RewardChangeRate.IsZero() || m.RewardChangeRate.IsNegative() {
+	if m.RewardChangeRate.IsNil() || m.RewardChangeRate.IsZero() || m.RewardChangeRate.IsNegative() {
 		return status.Errorf(codes.InvalidArgument, "Alliance rewardChangeRate must be strictly a positive number")
 	}
 
@@ -108,6 +108,9 @@ func (m *MsgUpdateAllianceProposal) ValidateBasic() error {
 	if m.Denom == "" {
 		return status.Errorf(codes.InvalidArgument, "Alliance denom must have a value")
 	}
+	if err := sdk.ValidateDenom(m.Denom); err != nil {
+		return err
+	}
 
 	if m.RewardWeight.IsNil() || m.RewardWeight.LT(math.LegacyZeroDec()) {
 		return status.Errorf(codes.InvalidArgument, "Alliance rewardWeight must be zero or a positive number")
@@ -117,7 +120,7 @@ func (m *MsgUpdateAllianceProposal) ValidateBasic() error {
 		return status.Errorf(codes.InvalidArgument, "Alliance takeRate must be more or equals to 0 but strictly less than 1")
 	}
 
-	if m.RewardChangeRate.IsZero() || m.RewardChangeRate.IsNegative() {
+	if m.RewardChangeRate.IsNil() || m.RewardChangeRate.IsZero() || m.RewardChangeRate.IsNegative() {
 		return status.Errorf(codes.InvalidArgument, "Alliance rewardChangeRate must be strictly a positive number")
 	}
 
@@ -157,5 +160,5 @@ func (m *MsgDeleteAllianceProposal) ValidateBasic() error {
 	if m.Denom == "" {
 		return status.Errorf(codes.InvalidArgument, "Alliance denom must have a value")
 	}
-	return nil
+	return sdk.ValidateDenom(m.Denom)
 }

@@ -3,6 +3,7 @@ package v2_23_1
 import (
 	"context"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/module"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
@@ -17,17 +18,23 @@ import (
 //
 // The prototype carried Alliance v0.5.1. Its migration to consensus version 6
 // kept pending redelegations under key prefixes that this build no longer
-// reads, and the module migration that clears them does not run again on a
-// chain already at version 6. The handler clears them itself, which ends
-// their slash exposure and redelegation locks as the module migration does.
+// reads, and the module migration that moves them does not run again on a
+// chain already at version 6. The handler migrates them itself so their slash
+// exposure and transitive redelegation locks survive the upgrade.
 //
 // A chain coming from v2.22.1 does not need this upgrade. Its v2.23 upgrade
 // installs the module at version 2 from the default genesis.
 func CreateUpgradeHandler(mm *module.Manager, cfg module.Configurator, k keepers.TerraAppKeepers) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, _ upgradetypes.Plan, vm module.VersionMap) (module.VersionMap, error) {
-		if err := alliancev6.ClearLegacyRedelegations(ctx, k.AllianceKeeper.StoreService()); err != nil {
+		cacheCtx, write := sdk.UnwrapSDKContext(ctx).CacheContext()
+		if err := alliancev6.MigrateLegacyRedelegations(cacheCtx, k.AllianceKeeper.StoreService()); err != nil {
 			return nil, err
 		}
-		return mm.RunMigrations(ctx, cfg, vm)
+		migrated, err := mm.RunMigrations(cacheCtx, cfg, vm)
+		if err != nil {
+			return nil, err
+		}
+		write()
+		return migrated, nil
 	}
 }

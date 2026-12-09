@@ -137,6 +137,24 @@ func TestInvalidProposalsContent(t *testing.T) {
 			desc:  "Alliance with 2",
 			typ:   "msg_update_alliance_proposal",
 		},
+		"msg_update_alliance_proposal_invalid_denom": {
+			p:     types.NewMsgUpdateAllianceProposal("Alliance2", "Alliance with 2", invalidDenom, math.LegacyNewDec(2), types.RewardWeightRange{Min: math.LegacyNewDec(0), Max: math.LegacyNewDec(5)}, math.LegacyNewDec(2), math.LegacyNewDec(2), time.Hour),
+			title: "Alliance2",
+			desc:  "Alliance with 2",
+			typ:   "msg_update_alliance_proposal",
+		},
+		"msg_create_alliance_proposal_nil_reward_change": {
+			p:     types.NewMsgCreateAllianceProposal("Alliance1", "Alliance with 1", "ibc/denom1", math.LegacyNewDec(1), types.RewardWeightRange{Min: math.LegacyNewDec(0), Max: math.LegacyNewDec(5)}, math.LegacyNewDec(1), math.LegacyDec{}, time.Second),
+			title: "Alliance1",
+			desc:  "Alliance with 1",
+			typ:   "msg_create_alliance_proposal",
+		},
+		"msg_delete_alliance_proposal_invalid_denom": {
+			p:     types.NewMsgDeleteAllianceProposal("Alliance1", "Alliance with 1", invalidDenom),
+			title: "Alliance1",
+			desc:  "Alliance with 1",
+			typ:   "msg_delete_alliance_proposal",
+		},
 	}
 
 	cdc := codec.NewLegacyAmino()

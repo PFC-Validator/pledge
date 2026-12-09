@@ -42,7 +42,7 @@ func (k Keeper) GetParams(ctx sdk.Context) (params types.Params) {
 }
 
 func (k Keeper) SetParams(ctx sdk.Context, params types.Params) error {
-	if err := types.ValidatePositiveDuration(params.RewardDelayTime); err != nil {
+	if err := types.ValidateNonNegativeDuration(params.RewardDelayTime); err != nil {
 		return err
 	}
 	if err := types.ValidatePositiveDuration(params.TakeRateClaimInterval); err != nil {
