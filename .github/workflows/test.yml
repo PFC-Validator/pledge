@@ -51,7 +51,11 @@ jobs:
       - uses: actions/checkout@v3
       - uses: actions/setup-go@v4
         with:
-          go-version-file: go.mod
+          go-version-file: .go-version
+      # The app imports the locally patched modules in .deps, which
+      # scripts/prepare-deps materialises.
+      - name: Prepare the locally patched dependencies
+        run: scripts/prepare-deps
       - name: simulate
         run: |
           make simulate
