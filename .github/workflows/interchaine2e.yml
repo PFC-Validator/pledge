@@ -6,6 +6,7 @@ on:
       - main
       - release/*
       - upgrade/*
+      - 'v*'
 
 permissions:
   contents: read
