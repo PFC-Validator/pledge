@@ -80,6 +80,7 @@ import (
 	"github.com/terra-money/alliance/x/alliance"
 	feeshare "github.com/terra-money/core/v2/x/feeshare"
 	"github.com/terra-money/core/v2/x/liquidstaking"
+	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	terrappsparams "github.com/terra-money/core/v2/app/params"
@@ -163,7 +164,7 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		tokenfactory.NewAppModule(app.Keepers.TokenFactoryKeeper, app.Keepers.AccountKeeper, app.Keepers.BankKeeper, app.GetSubspace(tokenfactorytypes.ModuleName)),
 		alliance.NewAppModule(app.appCodec, app.Keepers.AllianceKeeper, app.Keepers.StakingKeeper, app.Keepers.AccountKeeper, app.Keepers.BankKeeper, app.interfaceRegistry, app.GetSubspace(alliancetypes.ModuleName)),
 		feeshare.NewAppModule(app.Keepers.FeeShareKeeper, app.Keepers.AccountKeeper),
-		liquidstaking.NewAppModule(app.Keepers.GetKVStoreKey()[liquidstaking.ModuleName], app.Keepers.BankKeeper, app.Keepers.StakingKeeper, app.Keepers.DistrKeeper, app.Keepers.GovKeeper.GetAuthority()),
+		liquidstaking.NewAppModule(app.Keepers.LiquidStakingKeeper),
 		ibctm.NewAppModule(app.Keepers.TMLightClientModule),
 	}
 }
@@ -200,7 +201,7 @@ var initGenesisOrder = []string{
 	wasmtypes.ModuleName,
 	alliancetypes.ModuleName,
 	feesharetypes.ModuleName,
-	liquidstaking.ModuleName,
+	liquidstakingtypes.ModuleName,
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
@@ -248,6 +249,13 @@ var endBlockerOrder = []string{
 	capabilitytypes.ModuleName,
 	crisistypes.ModuleName,
 	govtypes.ModuleName,
+	// Liquid staking must run before x/staking. x/staking computes the
+	// block's validator update in its end block, and a slash is sized from
+	// the power in that update. Stake the module moves or undelegates in a
+	// block has to be in that block's update, as a transaction's would be,
+	// or a slash for the next height is sized from stake that the entry
+	// heights say had already left.
+	liquidstakingtypes.ModuleName,
 	stakingtypes.ModuleName,
 	authtypes.ModuleName,
 	banktypes.ModuleName,

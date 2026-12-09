@@ -9,7 +9,8 @@ import (
 	v2_22 "github.com/terra-money/core/v2/app/upgrades/v2.22"
 	v2_22_1 "github.com/terra-money/core/v2/app/upgrades/v2.22.1"
 	v2_23 "github.com/terra-money/core/v2/app/upgrades/v2.23"
-	"github.com/terra-money/core/v2/x/liquidstaking"
+	v2_23_1 "github.com/terra-money/core/v2/app/upgrades/v2.23.1"
+	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 )
 
 // RegisterUpgradeHandlers returns upgrade handlers
@@ -38,6 +39,10 @@ func (app *TerraApp) RegisterUpgradeHandlers() {
 		terraappconfig.Upgrade2_23,
 		v2_23.CreateUpgradeHandler(app.GetModuleManager(), app.GetConfigurator(), app.Keepers),
 	)
+	app.Keepers.UpgradeKeeper.SetUpgradeHandler(
+		terraappconfig.Upgrade2_23_1,
+		v2_23_1.CreateUpgradeHandler(app.GetModuleManager(), app.GetConfigurator()),
+	)
 }
 
 func (app *TerraApp) RegisterUpgradeStores() {
@@ -49,7 +54,7 @@ func (app *TerraApp) RegisterUpgradeStores() {
 	// Add stores for new modules
 	if upgradeInfo.Name == terraappconfig.Upgrade2_23 && !app.Keepers.UpgradeKeeper.IsSkipHeight(upgradeInfo.Height) {
 		storeUpgrades := storetypes.StoreUpgrades{
-			Added: []string{ratelimittypes.StoreKey, liquidstaking.ModuleName},
+			Added: []string{ratelimittypes.StoreKey, liquidstakingtypes.StoreKey},
 		}
 		app.SetStoreLoader(upgradetypes.UpgradeStoreLoader(upgradeInfo.Height, &storeUpgrades))
 	}

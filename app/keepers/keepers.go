@@ -105,7 +105,8 @@ import (
 	custombankkeeper "github.com/terra-money/core/v2/x/bank/keeper"
 	feesharekeeper "github.com/terra-money/core/v2/x/feeshare/keeper"
 	feesharetypes "github.com/terra-money/core/v2/x/feeshare/types"
-	"github.com/terra-money/core/v2/x/liquidstaking"
+	liquidstakingkeeper "github.com/terra-money/core/v2/x/liquidstaking/keeper"
+	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
 	terraappconfig "github.com/terra-money/core/v2/app/config"
 	// unnamed import of statik for swagger UI support
@@ -114,7 +115,11 @@ import (
 
 // module account permissions
 var maccPerms = map[string][]string{
-	liquidstaking.ModuleName:            {authtypes.Minter},
+	// The delegator account mints and burns the receipt. The rewards and
+	// claims accounts only hold coins.
+	liquidstakingtypes.DelegatorAccount: {authtypes.Minter, authtypes.Burner},
+	liquidstakingtypes.RewardsAccount:   nil,
+	liquidstakingtypes.ClaimsAccount:    nil,
 	ibcfeetypes.ModuleName:              nil,
 	authtypes.FeeCollectorName:          nil,
 	distrtypes.ModuleName:               nil,
@@ -171,6 +176,7 @@ type TerraAppKeepers struct {
 	TokenFactoryKeeper    tokenfactorykeeper.Keeper
 	AllianceKeeper        alliancekeeper.Keeper
 	FeeShareKeeper        feesharekeeper.Keeper
+	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
 
 	// IBC hooks
 	IBCHooksKeeper      *ibchookskeeper.Keeper
@@ -308,12 +314,28 @@ func NewTerraAppKeepers(
 	)
 	keepers.BankKeeper.RegisterKeepers(keepers.AllianceKeeper, keepers.StakingKeeper)
 
+	keepers.LiquidStakingKeeper = liquidstakingkeeper.NewKeeper(
+		appCodec,
+		runtime.NewKVStoreService(keys[liquidstakingtypes.StoreKey]),
+		keepers.AccountKeeper,
+		keepers.BankKeeper,
+		keepers.StakingKeeper,
+		keepers.DistrKeeper,
+		keepers.SlashingKeeper,
+		govModuleAddress,
+	)
+	// The module's delegator account is the only one that may redelegate
+	// instantly, and the module is billed for stake it moved away from a
+	// validator that is later slashed.
+	keepers.StakingKeeper.SetModuleStaker(keepers.LiquidStakingKeeper.DelegatorAddress(), keepers.LiquidStakingKeeper)
+
 	// NOTE: stakingKeeper above is passed by reference, so that it will contain these hooks
 	keepers.StakingKeeper.SetHooks(
 		stakingtypes.NewMultiStakingHooks(
 			keepers.DistrKeeper.Hooks(),
 			keepers.SlashingKeeper.Hooks(),
 			keepers.AllianceKeeper.StakingHooks(),
+			keepers.LiquidStakingKeeper.Hooks(),
 		),
 	)
 	keepers.TokenFactoryKeeper = tokenfactorykeeper.NewKeeper(
@@ -487,7 +509,12 @@ func NewTerraAppKeepers(
 			MaxMetadataLen: 5100, // define the length of the governance proposal's title and description
 		},
 		govModuleAddress,
-		govkeeper.NewDefaultCalculateVoteResultsAndVotingPower(keepers.StakingKeeper),
+		// The liquid staking module's exclude_stake_from_governance
+		// parameter decides whether the stake it delegates counts with the
+		// validator it is delegated to, as natively, or is not counted.
+		liquidstakingkeeper.NewTally(
+			keepers.StakingKeeper, keepers.AccountKeeper.AddressCodec(), keepers.LiquidStakingKeeper.StakeExcludedFromGovernance,
+		),
 	)
 
 	keepers.FeeShareKeeper = feesharekeeper.NewKeeper(
@@ -528,8 +555,10 @@ func (app *TerraAppKeepers) ModuleAccountAddrs() map[string]bool {
 	}
 
 	delete(modAccAddrs, authtypes.NewModuleAddress(alliancetypes.ModuleName).String())
-	// Distribution pays this module's delegation rewards to its bank address.
-	delete(modAccAddrs, authtypes.NewModuleAddress(liquidstaking.ModuleName).String())
+	// Distribution pays liquid staking rewards through a bank call that
+	// rejects a blocked recipient, so the rewards account stays open. The
+	// delegator and claims accounts stay blocked.
+	delete(modAccAddrs, authtypes.NewModuleAddress(liquidstakingtypes.RewardsAccount).String())
 
 	return modAccAddrs
 }
@@ -580,8 +609,8 @@ func ModuleAccountAddrs() map[string]bool {
 		dupMaccPerms[authtypes.NewModuleAddress(acc).String()] = true
 	}
 	delete(dupMaccPerms, authtypes.NewModuleAddress(alliancetypes.ModuleName).String())
-	// Distribution pays this module's delegation rewards to its bank address.
-	delete(dupMaccPerms, authtypes.NewModuleAddress(liquidstaking.ModuleName).String())
+	// See TerraAppKeepers.ModuleAccountAddrs.
+	delete(dupMaccPerms, authtypes.NewModuleAddress(liquidstakingtypes.RewardsAccount).String())
 
 	return dupMaccPerms
 }
