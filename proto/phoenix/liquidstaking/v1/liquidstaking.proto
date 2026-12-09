@@ -576,8 +576,9 @@ message ChargedInfraction {
 
 // ArrivalEntry records that the module added stake to a validator in a
 // block, by deposit, compounding or redelegation. cumulative is everything
-// the module has added to the validator through that block, so the amount
-// added since any height is the difference of two entries.
+// the module has added to the validator through that block, in the units
+// the validator's ArrivalBase describes, so the amount added since any
+// height is the difference of two entries times the base's scale.
 message ArrivalEntry {
   string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
   int64 height = 2;
@@ -590,9 +591,16 @@ message ArrivalEntry {
 }
 
 // ArrivalBase is where a validator's arrival entries start. cumulative is
-// the total at the last entry removed after it expired. Arrivals before
-// floor_height are not counted: the validator was slashed after them, so
-// their recorded amounts no longer match the stake.
+// the total at the last entry removed after it expired.
+//
+// A slash of the validator shrinks the stake that earlier arrivals brought.
+// scale is what one recorded unit is worth now: it starts at one and each
+// slash multiplies it by the fraction of the validator's tokens that slash
+// left. An arrival is recorded as its amount divided by the scale in force,
+// so the stake added since a height, at today's value, is the difference
+// of two entries times scale. Arrivals before floor_height are not counted
+// at all; the floor is raised only when slashes have taken scale to nearly
+// nothing, and scale then starts again at one.
 message ArrivalBase {
   string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
   string cumulative = 2 [
@@ -601,6 +609,11 @@ message ArrivalBase {
     (gogoproto.nullable) = false
   ];
   int64 floor_height = 3;
+  string scale = 4 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // StakeLock is stake a validator received by module redelegation that may

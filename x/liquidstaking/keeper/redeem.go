@@ -58,6 +58,9 @@ func (k *Keeper) Redeem(ctx sdk.Context, holder, recipient sdk.AccAddress, share
 	}
 	// A claim pays through the bank's blocked-recipient check. Refuse a
 	// recipient now that could never be paid.
+	if err := sdk.VerifyAddressFormat(recipient); err != nil {
+		return 0, types.ErrInvalidAmount.Wrapf("recipient: %s", err)
+	}
 	if k.bank.BlockedAddr(recipient) {
 		return 0, types.ErrInvalidAmount.Wrapf("%s cannot receive funds", recipient)
 	}

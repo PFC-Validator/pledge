@@ -268,8 +268,10 @@ func (k *Keeper) settleMoved(
 
 // shelter moves up to amount of the module's stake away from a validator
 // that is about to be slashed, to the eligible validators furthest below
-// their targets and within their ceilings. It returns what it moved, which
-// is less than amount when the other validators cannot take it all.
+// their targets and within their ceilings. Like a deposit it uses at most
+// max_deposit_targets of them, so one slash cannot cause a move for every
+// validator on the roster. It returns what it moved, which is less than
+// amount when those validators cannot take it all.
 func (k *Keeper) shelter(ctx sdk.Context, from sdk.ValAddress, amount math.Int, b backing) (math.Int, error) {
 	moved := math.ZeroInt()
 	epoch, err := k.Epoch.Get(ctx)
@@ -282,10 +284,17 @@ func (k *Keeper) shelter(ctx sdk.Context, from sdk.ValAddress, amount math.Int, 
 	}
 	slots, _ := routing.slots(b.floor, b)
 	var others []slot
-	for _, s := range slots {
-		if s.eligible && !bytes.Equal(s.addr, from) {
+	for _, s := range byDeficit(slots) {
+		if !bytes.Equal(s.addr, from) {
 			others = append(others, s)
 		}
+	}
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return moved, err
+	}
+	if uint32(len(others)) > params.MaxDepositTargets {
+		others = others[:params.MaxDepositTargets]
 	}
 	v, err := k.staking.GetValidator(ctx, from)
 	if err != nil {

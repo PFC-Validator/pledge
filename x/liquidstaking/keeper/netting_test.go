@@ -200,13 +200,6 @@ func TestLiabilityFollowsStakeAtTheInfraction(t *testing.T) {
 		require.InDelta(t, 9_500_000, f.held(b), 3)
 		f.endBlock(time.Minute)
 		f.stakingSound()
-
-		// After a slash, earlier arrivals no longer count: their recorded
-		// amounts are larger than the stake they brought.
-		f.endBlock(time.Minute)
-		again := f.slash(b, infraction, 0, 0, stakingtypes.Infraction_INFRACTION_DOWNTIME)
-		require.True(t, again.record.Arrived.IsZero())
-		require.True(t, again.record.Sheltered.IsZero())
 	})
 
 	t.Run("arrived stake that was undelegated is not slashed in its entry", func(t *testing.T) {
@@ -252,6 +245,97 @@ func TestLiabilityFollowsStakeAtTheInfraction(t *testing.T) {
 		f.endBlock(time.Minute)
 		f.stakingSound()
 	})
+}
+
+// A validator is slashed twice, and the evidence for the earlier infraction
+// comes last. Stake that arrived between the two infractions was there for
+// the later one and pays for it. For the earlier one it is still arrived
+// stake, at what the first slash left of it, and it leaves before the burn.
+func TestEarlierInfractionSlashedSecond(t *testing.T) {
+	f := three(t)
+	b := f.vals[1]
+	doubleSign := f.ctx.BlockHeight() + 1 // the pool has 10 at B
+	f.endBlock(time.Minute)
+	f.rebalance(1, 4, 1) // 10 more arrives
+	require.EqualValues(t, 20*luna, f.held(b))
+	f.endBlock(time.Minute)
+	downtime := f.ctx.BlockHeight() // the pool has 20 at B
+	f.endBlock(time.Minute)
+
+	// Downtime, 5% in this fixture: all 20 were there. 30 at B lose 1.5.
+	first := f.slash(b, downtime, 20*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOWNTIME)
+	require.InDelta(t, 1_000_000, first.pool, 3)
+	require.InDelta(t, 500_000, first.others, 1)
+	require.InDelta(t, 19*luna, f.held(b), 2)
+	require.Equal(t, "0.950000000000000000", f.arrivals(b).Base.Scale.String())
+	require.Zero(t, f.arrivals(b).Base.FloorHeight)
+	f.endBlock(time.Minute)
+
+	// The double-sign, when the pool had 10 of the validator's 20. The 10
+	// that arrived afterwards are worth 9.5 now and leave before the burn.
+	// What is left, 9.5 each, pays 5% of the 20: half a LUNA each.
+	second := f.slash(b, doubleSign, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.Equal(t, "9500000", second.record.Arrived.String())
+	require.InDelta(t, 9_500_000, second.record.Sheltered.Int64(), 2)
+	require.True(t, second.record.Unsheltered.IsZero())
+	require.True(t, second.record.Charged.IsZero())
+	require.InDelta(t, 500_000, second.pool, 3)
+	require.InDelta(t, 500_000, second.others, 2)
+	require.InDelta(t, 9*luna, f.held(b), 3)
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
+// Stake that arrived after two infractions is sheltered at the first slash
+// and is then stake that came and went. The second slash charges it only
+// the part the first slash took out of its arrival record: the product of
+// the two fractions, 0.25% here, which the validator's own delegators are
+// spared.
+func TestTransitStakeAcrossTwoSlashes(t *testing.T) {
+	f := concentrated(t, moving(nil))
+	b := f.vals[1]
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight() // the pool has nothing at B
+	f.boundary()
+	f.pages()
+	require.EqualValues(t, 10*luna, f.held(b))
+
+	first := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOWNTIME)
+	require.InDelta(t, 0, first.pool, 3)
+	require.EqualValues(t, 500_000, first.others)
+	require.Zero(t, f.held(b))
+	f.endBlock(time.Minute)
+
+	second := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.Equal(t, "9500000", second.record.Arrived.String())
+	require.InDelta(t, 10*luna, second.record.Departed.Int64(), 2)
+	require.InDelta(t, 25_000, second.record.Charged.Int64(), 1)
+	require.InDelta(t, 25_000, second.pool, 3)
+	require.InDelta(t, 475_000, second.others, 3)
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
+// Slashes that leave next to nothing of a validator drop its earlier
+// arrivals instead of scaling them further.
+func TestArrivalScaleFloor(t *testing.T) {
+	f := concentrated(t, moving(nil))
+	b := f.vals[1]
+	f.boundary()
+	f.pages()
+	f.endBlock(time.Minute)
+	for i := 0; i < 2; i++ {
+		_, err := f.app.StakingKeeper.Slash(f.ctx, b.cons, f.ctx.BlockHeight(), 20, math.LegacyMustNewDecFromStr("0.9995"))
+		require.NoError(t, err)
+		f.endBlock(time.Minute)
+	}
+	base := f.arrivals(b).Base
+	require.Equal(t, f.ctx.BlockHeight(), base.FloorHeight)
+	require.True(t, base.Scale.Equal(math.LegacyOneDec()))
+	require.False(t, f.paused().Paused, f.paused().Reason)
+	exported, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, exported.Validate())
 }
 
 // When no other validator can take the arrived stake, it stays and shares

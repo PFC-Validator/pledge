@@ -16,10 +16,18 @@ import (
 // unbonding period.
 const arrivalPrune = 2
 
+// minArrivalScale is the scale below which a validator's earlier arrivals
+// are dropped instead of scaled further. Only slashes that together took
+// all but a millionth of a validator's tokens reach it.
+var minArrivalScale = math.LegacyNewDecWithPrec(1, 6)
+
 func (k *Keeper) arrivalBase(ctx context.Context, operator string) (types.ArrivalBase, bool, error) {
 	base, err := k.ArrivalBases.Get(ctx, operator)
 	if errors.Is(err, collections.ErrNotFound) {
-		return types.ArrivalBase{Validator: operator, Cumulative: math.ZeroInt()}, false, nil
+		return types.ArrivalBase{Validator: operator, Cumulative: math.ZeroInt(), Scale: math.LegacyOneDec()}, false, nil
+	}
+	if base.Scale.IsNil() {
+		base.Scale = math.LegacyOneDec()
 	}
 	return base, err == nil, err
 }
@@ -45,11 +53,14 @@ func (k *Keeper) arrivedThrough(ctx context.Context, base types.ArrivalBase, hei
 }
 
 // arrivedSince is the stake the module added to the validator at or after
-// height. It was not at the validator for an infraction at that height.
+// height, at what slashes of the validator since have left of it. It was
+// not at the validator for an infraction at that height.
 //
-// The answer is never too large. Arrivals before the validator's floor are
-// left out, and when entries at or after height have expired and been
-// removed, what they held is left out as well.
+// The answer is never too large. Every conversion rounds down, arrivals
+// before the validator's floor are left out, and when entries at or after
+// height have expired and been removed, what they held is left out as well.
+// Stake that arrived and left again before a slash is scaled by it all the
+// same, so it can be counted as slightly less than it was.
 func (k *Keeper) arrivedSince(ctx context.Context, addr sdk.ValAddress, height int64) (math.Int, error) {
 	base, found, err := k.arrivalBase(ctx, addr.String())
 	if err != nil || !found {
@@ -66,7 +77,7 @@ func (k *Keeper) arrivedSince(ctx context.Context, addr sdk.ValAddress, height i
 	if err != nil {
 		return math.Int{}, err
 	}
-	return total.Sub(before), nil
+	return base.Scale.MulInt(total.Sub(before)).TruncateInt(), nil
 }
 
 // addArrival records stake the module added to a validator in this block,
@@ -99,7 +110,7 @@ func (k *Keeper) addArrival(goCtx context.Context, addr sdk.ValAddress, amount m
 	case err != nil:
 		return err
 	}
-	entry.Cumulative = entry.Cumulative.Add(amount)
+	entry.Cumulative = entry.Cumulative.Add(math.LegacyNewDecFromInt(amount).QuoTruncate(base.Scale).TruncateInt())
 	if err := k.Arrivals.Set(ctx, key, entry); err != nil {
 		return err
 	}
@@ -134,14 +145,18 @@ func (k *Keeper) addArrival(goCtx context.Context, addr sdk.ValAddress, amount m
 	return nil
 }
 
-// raiseArrivalFloor stops arrivals before height from counting. It is called
-// when the validator is slashed: the slash shrank the stake those arrivals
-// brought, and the recorded amounts would overstate it.
-func (k *Keeper) raiseArrivalFloor(ctx context.Context, operator string, height int64) error {
+// scaleArrivals applies a slash that burns fraction of the validator's
+// tokens to the record of what the module added there before it. The stake
+// those arrivals brought is now worth that much less.
+func (k *Keeper) scaleArrivals(ctx context.Context, operator string, fraction math.LegacyDec, height int64) error {
 	base, found, err := k.arrivalBase(ctx, operator)
-	if err != nil || !found || base.FloorHeight >= height {
+	if err != nil || !found || fraction.IsNil() || !fraction.IsPositive() {
 		return err
 	}
-	base.FloorHeight = height
+	base.Scale = base.Scale.MulTruncate(math.LegacyOneDec().Sub(fraction))
+	if base.Scale.LT(minArrivalScale) {
+		// Next to nothing is left of the earlier arrivals: drop them.
+		base.FloorHeight, base.Scale = height+1, math.LegacyOneDec()
+	}
 	return k.ArrivalBases.Set(ctx, operator, base)
 }

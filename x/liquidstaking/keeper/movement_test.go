@@ -319,3 +319,62 @@ func TestPausedModuleDoesNotMove(t *testing.T) {
 	require.EqualValues(t, 20_000_000, f.held(f.vals[0]))
 	f.stakingSound()
 }
+
+// At the departed-entry limit a move that needs a new entry is skipped with
+// the reason. It is planned again once an old entry has expired.
+func TestDepartedEntryLimitStopsMoves(t *testing.T) {
+	f := concentrated(t, moving(func(p *types.Params) { p.MaxDepartedEntries, p.ModuleRedelegationCooldown = 1, 0 }))
+	a := f.vals[0]
+	f.boundary()
+	f.endBlock(time.Minute)
+	require.EqualValues(t, 20_000_000, f.held(a))
+	f.endBlock(time.Minute)
+	require.EqualValues(t, 20_000_000, f.held(a), "the second move would need a second entry")
+	state := f.movement()
+	require.Len(t, state.Departed, 1)
+	require.EqualValues(t, 2, state.Movement.Cursor)
+	require.EqualValues(t, 1, state.Movement.Skipped)
+	require.Contains(t, state.Movement.LastSkipReason, "departed-entry limit")
+	expiry := state.Departed[0].ExpiryTime
+
+	// Every later plan holds the same move and skips it, until the entry
+	// has expired and the boundary removed it.
+	for i := 0; i < 10 && f.held(a) == 20_000_000; i++ {
+		require.False(t, f.ctx.BlockTime().After(expiry), "the move was still skipped after the entry expired")
+		f.boundary()
+		f.pages()
+	}
+	require.EqualValues(t, 10_000_000, f.held(a))
+	require.True(t, f.ctx.BlockTime().After(expiry))
+	require.Len(t, f.movement().Departed, 1)
+	f.stakingSound()
+}
+
+// Moves from one source in one page share a departed-stake entry, and a
+// later slash of the source charges the entry as a whole.
+func TestMovesFromOneSourceShareAPageEntry(t *testing.T) {
+	f := concentrated(t, moving(func(p *types.Params) { p.MovementPageSize = 2 }))
+	a := f.vals[0]
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight() // all 30 are at A
+	f.boundary()
+	f.endBlock(time.Minute)
+	require.EqualValues(t, 10_000_000, f.held(a), "both moves ran in one block")
+	state := f.movement()
+	require.EqualValues(t, 1, state.Movement.Pages)
+	entries := f.left(a)
+	require.Len(t, entries, 1)
+	require.Equal(t, "20000000", entries[0].InitialBalance.String())
+	require.EqualValues(t, 0, entries[0].Sequence)
+
+	// 5% of the 30 that were there: 0.5 at A natively and 1.0 charged to
+	// the 20 that left, burned where it went.
+	cost := f.slash(a, infraction, 30_000_000, 10_000_000, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.Equal(t, "1000000", cost.record.Charged.String())
+	require.Equal(t, "1000000", cost.record.Burned.String())
+	require.InDelta(t, 1_500_000, cost.pool, 3)
+	require.InDelta(t, 500_000, cost.others, 2)
+	require.Equal(t, "19000000", f.left(a)[0].RemainingBalance.String())
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}

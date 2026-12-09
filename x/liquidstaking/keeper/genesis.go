@@ -130,6 +130,9 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 		}
 	}
 	for _, b := range g.ArrivalBases {
+		if b.Scale.IsNil() {
+			b.Scale = math.LegacyOneDec()
+		}
 		if err := k.ArrivalBases.Set(ctx, b.Validator, b); err != nil {
 			return err
 		}

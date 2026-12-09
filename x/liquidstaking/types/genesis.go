@@ -182,7 +182,8 @@ func (g GenesisState) validateMovement() error {
 	// its base and never falls.
 	bases := make(map[string]math.Int, len(g.ArrivalBases))
 	for _, b := range g.ArrivalBases {
-		if _, dup := bases[b.Validator]; dup || unset(b.Cumulative) || b.FloorHeight < 0 {
+		badScale := !b.Scale.IsNil() && (!b.Scale.IsPositive() || b.Scale.GT(math.LegacyOneDec()))
+		if _, dup := bases[b.Validator]; dup || unset(b.Cumulative) || b.FloorHeight < 0 || badScale {
 			return bad("arrival base of %s is repeated or invalid", b.Validator)
 		}
 		bases[b.Validator] = b.Cumulative

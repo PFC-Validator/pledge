@@ -91,14 +91,16 @@ func (k *Keeper) allocatePage(ctx sdk.Context, limit uint32) error {
 	if err != nil {
 		return err
 	}
-	var records []types.RedemptionRecord
+	// The recipient is taken from the record's key, the bytes the record
+	// was stored under, so a page never depends on parsing stored text.
+	var records []collections.KeyValue[collections.Pair[uint64, []byte], types.RedemptionRecord]
 	more := false
 	for ; iter.Valid(); iter.Next() {
 		if uint32(len(records)) == limit {
 			more = true
 			break
 		}
-		record, err := iter.Value()
+		record, err := iter.KeyValue()
 		if err != nil {
 			iter.Close()
 			return err
@@ -111,11 +113,8 @@ func (k *Keeper) allocatePage(ctx sdk.Context, limit uint32) error {
 
 	cursor := closeCursor{queued: a.Queued, closing: a.Closing, principal: a.Principal, seen: a.Seen, closed: a.Closed}
 	next := a.BatchId + 1
-	for _, record := range records {
-		recipient, err := sdk.AccAddressFromBech32(record.Recipient)
-		if err != nil {
-			return err
-		}
+	for _, kv := range records {
+		recipient, record := sdk.AccAddress(kv.Key.K2()), kv.Value
 		part := cursor.next(record.Shares)
 		if part.carried.IsPositive() {
 			if err := k.addToRecord(ctx, next, recipient, part.carried); err != nil {

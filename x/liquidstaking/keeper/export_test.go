@@ -12,6 +12,21 @@ func (k *Keeper) SetRaw(ctx sdk.Context, key, value []byte) error {
 	return k.store.OpenKVStore(ctx).Set(key, value)
 }
 
+// MovementPage and AllocatePage run one page in the caller's context, so a
+// test can meter it.
+func (k *Keeper) MovementPage(ctx sdk.Context) error {
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	return k.movementPage(ctx, params)
+}
+
+func (k *Keeper) AllocatePage(ctx sdk.Context, limit uint32) error { return k.allocatePage(ctx, limit) }
+
+// CheckInvariants runs the block-level check in the caller's context.
+func (k *Keeper) CheckInvariants(ctx sdk.Context) error { return k.checkInvariants(ctx) }
+
 // SetFault makes a named point fail. Only tests can reach it.
 func (k *Keeper) SetFault(f func(point string) error) { k.fault = f }
 
