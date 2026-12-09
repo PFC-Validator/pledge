@@ -224,12 +224,15 @@ class Auditor:
         epoch = now["epoch"]["epoch"]
         if parse_time(epoch["next_boundary"]) <= now["time"]:
             self.flag(height, f"the boundary due at {epoch['next_boundary']} had not run by {now['header']['header']['time']}")
+        # A boundary that ran in this block left its report: what each step
+        # used of its gas limit, and why a step failed.
+        last = now["epoch"].get("last_report") or {}
+        if int(last.get("height", 0)) == height:
+            for step in last.get("steps") or []:
+                self.max_step_gas = max(self.max_step_gas, int(step.get("gas_used", 0)))
+                if not step.get("ok"):
+                    self.warnings.append({"height": height, "warning": f"boundary step {step.get('step')} failed: {step.get('reason')}"})
         for e in events:
-            if e["type"] == "liquidstaking_boundary_step":
-                a = attributes(e)
-                self.max_step_gas = max(self.max_step_gas, int(a.get("gas_used", 0) or 0))
-                if a.get("ok") not in ("true", None):
-                    self.warnings.append({"height": height, "warning": f"boundary step {a.get('step')} failed: {a.get('reason')}"})
             if e["type"] in ("liquidstaking_completion_failed", "liquidstaking_allocation_failed",
                              "liquidstaking_movement_page_refused"):
                 self.warnings.append({"height": height, "warning": f"{e['type']}: {attributes(e)}"})
@@ -241,7 +244,8 @@ class Auditor:
             vote = (item.get("value") or item.get("duplicate_vote_evidence") or {}).get("vote_a") or {}
             if vote:
                 evidence[vote["validator_address"].upper()] = int(vote["height"])
-        charged = self.q("liquidstaking", "movement", height=height).get("charged") or []
+        movement = self.q("liquidstaking", "movement", height=height)
+        charged = movement.get("charged") or []
 
         owed, low_slack, high_slack = 0, dust, dust
         shares_left = {}  # operator to what the block's slashes left of a share
@@ -294,10 +298,16 @@ class Auditor:
             shares = Fraction(v["delegator_shares"])
             return Fraction(int(v["tokens"])) / shares if shares else Fraction(1)
         for operator, left in shares_left.items():
-            was, is_ = rate(before["validators"][operator]), rate(now["validators"][operator])
-            if is_ < was * left * (1 - Fraction(1, 10**9)):
+            v0, v1 = before["validators"][operator], now["validators"][operator]
+            was, is_ = rate(v0), rate(v1)
+            # The charge for each departed entry is rounded down to a whole
+            # unit, as x/staking rounds a native redelegation's, and the
+            # validator's delegators share the units that leaves.
+            units = 8 + sum(1 for e in movement.get("departed") or [] if e["validator"] == operator)
+            if is_ * Fraction(v1["delegator_shares"]) < was * left * Fraction(v1["delegator_shares"]) - units:
                 self.flag(height, f"a share of {operator} fell from {float(was):.12f} to {float(is_):.12f}, "
-                                  f"more than the slash fraction: its delegators paid more than their share")
+                                  f"more than the slash fraction: its delegators paid more than their share "
+                                  f"(tokens {v0['tokens']} to {v1['tokens']}, shares {v0['delegator_shares']} to {v1['delegator_shares']})")
 
     def check_batches(self, height):
         """Every closed batch is claimable once its unbonding time has passed."""

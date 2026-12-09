@@ -100,6 +100,12 @@ When x/staking slashes a validator for an earlier height it asks the module firs
 
 Each validator, infraction height and reason is settled once, and `q liquidstaking movement` shows the record: what had arrived and departed, what was charged, burned, sheltered and exempted. If the settlement cannot be completed the slash proceeds without it and the module pauses with the reason. A slash shrinks the stake that earlier arrivals brought, so each slash of a validator scales the record of what arrived there before it by the fraction of the validator's tokens the slash left. When evidence for an older infraction arrives after a later slash, the stake that arrived in between still counts, at what it is worth now. Stake that arrived and left again before the first slash is scaled all the same, so a second slash can charge the pool the product of the two fractions on it; the validator's own delegators are spared that amount.
 
+After a slash a share at that validator is worth less than one token, and an amount of a unit or two can convert to shares worth nothing, which x/staking refuses to redelegate. The module treats that as nothing moved, not as a failure, so a settlement or a movement page that meets such an amount carries on. An undelegation or a move that takes all a position is worth takes all its shares, and a movement plan that empties a validator sends the last few units with its final move, so that no position worth a unit or two is left to follow.
+
+The per-block check that a share of each position has not lost value tolerates a fall worth less than one unit, which is the rounding of share conversions and not a slash.
+
+`max_tracked_validators` limits every validator the module follows: the eligible roster, the validators in stored revisions, and those where it still has a position, an unbonding entry or an unexpired departed-stake entry. A revision that adds a validator past the limit is refused; one that adds none is always accepted, so a roster can shrink while old positions drain.
+
 The work a slash causes is bounded by parameters: it reads at most `max_departed_entries` entries, makes at most `max_deposit_targets` moves and burns at no more validators than the roster holds. `go test ./x/liquidstaking/keeper -run 'TestWorkInsideABlock|TestAllocationPageCost' -v` measures a slash, a movement page, an allocation page and the per-block check at those limits for 32 and 100 validators.
 
 Backing must cover a reserve for that liability: the departed stake times the larger of `liability_reserve_bps` and twice the larger slashing fraction. A move that would breach the reserve is reduced or skipped, and a close is reduced to what keeps it, with the rest of the queue carried forward. `max_departed_entries` bounds the entries; at the limit, moves wait for old entries to expire. `q liquidstaking movement` lists the plan and its cursor, the last reason a move was skipped, the entries, the charges, the locks and the reserve.
@@ -124,6 +130,37 @@ Delayed double-sign evidence goes through CometBFT and x/evidence in a second re
 ```sh
 go build -o build/equivocate ./scripts/rehearsal/equivocate
 scripts/rehearsal/check-xluna-double-sign build/terrad build/equivocate
+```
+
+### Adversarial testing
+
+Three things judge the module from outside its own records.
+
+`TestAdversarialSequences` drives random sequences against the real application: deposits, exits, cancellations, claims, transfers, policy revisions, parameter changes, donations, halts of several epochs, downtime slashes, delayed double-sign evidence and unjailing. It keeps its own history of the stake at every validator, read from x/staking, so what a slash should cost does not come from the module. After every block the module must agree with x/staking and x/bank and a share must not have lost value. Every slash must cost the pool the slash fraction of what it held when the slashed power was fixed, and the validator's own delegators no more than their share. At the end every holder leaves and the LUNA must add up. It runs 24 seeds by default:
+
+```sh
+LIQUIDSTAKING_FUZZ_SEEDS=2000 LIQUIDSTAKING_FUZZ_STEPS=300 \
+  go test ./x/liquidstaking/keeper -run TestAdversarialSequences -timeout 60m
+```
+
+`scripts/rehearsal/audit-xluna` checks a running chain block by block from what any node serves: the module's delegations, unbonding entries and account balances, the validators, and each block's events and evidence. The module's LUNA must change by exactly what was sent in and paid out; a loss must be the slash fraction of what the module held at each slashed validator when its power was fixed; a share of a slashed validator must fall by no more than the fraction; reported backing and supply must be x/staking's and x/bank's; the module must not be paused; boundaries must run on time and closed batches become claimable. The node has to keep the state of the heights checked. The movement and double-sign rehearsals run it over every block they make.
+
+```sh
+scripts/rehearsal/audit-xluna build/terrad --node tcp://host:26657 --from 1200 --to 1500
+scripts/rehearsal/audit-xluna build/terrad --node tcp://host:26657 --follow
+```
+
+`scripts/rehearsal/soak-xluna` is a holder that behaves badly on purpose, for a live network: exits of any size and to other recipients, many one-unit redemption records for fresh addresses, cancellations, claims, donations, a deposit and an exit placed just before a boundary, and sends to the module's accounts that the chain must refuse. It needs funded keys in a test keyring and judges nothing but those refusals, so run the checker beside it.
+
+```sh
+scripts/rehearsal/soak-xluna build/terrad --node tcp://host:26657 --chain-id <id> \
+  --home ~/.soak --keys soak-1,soak-2,soak-3 --hours 24 --fees 5000uluna
+```
+
+`scripts/rehearsal/check-xluna-network` puts the three together on a local network of five validator processes. The holder trades while one validator is killed until it is slashed for downtime and then revived, a second is accused of a double-sign with its own key, a third is killed and revived, and the first is accused of a double-sign from before its downtime slash. The checker follows every block. At the end the holder leaves, waits out the unbonding time and claims. The run passes if the checker found nothing, every record was paid, only the locked shares remain and every node reports the same app hash. It takes about seven minutes.
+
+```sh
+scripts/rehearsal/check-xluna-network build/terrad build/equivocate
 ```
 
 ```sh

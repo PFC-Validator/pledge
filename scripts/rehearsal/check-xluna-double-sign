@@ -322,7 +322,7 @@ def trial(home):
         # An outside check of every block: conservation, each slash,
         # third parties, accounting and liveness.
         audit = xluna_audit.Auditor(binary, endpoint).audit(2, height())
-        assert not audit["violations"], audit["violations"]
+        assert not audit["violations"], (audit["violations"], audit["slashes"], cases)
         assert len(audit["slashes"]) == len(cases), audit["slashes"]
         return {"audited_blocks": audit["blocks"], "audit_warnings": audit["warnings"],
                 "validators": len(operators), "cases": cases, "pool_owed_total": total_owed,
