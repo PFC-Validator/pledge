@@ -42,7 +42,7 @@ message Params {
     (gogoproto.nullable) = false
   ];
   // max_pool_share_bps caps the module's delegations as a fraction of total
-  // bonded stake. A deposit that would exceed it is refused.
+  // bonded stake. A deposit or donation that would exceed it is refused.
   uint32 max_pool_share_bps = 7;
   // max_tracked_validators bounds the validators a policy revision may name.
   uint32 max_tracked_validators = 8;

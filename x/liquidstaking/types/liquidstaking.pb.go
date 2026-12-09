@@ -85,7 +85,7 @@ type Params struct {
 	// fraction above is smaller, so a new pool can grow.
 	MaxEpochMintFloor cosmossdk_io_math.Int `protobuf:"bytes,6,opt,name=max_epoch_mint_floor,json=maxEpochMintFloor,proto3,customtype=cosmossdk.io/math.Int" json:"max_epoch_mint_floor"`
 	// max_pool_share_bps caps the module's delegations as a fraction of total
-	// bonded stake. A deposit that would exceed it is refused.
+	// bonded stake. A deposit or donation that would exceed it is refused.
 	MaxPoolShareBps uint32 `protobuf:"varint,7,opt,name=max_pool_share_bps,json=maxPoolShareBps,proto3" json:"max_pool_share_bps,omitempty"`
 	// max_tracked_validators bounds the validators a policy revision may name.
 	MaxTrackedValidators uint32 `protobuf:"varint,8,opt,name=max_tracked_validators,json=maxTrackedValidators,proto3" json:"max_tracked_validators,omitempty"`

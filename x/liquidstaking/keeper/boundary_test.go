@@ -243,6 +243,67 @@ func TestMintLimitPoolCapAndReplay(t *testing.T) {
 
 // Rewards paid by x/distribution reach the rewards account, never the
 // delegator account, and move the rate only at settlement.
+// A donation is a delegation too, so the pool cap refuses one as it refuses
+// a deposit, and a refused donation moves nothing.
+func TestDonateKeepsThePoolCap(t *testing.T) {
+	f := newFixture(t, 1, 9_000_000, func(p *types.Params) { p.MaxPoolShareBps = 2_000 })
+	alice, bob := f.users[0], f.users[1]
+	f.activate(1)
+	f.mustDeposit(alice, 1_000_000) // pool 1 of 10 LUNA bonded
+
+	// 20% cap: 2 of 11 LUNA is under it, 2.5 of 11.5 is above it, and 2.25
+	// of 11.25 is exactly it.
+	require.NoError(t, f.k.Donate(f.ctx, bob, sdk.NewInt64Coin(bond, 1_000_000)))
+	require.EqualValues(t, 2_000_000, f.backing())
+	before, bobBefore := f.snapshot(alice), f.bal(bob, bond)
+	require.ErrorIs(t, f.k.Donate(f.ctx, bob, sdk.NewInt64Coin(bond, 500_000)), types.ErrPoolCap)
+	require.Equal(t, before, f.snapshot(alice))
+	require.Equal(t, bobBefore, f.bal(bob, bond))
+	require.EqualValues(t, 2_000_000, f.backing())
+	require.NoError(t, f.k.Donate(f.ctx, bob, sdk.NewInt64Coin(bond, 250_000)))
+	require.EqualValues(t, 2_250_000, f.backing())
+	require.Equal(t, bobBefore-250_000, f.bal(bob, bond))
+	require.EqualValues(t, 1_000_000, f.supply())
+}
+
+// With no eligible validator the settlement fails and stays stale. That is
+// what keeps the price honest once one is eligible again: the first deposit
+// settles the waiting rewards before it prices, rather than at the next
+// boundary.
+func TestSettlementStaysStaleWithoutAnEligibleValidator(t *testing.T) {
+	f := newFixture(t, 1, 1_000_000, nil)
+	alice := f.users[0]
+	f.activate(1)
+	f.mustDeposit(alice, 1_000_000)
+	f.sendToRewards(f.users[1], 500)
+	require.NoError(t, f.app.StakingKeeper.Jail(f.ctx, f.vals[0].cons))
+
+	report := f.boundary()
+	require.False(t, stepOK(t, report, types.StepSettle))
+	require.Contains(t, stepReason(report, types.StepSettle), types.ErrNoEligible.Error())
+	require.EqualValues(t, 500, f.bal(f.k.RewardsAddress(), bond), "the rewards stay outside the price")
+	require.EqualValues(t, 1_000_000, f.backing())
+	_, err := f.deposit(alice, 1_000, 0)
+	require.Error(t, err, "nothing is eligible, so a deposit fails too")
+
+	// Unjailed and bonded again, the validator is listed at the next
+	// boundary, whose settlement still sees the old table. The deposit after
+	// it settles the 500 first: 1,000,500 backs 1,000,000 shares, so a
+	// million buys 999,500.
+	require.NoError(t, f.app.StakingKeeper.Unjail(f.ctx, f.vals[0].cons))
+	f.endBlock(time.Minute) // x/staking bonds the validator again
+	for i := 0; i < 3 && len(f.epoch().Eligible) == 0; i++ {
+		f.boundary()
+	}
+	require.Len(t, f.epoch().Eligible, 1)
+	require.EqualValues(t, 500, f.bal(f.k.RewardsAddress(), bond))
+	minted := f.mustDeposit(alice, 1_000_000)
+	require.EqualValues(t, 999_500, minted)
+	require.Zero(t, f.bal(f.k.RewardsAddress(), bond))
+	require.EqualValues(t, 2_000_500, f.backing())
+	f.stakingSound()
+}
+
 func TestDistributionRewardsSettle(t *testing.T) {
 	f := newFixture(t, 1, 1_000_000, nil)
 	alice := f.users[0]

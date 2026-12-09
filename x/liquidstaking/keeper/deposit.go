@@ -156,15 +156,8 @@ func (k *Keeper) deposit(
 		}
 	}
 
-	// The cap is measured after the deposit, which raises both the pool and
-	// the bonded total.
-	bonded, err := k.staking.TotalValidatorPower(ctx)
-	if err != nil {
+	if err := k.checkPoolCap(ctx, before.floor, amount.Amount, params.MaxPoolShareBps); err != nil {
 		return fail(err)
-	}
-	poolAfter := before.floor.Add(amount.Amount).MulRaw(types.BasisPoints)
-	if poolAfter.GT(bonded.Add(amount.Amount).MulRaw(int64(params.MaxPoolShareBps))) {
-		return fail(types.ErrPoolCap.Wrapf("pool would exceed %d bps of bonded stake", params.MaxPoolShareBps))
 	}
 
 	epoch, err := k.Epoch.Get(ctx)
@@ -298,6 +291,11 @@ func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin)
 	if err != nil {
 		return err
 	}
+	// A donation is a delegation too, so the pool cap binds it as it binds
+	// a deposit.
+	if err := k.checkPoolCap(ctx, before.floor, amount.Amount, params.MaxPoolShareBps); err != nil {
+		return err
+	}
 	routing, err := k.readPlan(ctx, epoch, before)
 	if err != nil {
 		return err
@@ -324,6 +322,21 @@ func (k *Keeper) donate(ctx sdk.Context, signer sdk.AccAddress, amount sdk.Coin)
 	}
 	if cash := k.bank.GetBalance(ctx, k.delegator, denom).Amount; !cash.Equal(cashBefore) {
 		return types.ErrPostcondition.Wrapf("delegator account balance moved from %s to %s", cashBefore, cash)
+	}
+	return nil
+}
+
+// checkPoolCap refuses an addition to the pool that would take the module's
+// delegations over maxPoolShareBps of the bonded stake. The share is
+// measured after the addition, which raises both the pool and the bonded
+// total.
+func (k *Keeper) checkPoolCap(ctx sdk.Context, pool, add math.Int, maxPoolShareBps uint32) error {
+	bonded, err := k.staking.TotalValidatorPower(ctx)
+	if err != nil {
+		return err
+	}
+	if pool.Add(add).MulRaw(types.BasisPoints).GT(bonded.Add(add).MulRaw(int64(maxPoolShareBps))) {
+		return types.ErrPoolCap.Wrapf("pool would exceed %d bps of bonded stake", maxPoolShareBps)
 	}
 	return nil
 }

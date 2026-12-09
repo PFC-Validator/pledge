@@ -316,6 +316,54 @@ func TestTransitStakeAcrossTwoSlashes(t *testing.T) {
 	f.stakingSound()
 }
 
+// An entry that one settlement has charged keeps what first left as its
+// liability for a second infraction at the same height; the remaining
+// balance only bounds what can be collected. The second charge is the slash
+// factor on what first left less the arrivals, at what the first slash left
+// of them, and it is burned at the other validators.
+func TestChargedEntryUnderASecondSlash(t *testing.T) {
+	f := three(t)
+	b := f.vals[1]
+	infraction := f.ctx.BlockHeight() + 1 // the pool has 10 at B
+	f.endBlock(time.Minute)
+	f.rebalance(2, 0, 1) // 10 leave B
+	f.rebalance(5, 1, 0) // 5 arrive
+	require.EqualValues(t, 5*luna, f.held(b))
+
+	// Downtime, 5%: 10 were there and 5 arrived, so 5% of 10 - 5 is charged
+	// and burned at A and C. The burn at B is the rest of its share, 5% of
+	// the 5 that were not there, plus the operator's own.
+	first := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOWNTIME)
+	require.Equal(t, "5000000", first.record.Arrived.String())
+	require.Equal(t, "10000000", first.record.Departed.String())
+	require.Equal(t, "250000", first.record.Charged.String())
+	require.Equal(t, "250000", first.record.Burned.String())
+	require.True(t, first.record.Sheltered.IsZero())
+	require.InDelta(t, 500_000, first.pool, 3)
+	require.InDelta(t, 500_000, first.others, 3)
+	require.Len(t, f.left(b), 1)
+	require.EqualValues(t, 9_750_000, f.left(b)[0].RemainingBalance.Int64())
+	f.endBlock(time.Minute)
+
+	// Double sign at the same height, nothing new at B. The 5 that arrived
+	// are worth 4.75 after the first slash. The entry still owes 5% of the
+	// 10 that left less that, 262,500, and its balance falls by it. What is
+	// at B pays the native share: the burn less the charge, 737,500, over
+	// the 15 shares there, a third of which are the module's.
+	second := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.Equal(t, "4750000", second.record.Arrived.String())
+	require.Equal(t, "10000000", second.record.Departed.String())
+	require.Equal(t, "262500", second.record.Charged.String())
+	require.Equal(t, "262500", second.record.Burned.String())
+	require.True(t, second.record.Sheltered.IsZero())
+	require.InDelta(t, 262_500+245_833, second.pool, 3)
+	require.InDelta(t, 491_667, second.others, 3)
+	require.EqualValues(t, 9_487_500, f.left(b)[0].RemainingBalance.Int64())
+	require.InDelta(t, 4_504_167, f.held(b), 3)
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
 // A slash is sized from the power x/staking computed at the end of the block
 // before the infraction height. Stake the module moved in that block is in
 // that power at its destination and out of it at its source, so neither
