@@ -87,7 +87,10 @@ type Params struct {
 	// max_pool_share_bps caps the module's delegations as a fraction of total
 	// bonded stake. A deposit or donation that would exceed it is refused.
 	MaxPoolShareBps uint32 `protobuf:"varint,7,opt,name=max_pool_share_bps,json=maxPoolShareBps,proto3" json:"max_pool_share_bps,omitempty"`
-	// max_tracked_validators bounds the validators a policy revision may name.
+	// max_tracked_validators bounds the validators the module follows: every
+	// one with a target, a delegation, an unbonding entry of a batch or an
+	// unexpired departed-stake entry. A policy revision that would add a
+	// validator beyond it is refused.
 	MaxTrackedValidators uint32 `protobuf:"varint,8,opt,name=max_tracked_validators,json=maxTrackedValidators,proto3" json:"max_tracked_validators,omitempty"`
 	// boundary_step_gas is the gas meter given to each epoch boundary step.
 	BoundaryStepGas uint64 `protobuf:"varint,9,opt,name=boundary_step_gas,json=boundaryStepGas,proto3" json:"boundary_step_gas,omitempty"`

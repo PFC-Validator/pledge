@@ -44,7 +44,10 @@ message Params {
   // max_pool_share_bps caps the module's delegations as a fraction of total
   // bonded stake. A deposit or donation that would exceed it is refused.
   uint32 max_pool_share_bps = 7;
-  // max_tracked_validators bounds the validators a policy revision may name.
+  // max_tracked_validators bounds the validators the module follows: every
+  // one with a target, a delegation, an unbonding entry of a batch or an
+  // unexpired departed-stake entry. A policy revision that would add a
+  // validator beyond it is refused.
   uint32 max_tracked_validators = 8;
   // boundary_step_gas is the gas meter given to each epoch boundary step.
   uint64 boundary_step_gas = 9;
