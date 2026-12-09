@@ -9,7 +9,7 @@ FROM ${BASE_IMAGE} AS base
 ###############################################################################
 
 FROM base AS builder-stage-1
-ARG GO_VERSION="1.25.14"
+ARG GO_VERSION="1.27.5"
 ARG GIT_COMMIT
 ARG GIT_VERSION
 ARG TARGETARCH
