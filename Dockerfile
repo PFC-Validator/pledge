@@ -52,17 +52,27 @@ RUN set -eux &&\
 WORKDIR ${GOPATH}/src/app
 COPY ledger-go ./ledger-go
 COPY go.mod go.sum ./
-
-RUN go mod download
+# go.mod replaces several modules with the checksum-locked, locally patched
+# copies that scripts/prepare-deps writes to .deps. Their go.mod files are
+# needed to resolve the module graph, so mount that directory from the build
+# context for this step instead of copying it into the layer. The build stage
+# below reads the same directory through its context mount.
+RUN --mount=type=bind,source=.deps,target=/go/src/app/.deps \
+    go mod download
 
 # Use the matching, checksum-verified library from the public WasmVM release.
-RUN set -eu; \
+# Look up the major the app links (go.mod): `go list -m` also answers for an
+# older major left in the module graph and would fetch the wrong library.
+# `go list` resolves the module graph, so it needs the same context mount.
+RUN --mount=type=bind,source=.deps,target=/go/src/app/.deps \
+    set -eu; \
     case "$GOARCH" in \
         amd64) archive=libwasmvm_muslc.x86_64.a ;; \
         arm64) archive=libwasmvm_muslc.aarch64.a ;; \
         *) echo "Unsupported build architecture: $GOARCH" >&2; exit 1 ;; \
     esac; \
-    wasmvm_version=$(go list -mod=readonly -m -f '{{.Version}}' github.com/CosmWasm/wasmvm/v2); \
+    wasmvm_version=$(go list -mod=readonly -m -f '{{.Version}}' github.com/CosmWasm/wasmvm/v3); \
+    test -n "$wasmvm_version"; \
     downloads="https://github.com/CosmWasm/wasmvm/releases/download/$wasmvm_version"; \
     cd /lib; \
     wget -O "$archive" "$downloads/$archive"; \

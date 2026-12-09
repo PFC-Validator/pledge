@@ -133,7 +133,12 @@ build/windows/amd64:
 
 build-release: build/linux/amd64 build/linux/arm64 build/darwin/amd64 build/darwin/arm64 build/windows/amd64
 
-build-linux:
+# Materialise the checksum-locked, locally patched modules in .deps.
+# scripts/prepare-deps is a no-op when .deps already matches scripts/deps.
+deps:
+	@scripts/prepare-deps
+
+build-linux: deps
 	mkdir -p $(BUILDDIR)
 	docker build --no-cache --tag terramoney/core ./
 	docker create --name temp terramoney/core:latest
@@ -148,7 +153,7 @@ build-linux-with-shared-library:
 	docker cp temp:/lib/libwasmvm.so $(BUILDDIR)/
 	docker rm temp
 
-build-release-amd64: go.sum $(BUILDDIR)/
+build-release-amd64: deps go.sum $(BUILDDIR)/
 	$(DOCKER) buildx create --name core-builder || true
 	$(DOCKER) buildx use core-builder
 	$(DOCKER) buildx build \
@@ -166,7 +171,7 @@ build-release-amd64: go.sum $(BUILDDIR)/
 	rm $(BUILDDIR)/release/terrad
 	$(DOCKER) rm -f core-builder
 
-build-release-arm64: go.sum $(BUILDDIR)/
+build-release-arm64: deps go.sum $(BUILDDIR)/
 	$(DOCKER) buildx create --name core-builder  || true
 	$(DOCKER) buildx use core-builder 
 	$(DOCKER) buildx build \
@@ -187,7 +192,7 @@ build-release-arm64: go.sum $(BUILDDIR)/
 install:
 	@scripts/build-pledge install
 
-.PHONY: build build-linux install
+.PHONY: build build-linux install deps
 
 ###############################################################################
 ###                                Protobuf                                 ###
