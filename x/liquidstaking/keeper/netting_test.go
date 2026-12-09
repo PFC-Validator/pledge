@@ -402,6 +402,60 @@ func TestMoveInTheBlockBeforeAnInfraction(t *testing.T) {
 	f.stakingSound()
 }
 
+// Arrived stake that the module has since undelegated is exempt from the
+// slash of its unbonding entries. The entries do not say which stake they
+// hold, so the exemption is spent on them in the order x/staking keeps
+// them, oldest first, and the later ones pay on the rest. Together they
+// pay the slash fraction of what the module held at the infraction.
+func TestUnbondingExemptionIsSpentOldestFirst(t *testing.T) {
+	f := three(t)
+	b := f.vals[1]
+	user := f.users[0]
+	infraction := f.ctx.BlockHeight() + 1 // B holds 10 LUNA of the pool
+	f.endBlock(time.Minute)
+	// 8 LUNA more arrive at B.
+	f.schedule(1, 3, 1)
+	f.boundary()
+	f.pages()
+	require.EqualValues(t, 18*luna, f.held(b))
+
+	// B loses its target and movement stops, so two closes draw from B.
+	params, err := f.k.Params.Get(f.ctx)
+	require.NoError(t, err)
+	params.MovementPageSize = 0
+	require.NoError(t, f.k.Params.Set(f.ctx, params))
+	f.schedule(1, 0, 1)
+	f.redeem(user, 7*luna)
+	f.boundary()
+	f.endBlock(time.Minute)
+	f.redeem(user, 7*luna)
+	f.boundary()
+	f.endBlock(time.Minute)
+	entries := func() []stakingtypes.UnbondingDelegationEntry {
+		ubd, err := f.app.StakingKeeper.GetUnbondingDelegation(f.ctx, f.k.DelegatorAddress(), b.addr)
+		require.NoError(t, err)
+		return ubd.Entries
+	}
+	require.Len(t, entries(), 2)
+	require.EqualValues(t, 7*luna, entries()[0].Balance.Int64())
+	require.EqualValues(t, 7*luna, entries()[1].Balance.Int64())
+	require.EqualValues(t, 4*luna, f.held(b))
+
+	// Of the 8 LUNA that arrived, the 4 still at B leave before the burn.
+	// The other 4 are in the entries: the first pays 5% of 3 LUNA and the
+	// second 5% of 7, which is 5% of the 10 LUNA that were there.
+	cost := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.EqualValues(t, 4*luna, cost.record.Sheltered.Int64())
+	require.EqualValues(t, 4*luna, cost.record.UnbondingExempt.Int64())
+	require.EqualValues(t, 6_850_000, entries()[0].Balance.Int64())
+	require.EqualValues(t, 6_650_000, entries()[1].Balance.Int64())
+	require.EqualValues(t, 500_000, cost.pool)
+	require.EqualValues(t, 500_000, cost.others)
+	require.Zero(t, f.held(b))
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
 // The reserve keeps enough delegated to pay the charge for a slash of the
 // size governance allows. A larger one finds the two limits of a charge:
 // the module's delegations elsewhere, and what is left of the entry. Past
