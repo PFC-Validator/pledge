@@ -23,6 +23,16 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v3
 
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: .go-version
+
+      # The Dockerfile resolves several modules from the locally patched
+      # copies in .deps, which scripts/prepare-deps materialises.
+      - name: Prepare the locally patched dependencies
+        run: scripts/prepare-deps
+
       # https://docs.docker.com/build/ci/github-actions/multi-platform/
       - name: Set up QEMU
         uses: docker/setup-qemu-action@v2
