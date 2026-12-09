@@ -52,6 +52,8 @@ var (
 	DepartedKey     = collections.NewPrefix(22)
 	ChargedKey      = collections.NewPrefix(23)
 	LocksKey        = collections.NewPrefix(24)
+	ArrivalsKey     = collections.NewPrefix(25)
+	ArrivalBasesKey = collections.NewPrefix(26)
 )
 
 // Triggers recorded on a settlement checkpoint.

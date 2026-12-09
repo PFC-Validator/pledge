@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"testing"
+	"time"
 
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -34,7 +35,10 @@ func TestModuleStakeDoesNotVote(t *testing.T) {
 	_, err = f.app.StakingKeeper.Delegate(f.ctx, bob, math.NewInt(5_000_000), stakingtypes.Unbonded, v, true)
 	require.NoError(t, err)
 
-	// A 10% slash leaves 9 from the operator, 9 from the module and 4.5 from bob.
+	// A 10% slash leaves 9 from the operator, 9 from the module and 4.5 from
+	// bob. The infraction comes a block after the deposit.
+	f.endBlock(time.Second)
+	f.endBlock(time.Second)
 	_, err = f.app.StakingKeeper.Slash(f.ctx, held.cons, f.ctx.BlockHeight()-1, 25, math.LegacyMustNewDecFromStr("0.1"))
 	require.NoError(t, err)
 	require.EqualValues(t, 9_000_000, f.backing())

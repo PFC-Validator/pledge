@@ -124,6 +124,16 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 			return err
 		}
 	}
+	for _, a := range g.Arrivals {
+		if err := k.Arrivals.Set(ctx, collections.Join(a.Validator, a.Height), a); err != nil {
+			return err
+		}
+	}
+	for _, b := range g.ArrivalBases {
+		if err := k.ArrivalBases.Set(ctx, b.Validator, b); err != nil {
+			return err
+		}
+	}
 	if err := k.OpenBatchID.Set(ctx, g.OpenBatchId); err != nil {
 		return err
 	}
@@ -236,6 +246,12 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 		return nil, err
 	}
 	if g.Flows, g.Departed, g.Locks, g.Charged, err = k.movementRecords(ctx); err != nil {
+		return nil, err
+	}
+	if g.Arrivals, err = values(ctx, k.Arrivals); err != nil {
+		return nil, err
+	}
+	if g.ArrivalBases, err = values(ctx, k.ArrivalBases); err != nil {
 		return nil, err
 	}
 	if g.OpenBatchId, err = k.OpenBatchID.Get(ctx); err != nil {

@@ -284,6 +284,8 @@ func TestSlashLowersBackingBeforeTheNextDeposit(t *testing.T) {
 	alice, bob := f.users[0], f.users[1]
 	f.activate(1)
 	f.mustDeposit(alice, 10_000_000)
+	// The infraction comes a block after the deposit, so the deposit is liable.
+	f.endBlock(time.Minute)
 	f.endBlock(time.Minute)
 	_, err := f.app.StakingKeeper.Slash(f.ctx, f.vals[0].cons, f.ctx.BlockHeight()-1, 20, math.LegacyMustNewDecFromStr("0.1"))
 	require.NoError(t, err)

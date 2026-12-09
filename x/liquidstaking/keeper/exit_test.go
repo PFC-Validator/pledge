@@ -87,8 +87,9 @@ func TestExitBatchUnderLossAndCompletionFailure(t *testing.T) {
 
 	// Slash the entry at the first validator by a quarter. Power zero leaves
 	// the validator's bonded tokens alone, so only unbonding entries pay.
+	// The infraction is in the block of the close, after the deposits.
 	f.endBlock(time.Hour)
-	_, err = f.app.StakingKeeper.Slash(f.ctx, a.cons, f.ctx.BlockHeight()-2, 0, math.LegacyMustNewDecFromStr("0.25"))
+	_, err = f.app.StakingKeeper.Slash(f.ctx, a.cons, f.ctx.BlockHeight()-1, 0, math.LegacyMustNewDecFromStr("0.25"))
 	require.NoError(t, err)
 	require.EqualValues(t, 1_200, f.backing(), "a slash of an unbonding entry reduces only its own batch")
 

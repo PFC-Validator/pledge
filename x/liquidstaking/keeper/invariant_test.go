@@ -56,6 +56,7 @@ func TestOrdinaryEventsDoNotPause(t *testing.T) {
 
 	// A slash is recorded by the staking hook and explains the lower value.
 	f.endBlock(time.Minute)
+	f.endBlock(time.Minute)
 	_, err = f.app.StakingKeeper.Slash(f.ctx, f.vals[0].cons, f.ctx.BlockHeight()-1, 20, math.LegacyMustNewDecFromStr("0.1"))
 	require.NoError(t, err)
 	// A deposit in the block of the slash passes its preflight.

@@ -408,48 +408,20 @@ func (k *Keeper) executeMove(
 		return moved, false, "nothing allowed by " + bound, nil
 	}
 
-	key := newDepartedKey(move.Source, ctx.BlockHeight(), state.Pages)
-	entry, err := k.Departed.Get(ctx, key)
-	switch {
-	case errors.Is(err, collections.ErrNotFound):
-		if uint32(entries) >= params.MaxDepartedEntries {
-			return moved, false, "the departed-entry limit is reached", nil
-		}
-		unbonding, err := k.staking.UnbondingTime(ctx)
-		if err != nil {
-			return moved, false, "", err
-		}
-		created = true
-		entry = types.DepartedEntry{
-			Validator: move.Source, CreationHeight: ctx.BlockHeight(), Sequence: state.Pages, CreationTime: now,
-			InitialBalance: math.ZeroInt(), RemainingBalance: math.ZeroInt(), ExpiryTime: now.Add(unbonding),
-		}
-	case err != nil:
-		return moved, false, "", err
-	}
-
-	shares, err := k.staking.ValidateUnbondAmount(ctx, k.delegator, src, amount)
+	// The page's moves from one source share a departed-stake entry.
+	has, err := k.Departed.Has(ctx, newDepartedKey(move.Source, ctx.BlockHeight(), state.Pages))
 	if err != nil {
 		return moved, false, "", err
 	}
+	if !has && uint32(entries) >= params.MaxDepartedEntries {
+		return moved, false, "the departed-entry limit is reached", nil
+	}
+	created = !has
 	if err := k.faultAt("move:redelegate"); err != nil {
 		return moved, false, "", err
 	}
-	moved, added, err := k.staking.InstantRedelegate(ctx, k.delegator, src, dst, shares)
-	if err != nil {
-		return moved, false, "", err
-	}
-	if err := k.recordShares(ctx, src, shares.Neg()); err != nil {
-		return moved, false, "", err
-	}
-	if err := k.recordShares(ctx, dst, added); err != nil {
-		return moved, false, "", err
-	}
-	if err := k.addFlow(ctx, src, math.ZeroInt(), moved); err != nil {
-		return moved, false, "", err
-	}
-	if err := k.addFlow(ctx, dst, moved, math.ZeroInt()); err != nil {
-		return moved, false, "", err
+	if moved, err = k.move(ctx, src, dst, amount, state.Pages); err != nil {
+		return math.ZeroInt(), false, "", err
 	}
 
 	// The stake is locked at the destination from the plan's cutoff.
@@ -466,15 +438,6 @@ func (k *Keeper) executeMove(
 		if err := k.Locks.Set(ctx, lockKey, lock); err != nil {
 			return moved, false, "", err
 		}
-	}
-
-	// The moved amount stays liable at the source for one unbonding period.
-	entry.InitialBalance, entry.RemainingBalance = entry.InitialBalance.Add(moved), entry.RemainingBalance.Add(moved)
-	if err := k.Departed.Set(ctx, key, entry); err != nil {
-		return moved, false, "", err
-	}
-	if err := k.adjust(ctx, func(a *types.Accounting) { a.DepartedStake = a.DepartedStake.Add(moved) }); err != nil {
-		return moved, false, "", err
 	}
 
 	// A redelegation changes neither backing nor supply, beyond the base

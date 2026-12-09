@@ -153,9 +153,37 @@ func (g GenesisState) validateMovement() error {
 		return bad("departed entries hold %s but the accounting records %s", departed, recorded)
 	}
 	for _, c := range g.Charged {
-		if unset(c.Charged, c.Burned) || c.Burned.GT(c.Charged) {
+		if unset(c.Charged, c.Burned, c.Arrived, c.Departed, c.Sheltered, c.Unsheltered, c.UnbondingExempt) || c.Burned.GT(c.Charged) {
 			return bad("charged infraction of %s at height %d has invalid amounts", c.Validator, c.InfractionHeight)
 		}
+	}
+	// A validator's arrival entries carry a running total that starts at
+	// its base and never falls.
+	bases := make(map[string]math.Int, len(g.ArrivalBases))
+	for _, b := range g.ArrivalBases {
+		if _, dup := bases[b.Validator]; dup || unset(b.Cumulative) || b.FloorHeight < 0 {
+			return bad("arrival base of %s is repeated or invalid", b.Validator)
+		}
+		bases[b.Validator] = b.Cumulative
+	}
+	type arrival struct {
+		height     int64
+		cumulative math.Int
+	}
+	last := make(map[string]arrival, len(bases))
+	for _, a := range g.Arrivals {
+		base, ok := bases[a.Validator]
+		if !ok || unset(a.Cumulative) {
+			return bad("arrival at %s height %d has no base or an invalid total", a.Validator, a.Height)
+		}
+		prev, seen := last[a.Validator]
+		if !seen {
+			prev = arrival{height: -1, cumulative: base}
+		}
+		if a.Height <= prev.height || a.Cumulative.LT(prev.cumulative) {
+			return bad("arrivals at %s are out of order at height %d", a.Validator, a.Height)
+		}
+		last[a.Validator] = arrival{a.Height, a.Cumulative}
 	}
 	for _, l := range g.Locks {
 		if unset(l.Amount) {

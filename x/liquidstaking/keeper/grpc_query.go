@@ -143,6 +143,28 @@ func (q queryServer) Targets(goCtx context.Context, _ *types.QueryTargetsRequest
 	return res, nil
 }
 
+func (q queryServer) Arrivals(goCtx context.Context, req *types.QueryArrivalsRequest) (*types.QueryArrivalsResponse, error) {
+	if req == nil {
+		return nil, status.Error(codes.InvalidArgument, "empty request")
+	}
+	if _, err := sdk.ValAddressFromBech32(req.Validator); err != nil {
+		return nil, status.Error(codes.InvalidArgument, "validator must be an operator address")
+	}
+	base, _, err := q.k.arrivalBase(goCtx, req.Validator)
+	if err != nil {
+		return nil, err
+	}
+	entries, page, err := query.CollectionPaginate(goCtx, q.k.Arrivals, req.Pagination,
+		func(_ collections.Pair[string, int64], e types.ArrivalEntry) (types.ArrivalEntry, error) {
+			return e, nil
+		},
+		query.WithCollectionPaginationPairPrefix[string, int64](req.Validator))
+	if err != nil {
+		return nil, err
+	}
+	return &types.QueryArrivalsResponse{Base: base, Entries: entries, Pagination: page}, nil
+}
+
 func (q queryServer) Movement(goCtx context.Context, _ *types.QueryMovementRequest) (*types.QueryMovementResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
 	res := &types.QueryMovementResponse{}

@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"errors"
+	stdmath "math"
 	"testing"
 	"time"
 
@@ -20,6 +21,18 @@ func (f *fixture) movement() *types.QueryMovementResponse {
 	res, err := keeper.NewQueryServerImpl(f.k).Movement(f.ctx, &types.QueryMovementRequest{})
 	require.NoError(f.t, err)
 	return res
+}
+
+// left returns the entries for stake that movement pages took from v, in
+// the order it left.
+func (f *fixture) left(v validator) []types.DepartedEntry {
+	var out []types.DepartedEntry
+	for _, e := range f.movement().Departed {
+		if e.Validator == v.addr.String() && e.Sequence != stdmath.MaxUint64 {
+			out = append(out, e)
+		}
+	}
+	return out
 }
 
 func (f *fixture) held(v validator) int64 { return f.k.Delegated(f.ctx, v.addr).Int64() }
@@ -170,16 +183,19 @@ func TestDepartedStakeIsBilledForASlash(t *testing.T) {
 	require.Equal(t, "10000000", slashed.String())
 
 	res := f.movement()
-	require.Equal(t, "100000000", res.Departed[0].RemainingBalance.String(), "stake that left before the infraction is not charged")
-	require.Equal(t, "95000000", res.Departed[1].RemainingBalance.String())
-	require.Equal(t, "195000000", res.DepartedStake.String())
+	require.Equal(t, "100000000", f.left(a)[0].RemainingBalance.String(), "stake that left before the infraction is not charged")
+	require.Equal(t, "95000000", f.left(a)[1].RemainingBalance.String())
 	require.Len(t, res.Charged, 1)
 	require.Equal(t, "5000000", res.Charged[0].Charged.String())
+	require.Equal(t, "100000000", res.Charged[0].Departed.String())
+	require.True(t, res.Charged[0].Arrived.IsZero())
 	require.InDelta(t, 5_000_000, res.Charged[0].Burned.Int64(), 2)
-	// The pool lost the 5 it was billed and its share of the 10 at A.
-	lost := backing - f.backing()
-	require.Greater(t, lost, int64(5_000_000))
-	require.Less(t, lost, int64(15_000_000))
+	// What was burned to pay left its validator without a native record
+	// too, so it is departed stake there.
+	require.InDelta(t, 200_000_000, res.DepartedStake.Int64(), 2)
+	// The pool had 200 at A at the infraction and lost 5% of it: the 5 it
+	// was billed and 5 of the 10 burned at A, where it still had 100.
+	require.InDelta(t, 10_000_000, backing-f.backing(), 3)
 	f.endBlock(time.Minute)
 	f.stakingSound()
 
@@ -187,10 +203,10 @@ func TestDepartedStakeIsBilledForASlash(t *testing.T) {
 	// same height is a different infraction.
 	_, err = f.app.StakingKeeper.SlashWithInfractionReason(f.ctx, a.cons, infraction, 300, fraction, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
 	require.NoError(t, err)
-	require.Equal(t, "95000000", f.movement().Departed[1].RemainingBalance.String())
+	require.Equal(t, "95000000", f.left(a)[1].RemainingBalance.String())
 	_, err = f.app.StakingKeeper.SlashWithInfractionReason(f.ctx, a.cons, infraction, 300, fraction, stakingtypes.Infraction_INFRACTION_DOWNTIME)
 	require.NoError(t, err)
-	require.Equal(t, "90000000", f.movement().Departed[1].RemainingBalance.String())
+	require.Equal(t, "90000000", f.left(a)[1].RemainingBalance.String())
 	require.Len(t, f.movement().Charged, 2)
 	f.endBlock(time.Minute)
 	f.stakingSound()
@@ -198,7 +214,7 @@ func TestDepartedStakeIsBilledForASlash(t *testing.T) {
 	// A bill that cannot be settled never stops the slash. Nothing of it is
 	// kept, the validator pays in full and the module pauses.
 	f.k.SetFault(func(p string) error {
-		if p == "departed:bill" {
+		if p == "settle:moved" {
 			return errors.New("injected")
 		}
 		return nil
@@ -207,9 +223,9 @@ func TestDepartedStakeIsBilledForASlash(t *testing.T) {
 	f.k.SetFault(nil)
 	require.NoError(t, err)
 	require.Equal(t, "15000000", slashed.String())
-	require.Equal(t, "90000000", f.movement().Departed[1].RemainingBalance.String())
+	require.Equal(t, "90000000", f.left(a)[1].RemainingBalance.String())
 	require.True(t, f.paused().Paused)
-	require.Contains(t, f.paused().Reason, "could not be billed")
+	require.Contains(t, f.paused().Reason, "could not be settled")
 }
 
 // The reserve keeps backing above the departed stake it may have to pay

@@ -277,6 +277,11 @@ func (k *Keeper) Hooks() Hooks { return Hooks{k} }
 // BeforeValidatorSlashed never fails: an error here would stop the slash.
 func (h Hooks) BeforeValidatorSlashed(ctx context.Context, valAddr sdk.ValAddress, _ math.LegacyDec) error {
 	key := valAddr.String()
+	// Stake that arrived before this slash is smaller than its record now.
+	// Only arrivals after this block count toward later settlements.
+	if err := h.k.raiseArrivalFloor(ctx, key, sdk.UnwrapSDKContext(ctx).BlockHeight()+1); err != nil {
+		h.k.Logger(ctx).Error("cannot raise the arrival floor", "validator", key, "error", err)
+	}
 	if has, err := h.k.Positions.Has(ctx, key); err != nil || !has {
 		return nil
 	}

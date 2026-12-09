@@ -30,4 +30,6 @@ message GenesisState {
   repeated DepartedEntry departed = 19 [(gogoproto.nullable) = false];
   repeated ChargedInfraction charged = 20 [(gogoproto.nullable) = false];
   repeated StakeLock locks = 21 [(gogoproto.nullable) = false];
+  repeated ArrivalEntry arrivals = 22 [(gogoproto.nullable) = false];
+  repeated ArrivalBase arrival_bases = 23 [(gogoproto.nullable) = false];
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Redelegate module stake on a disposable node and let a downtime slash bill the stake that left."""
+"""Redelegate module stake on a disposable node while a downtime slash lands, and check who paid for it."""
 import argparse
 import base64
 import hashlib
@@ -173,39 +173,53 @@ def trial(home, idle):
         assert not pool.get("pause", {}).get("paused"), pool
         assert query("bank", "total-supply-of", "uxluna")["amount"]["amount"] == supply
 
-        # One charge, for the source. A downtime slash runs two blocks after
-        # its infraction height, so the stake that left the source in those
-        # two blocks pays 1% of what left. Stake that left earlier pays
-        # nothing, and so does stake that left any validator after the slash,
-        # which it had already paid where it was.
-        assert len(charged) == 1 and charged[0]["validator"] == source, charged
-        infraction = int(charged[0]["infraction_height"])
-        billed = 0
-        for entry in movement["departed"]:
-            initial, remaining = int(entry["initial_balance"]), int(entry["remaining_balance"])
-            liable = entry["validator"] == source and infraction <= int(entry["creation_height"]) < infraction + 2
-            expect = initial // 100 if liable else 0
-            assert initial - remaining == expect, (infraction, entry)
-            billed += expect
-        assert billed > 0 and int(charged[0]["charged"]) == billed, (billed, charged)
-        assert abs(int(charged[0]["burned"]) - billed) <= len(operators), charged
+        # Every idle validator was slashed for the same infraction height,
+        # two blocks before the slash. The liability belongs to the stake
+        # that was at each validator at that height, read here from the
+        # state of the block before it.
+        records = {c["validator"]: c for c in movement.get("charged", [])}
+        assert source in records, records.keys()
+        infraction = int(records[source]["infraction_height"])
+        assert all(int(c["infraction_height"]) == infraction for c in records.values()), records
+        rows = query("staking", "delegations", delegator, "--page-limit", "200",
+                     "--height", str(infraction - 1))["delegation_responses"]
+        at_infraction = {row["delegation"]["validator_address"]: int(row["balance"]["amount"]) for row in rows}
+        owed = sum(amount // 100 for validator, amount in at_infraction.items() if validator != operators[0])
+
+        # The stake that left the source in those two blocks is charged,
+        # less what arrived there in the meantime, and the charge is burned.
+        mine = records[source]
+        net = max(0, int(mine["departed"]) - int(mine["arrived"]))
+        assert int(mine["departed"]) > 0 and abs(int(mine["charged"]) - net // 100) <= len(movement["departed"]), mine
+        assert abs(int(mine["burned"]) - int(mine["charged"])) <= len(operators), mine
+        # The stake that reached other validators in those two blocks was
+        # moved on before their tokens were burned.
+        sheltered = sum(int(c["sheltered"]) for c in records.values())
+        assert sheltered > 0 and all(int(c["unsheltered"]) == 0 for c in records.values()), records
         assert int(movement["departed_stake"]) == sum(int(e["remaining_balance"]) for e in movement["departed"])
 
-        # Stake kept moving off the jailed source, and the pool lost only
-        # the slashes: 1% of what was at an idle validator or had just left
-        # one. x/staking sizes a slash from the power at the infraction and
-        # takes it from every current delegator, so the stake that reached
-        # two validators in the last two blocks also carries part of the 1%
-        # their own delegators owed.
+        # The pool lost 1% of what it had at the idle validators at the
+        # infraction. A slash is sized from whole units of consensus power,
+        # so each validator's can fall short by up to 1% of one LUNA.
         positions = held()
-        moved = int(movement["movement"]["moved"])
         lost = deposit - int(pool["backing"])
-        assert billed <= lost <= deposit // 100 + 2 * (idle_stake // 100) + 2 * len(operators), (lost, pool)
+        slack = idle * 10_000 + 5_000
+        assert owed - slack <= lost <= owed + 5_000, (owed, lost, pool)
+        # Each idle validator's own delegator paid 1% of its stake, whether
+        # or not module stake had just arrived there.
+        rows = query("staking", "delegations", wallet, "--page-limit", "200")["delegation_responses"]
+        outside = {row["delegation"]["validator_address"]: int(row["balance"]["amount"]) for row in rows}
+        paid = [idle_stake - outside[o] for o in operators[1:]]
+        assert all(idle_stake // 100 - 10_000 <= p <= idle_stake // 100 + 2 for p in paid), sorted(paid)
         return {"validators": len(operators), "slash_height": slashed_at, "infraction_height": infraction,
-                "departed_entries": len(movement["departed"]), "billed_uluna": billed,
-                "burned_uluna": int(charged[0]["burned"]), "positions": len(positions),
-                "left_at_source": positions.get(source, 0), "moved_this_epoch": moved,
-                "backing": int(pool["backing"]), "lost_uluna": lost,
+                "pool_at_idle_validators_at_infraction": sum(at_infraction.values()) - at_infraction.get(operators[0], 0),
+                "owed_uluna": owed, "lost_uluna": lost,
+                "source_departed": int(mine["departed"]), "source_arrived": int(mine["arrived"]),
+                "charged_uluna": int(mine["charged"]), "burned_uluna": int(mine["burned"]),
+                "sheltered_uluna": sheltered, "settlements": len(records),
+                "others_paid_min": min(paid), "others_paid_max": max(paid),
+                "departed_entries": len(movement["departed"]), "positions": len(positions),
+                "left_at_source": positions.get(source, 0), "backing": int(pool["backing"]),
                 "reserve_required": int(movement["reserve_required"])}
     finally:
         if proc.poll() is None:

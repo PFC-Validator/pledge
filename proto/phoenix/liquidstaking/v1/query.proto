@@ -52,6 +52,11 @@ service Query {
   rpc Movement(QueryMovementRequest) returns (QueryMovementResponse) {
     option (google.api.http).get = "/phoenix/liquidstaking/v1/movement";
   }
+
+  // Arrivals returns the record of stake the module added to one validator.
+  rpc Arrivals(QueryArrivalsRequest) returns (QueryArrivalsResponse) {
+    option (google.api.http).get = "/phoenix/liquidstaking/v1/arrivals/{validator}";
+  }
 }
 
 // QueryParamsRequest is the request for Query/Params.
@@ -232,6 +237,19 @@ message QueryCheckpointsRequest {
 message QueryCheckpointsResponse {
   repeated Checkpoint checkpoints = 1 [(gogoproto.nullable) = false];
   cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryArrivalsRequest is the request for Query/Arrivals.
+message QueryArrivalsRequest {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryArrivalsResponse is the response for Query/Arrivals.
+message QueryArrivalsResponse {
+  ArrivalBase base = 1 [(gogoproto.nullable) = false];
+  repeated ArrivalEntry entries = 2 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 3;
 }
 
 // QueryMovementRequest is the request for Query/Movement.

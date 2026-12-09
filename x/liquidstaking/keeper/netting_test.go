@@ -1,0 +1,377 @@
+package keeper_test
+
+import (
+	"fmt"
+	"math/rand"
+	"sort"
+	"testing"
+	"time"
+
+	"cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
+	"github.com/stretchr/testify/require"
+
+	"github.com/terra-money/core/v2/x/liquidstaking/keeper"
+	"github.com/terra-money/core/v2/x/liquidstaking/types"
+)
+
+const luna = 1_000_000
+
+// outside is what the validator's operator holds there, the only stake at
+// the fixture's validators that is not the module's.
+func (f *fixture) outside(v validator) int64 {
+	d, err := f.app.StakingKeeper.GetDelegation(f.ctx, sdk.AccAddress(v.addr), v.addr)
+	require.NoError(f.t, err)
+	val, err := f.app.StakingKeeper.GetValidator(f.ctx, v.addr)
+	require.NoError(f.t, err)
+	return val.TokensFromShares(d.Shares).TruncateInt64()
+}
+
+// unbonding is the balance of the module's unbonding entries at v.
+func (f *fixture) unbonding(v validator) int64 {
+	ubd, err := f.app.StakingKeeper.GetUnbondingDelegation(f.ctx, f.k.DelegatorAddress(), v.addr)
+	if err != nil {
+		return 0
+	}
+	total := int64(0)
+	for _, e := range ubd.Entries {
+		total += e.Balance.Int64()
+	}
+	return total
+}
+
+func (f *fixture) arrivals(v validator) *types.QueryArrivalsResponse {
+	res, err := keeper.NewQueryServerImpl(f.k).Arrivals(f.ctx, &types.QueryArrivalsRequest{Validator: v.addr.String()})
+	require.NoError(f.t, err)
+	return res
+}
+
+// pages runs blocks until the movement plan is finished.
+func (f *fixture) pages() {
+	for i := 0; i < 50; i++ {
+		m := f.movement().Movement
+		if int(m.Cursor) >= len(m.Moves) {
+			return
+		}
+		f.endBlock(time.Minute)
+	}
+	f.t.Fatal("the movement plan did not finish")
+}
+
+// rebalance activates a weight table and lets the module move to it.
+func (f *fixture) rebalance(weights ...uint64) {
+	f.schedule(weights...)
+	f.boundary()
+	f.pages()
+}
+
+// slashed is what one slash cost each side.
+type slashed struct {
+	pool, others int64
+	record       types.ChargedInfraction
+}
+
+// slash slashes v by 5% for an infraction at height, at which the module
+// held pool there and its operator held others. It returns what each side
+// lost: the pool in backing and in its unbonding entries at v.
+func (f *fixture) slash(v validator, height, pool, others int64, reason stakingtypes.Infraction) slashed {
+	f.t.Helper()
+	backing, entries, outside := f.backing(), f.unbonding(v), f.outside(v)
+	before := len(f.movement().Charged)
+	_, err := f.app.StakingKeeper.SlashWithInfractionReason(
+		f.ctx, v.cons, height, (pool+others)/luna, math.LegacyMustNewDecFromStr("0.05"), reason)
+	require.NoError(f.t, err)
+	out := slashed{pool: backing - f.backing() + entries - f.unbonding(v), others: outside - f.outside(v)}
+	for _, c := range f.movement().Charged {
+		if c.Validator == v.addr.String() && c.InfractionHeight == height && c.Reason == int32(reason) {
+			out.record = c
+		}
+	}
+	require.LessOrEqual(f.t, len(f.movement().Charged), before+1)
+	return out
+}
+
+// three starts with 10 LUNA of module stake at each of three validators
+// that hold 10 LUNA of their own, with redelegation on and no cooldown.
+func three(t *testing.T) *fixture {
+	f := concentrated(t, moving(func(p *types.Params) { p.ModuleRedelegationCooldown = 0 }))
+	f.boundary()
+	f.pages()
+	f.endBlock(time.Minute)
+	for _, v := range f.vals {
+		require.EqualValues(t, 10*luna, f.held(v))
+	}
+	return f
+}
+
+// Stake that reaches a validator after its infraction was not there to
+// commit it. It leaves before the validator's tokens are burned, the pool
+// loses nothing, and the validator's own delegators pay what they owed.
+func TestArrivedStakeIsShelteredFromASlash(t *testing.T) {
+	f := concentrated(t, moving(nil))
+	b := f.vals[1]
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight() // the pool has nothing at B yet
+	f.boundary()
+	f.pages()
+	require.EqualValues(t, 10*luna, f.held(b))
+	require.Equal(t, "10000000", f.arrivals(b).Entries[0].Cumulative.String())
+
+	cost := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.InDelta(t, 0, cost.pool, 3)
+	require.EqualValues(t, 500_000, cost.others)
+	require.Zero(t, f.held(b), "the arrived stake left before the burn")
+	require.InDelta(t, 30*luna, f.backing(), 3)
+	require.Equal(t, "10000000", cost.record.Arrived.String())
+	require.InDelta(t, 10*luna, cost.record.Sheltered.Int64(), 2)
+	require.True(t, cost.record.Charged.IsZero())
+	require.True(t, cost.record.Unsheltered.IsZero())
+	f.endBlock(time.Minute)
+	f.stakingSound()
+
+	// The stake that left is recorded as departed, so it stays liable at B
+	// for an infraction committed while it was there.
+	require.NotEmpty(t, f.movement().Departed)
+	exported, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, exported.Validate())
+	require.NotEmpty(t, exported.Arrivals)
+	require.Len(t, exported.ArrivalBases, 3)
+}
+
+// Stake that came and went again after the infraction is not charged.
+func TestTransitStakeIsNotCharged(t *testing.T) {
+	f := concentrated(t, moving(func(p *types.Params) { p.ModuleRedelegationCooldown = 0 }))
+	b := f.vals[1]
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight()
+	f.boundary()
+	f.pages()
+	require.EqualValues(t, 10*luna, f.held(b))
+	f.rebalance(1, 0, 1)
+	require.Zero(t, f.held(b))
+
+	cost := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.InDelta(t, 0, cost.pool, 3)
+	require.EqualValues(t, 500_000, cost.others)
+	require.Equal(t, "10000000", cost.record.Arrived.String())
+	require.Equal(t, "10000000", cost.record.Departed.String())
+	require.True(t, cost.record.Charged.IsZero())
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
+// The pool pays for what it had at the validator at the infraction, however
+// much has arrived and left since.
+func TestLiabilityFollowsStakeAtTheInfraction(t *testing.T) {
+	t.Run("more left than arrived: the difference is charged", func(t *testing.T) {
+		f := three(t)
+		b := f.vals[1]
+		infraction := f.ctx.BlockHeight() + 1
+		f.endBlock(time.Minute)
+		f.rebalance(1, 4, 1) // 10 arrives at B
+		require.EqualValues(t, 20*luna, f.held(b))
+		f.rebalance(1, 0, 1) // 20 leaves
+		require.Zero(t, f.held(b))
+
+		cost := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+		require.InDelta(t, 500_000, cost.pool, 3)
+		require.InDelta(t, 500_000, cost.others, 1)
+		require.Equal(t, "10000000", cost.record.Arrived.String())
+		require.Equal(t, "20000000", cost.record.Departed.String())
+		require.Equal(t, "500000", cost.record.Charged.String())
+		f.endBlock(time.Minute)
+		f.stakingSound()
+	})
+
+	t.Run("more arrived than left: the difference is sheltered", func(t *testing.T) {
+		f := three(t)
+		b := f.vals[1]
+		infraction := f.ctx.BlockHeight() + 1
+		f.endBlock(time.Minute)
+		f.rebalance(1, 4, 1)
+		require.EqualValues(t, 20*luna, f.held(b))
+
+		cost := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+		require.InDelta(t, 500_000, cost.pool, 3)
+		require.InDelta(t, 500_000, cost.others, 1)
+		require.InDelta(t, 10*luna, cost.record.Sheltered.Int64(), 2)
+		require.InDelta(t, 9_500_000, f.held(b), 3)
+		f.endBlock(time.Minute)
+		f.stakingSound()
+
+		// After a slash, earlier arrivals no longer count: their recorded
+		// amounts are larger than the stake they brought.
+		f.endBlock(time.Minute)
+		again := f.slash(b, infraction, 0, 0, stakingtypes.Infraction_INFRACTION_DOWNTIME)
+		require.True(t, again.record.Arrived.IsZero())
+		require.True(t, again.record.Sheltered.IsZero())
+	})
+
+	t.Run("arrived stake that was undelegated is not slashed in its entry", func(t *testing.T) {
+		f := concentrated(t, moving(func(p *types.Params) { p.ModuleRedelegationCooldown = 0 }))
+		b := f.vals[1]
+		f.endBlock(time.Minute)
+		infraction := f.ctx.BlockHeight()
+		f.boundary()
+		f.pages()
+		// B loses its target and an exit is queued: the close draws it from B.
+		f.schedule(1, 0, 1)
+		f.redeem(f.users[0], 6*luna)
+		f.boundary()
+		f.pages()
+		require.Zero(t, f.held(b))
+		require.EqualValues(t, 6*luna, f.unbonding(b))
+
+		cost := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+		require.InDelta(t, 0, cost.pool, 3)
+		require.EqualValues(t, 500_000, cost.others)
+		require.EqualValues(t, 6*luna, f.unbonding(b), "the entry holds stake that arrived after the infraction")
+		require.Equal(t, "6000000", cost.record.UnbondingExempt.String())
+		f.endBlock(time.Minute)
+		f.stakingSound()
+	})
+
+	t.Run("an entry of stake that was there is slashed as before", func(t *testing.T) {
+		f := three(t)
+		b := f.vals[1]
+		infraction := f.ctx.BlockHeight() + 1
+		f.endBlock(time.Minute)
+		f.schedule(1, 0, 1)
+		f.redeem(f.users[0], 6*luna)
+		f.boundary()
+		f.pages()
+		require.EqualValues(t, 6*luna, f.unbonding(b))
+
+		cost := f.slash(b, infraction, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+		require.InDelta(t, 500_000, cost.pool, 3)
+		require.InDelta(t, 500_000, cost.others, 1)
+		require.EqualValues(t, 5_700_000, f.unbonding(b))
+		require.True(t, cost.record.UnbondingExempt.IsZero())
+		f.endBlock(time.Minute)
+		f.stakingSound()
+	})
+}
+
+// When no other validator can take the arrived stake, it stays and shares
+// the slash as any delegator would. The slash is not held up and the module
+// does not pause.
+func TestArrivedStakeWithNowhereToGo(t *testing.T) {
+	f := newFixture(t, 2, 10*luna, moving(nil))
+	a, b := f.vals[0], f.vals[1]
+	f.activate(1, 0)
+	f.mustDeposit(f.users[0], 20*luna)
+	f.endBlock(time.Minute)
+	infraction := f.ctx.BlockHeight()
+	f.rebalance(0, 1)
+	require.Zero(t, f.held(a))
+
+	cost := f.slash(b, infraction, 0, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.Equal(t, "20000000", cost.record.Unsheltered.String())
+	require.True(t, cost.record.Sheltered.IsZero())
+	require.InDelta(t, 500_000, cost.pool+cost.others, 3)
+	require.Greater(t, cost.pool, int64(300_000))
+	require.False(t, f.paused().Paused)
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
+// A validator's arrival entries are bounded by time: each new arrival
+// removes expired entries and carries their total in the base.
+func TestArrivalEntriesExpire(t *testing.T) {
+	f := newFixture(t, 1, 10*luna, func(p *types.Params) { p.MaxEpochMintBps = 0 })
+	v := f.vals[0]
+	f.activate(1)
+	require.NoError(t, f.s.FundAcc(f.users[0], sdk.NewCoins(sdk.NewInt64Coin(bond, 100*luna))))
+	for i := 0; i < 12; i++ {
+		f.mustDeposit(f.users[0], luna)
+		f.endBlock(4 * 24 * time.Hour)
+	}
+	res := f.arrivals(v)
+	// Entries live for 21 days and one arrives every 4, so at most 6 are
+	// live, plus what the last arrivals have not yet removed.
+	require.LessOrEqual(t, len(res.Entries), 7)
+	require.True(t, res.Base.Cumulative.IsPositive())
+	require.Equal(t, "12000000", res.Entries[len(res.Entries)-1].Cumulative.String())
+	require.Equal(t, res.Entries[0].Cumulative.SubRaw(luna).String(), res.Base.Cumulative.String())
+}
+
+// Random deposits, policy changes and moves, then a slash for a random
+// recent infraction. Whatever happened in between, the validator's own
+// delegators pay their share and no more, and the pool pays for what it
+// had there at the infraction.
+func TestSlashAttributionUnderRandomMovement(t *testing.T) {
+	const tolerance = 50_000 + 10 // 5% of the LUNA a power rounds away
+	for seed := int64(1); seed <= 24; seed++ {
+		t.Run(fmt.Sprint("seed ", seed), func(t *testing.T) {
+			r := rand.New(rand.NewSource(seed))
+			f := newFixture(t, 4, 10*luna, moving(func(p *types.Params) {
+				p.MovementPageSize, p.ModuleRedelegationCooldown, p.MaxEpochMintBps = 2, 0, 0
+			}))
+			require.NoError(t, f.s.FundAcc(f.users[0], sdk.NewCoins(sdk.NewInt64Coin(bond, 10_000*luna))))
+			f.activate(1, 1, 1, 1)
+			f.mustDeposit(f.users[0], 40*luna)
+
+			// held[h] is the module's stake at each validator after
+			// everything that happened at height h.
+			held := map[int64][]int64{}
+			times := map[int64]time.Time{}
+			record := func() {
+				row := make([]int64, len(f.vals))
+				for i, v := range f.vals {
+					row[i] = f.held(v)
+				}
+				held[f.ctx.BlockHeight()], times[f.ctx.BlockHeight()] = row, f.ctx.BlockTime()
+			}
+			for step := 0; step < 40; step++ {
+				switch r.Intn(5) {
+				case 0, 1:
+					f.mustDeposit(f.users[0], int64(1+r.Intn(20))*luna)
+				case 2:
+					weights := make([]uint64, len(f.vals))
+					for i := range weights {
+						weights[i] = uint64(r.Intn(4))
+					}
+					weights[r.Intn(len(weights))]++
+					f.schedule(weights...)
+					record()
+					f.boundary()
+					continue
+				}
+				record()
+				f.endBlock(time.Duration(1+r.Intn(600)) * time.Second)
+			}
+			record()
+			f.endBlock(time.Minute)
+			require.False(t, f.paused().Paused, f.paused().Reason)
+
+			// An infraction no older than the evidence could be.
+			now := f.ctx.BlockHeight()
+			var recent []int64
+			for h := range held {
+				if h+1 < now && f.ctx.BlockTime().Sub(times[h]) < 15*24*time.Hour {
+					recent = append(recent, h+1)
+				}
+			}
+			require.NotEmpty(t, recent)
+			sort.Slice(recent, func(a, b int) bool { return recent[a] < recent[b] })
+			infraction := recent[r.Intn(len(recent))]
+			i := r.Intn(len(f.vals))
+			v, pool := f.vals[i], held[infraction-1][i]
+
+			cost := f.slash(v, infraction, pool, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+			require.LessOrEqual(t, cost.others, int64(500_000+3), "the validator's own delegators paid more than their share")
+			if cost.record.Validator == "" || cost.record.Unsheltered.IsZero() {
+				require.InDelta(t, pool/20, cost.pool, tolerance, "infraction %d of %d: %+v", infraction, now, cost.record)
+				require.InDelta(t, 500_000, cost.others, tolerance)
+			}
+			require.False(t, f.paused().Paused, f.paused().Reason)
+			t.Logf("infraction %d of %d, pool had %d: arrived %s departed %s charged %s sheltered %s unsheltered %s; pool lost %d, others %d",
+				infraction, now, pool, cost.record.Arrived, cost.record.Departed, cost.record.Charged,
+				cost.record.Sheltered, cost.record.Unsheltered, cost.pool, cost.others)
+			f.endBlock(time.Minute)
+			f.stakingSound()
+		})
+	}
+}

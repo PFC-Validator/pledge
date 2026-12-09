@@ -174,6 +174,15 @@ func NewQueryCmd() *cobra.Command {
 			return q.Checkpoints(cmd.Context(), &types.QueryCheckpointsRequest{Pagination: page})
 		})
 	flags.AddPaginationFlagsToCmd(checkpoints, "checkpoints")
+	arrivals := queryCmd("arrivals [validator]", "List the stake the module added to a validator, as running totals by height", cobra.ExactArgs(1),
+		func(_ client.Context, cmd *cobra.Command, q types.QueryClient, args []string) (proto.Message, error) {
+			page, err := client.ReadPageRequest(cmd.Flags())
+			if err != nil {
+				return nil, err
+			}
+			return q.Arrivals(cmd.Context(), &types.QueryArrivalsRequest{Validator: args[0], Pagination: page})
+		})
+	flags.AddPaginationFlagsToCmd(arrivals, "arrivals")
 	root.AddCommand(
 		queryCmd("params", "Show the governed limits", cobra.NoArgs,
 			func(_ client.Context, cmd *cobra.Command, q types.QueryClient, _ []string) (proto.Message, error) {
@@ -203,7 +212,7 @@ func NewQueryCmd() *cobra.Command {
 				}
 				return q.Batch(cmd.Context(), &types.QueryBatchRequest{Id: id})
 			}),
-		batches, redemptions, checkpoints,
+		batches, redemptions, checkpoints, arrivals,
 		queryCmd("movement", "Show the redelegation plan, the epoch's flows, departed stake and the reserve", cobra.NoArgs,
 			func(_ client.Context, cmd *cobra.Command, q types.QueryClient, _ []string) (proto.Message, error) {
 				return q.Movement(cmd.Context(), &types.QueryMovementRequest{})

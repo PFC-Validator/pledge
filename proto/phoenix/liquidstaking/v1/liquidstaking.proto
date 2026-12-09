@@ -488,6 +488,68 @@ message ChargedInfraction {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // arrived and departed are what the module had added to the validator and
+  // moved away from it since the infraction. Only the stake that was there
+  // at the infraction is liable, so the two are netted.
+  string arrived = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string departed = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // sheltered is arrived stake still at the validator that was moved away
+  // before the validator's tokens were burned. unsheltered is arrived stake
+  // no other validator could take, which shared the slash.
+  string sheltered = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string unsheltered = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // unbonding_exempt is arrived stake that had since been undelegated and
+  // was left out of the slash of the module's unbonding entries.
+  string unbonding_exempt = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// ArrivalEntry records that the module added stake to a validator in a
+// block, by deposit, compounding or redelegation. cumulative is everything
+// the module has added to the validator through that block, so the amount
+// added since any height is the difference of two entries.
+message ArrivalEntry {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  int64 height = 2;
+  string cumulative = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  google.protobuf.Timestamp expiry_time = 4 [(gogoproto.stdtime) = true, (gogoproto.nullable) = false];
+}
+
+// ArrivalBase is where a validator's arrival entries start. cumulative is
+// the total at the last entry removed after it expired. Arrivals before
+// floor_height are not counted: the validator was slashed after them, so
+// their recorded amounts no longer match the stake.
+message ArrivalBase {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  string cumulative = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 floor_height = 3;
 }
 
 // StakeLock is stake a validator received by module redelegation that may

@@ -85,6 +85,9 @@ func (k *Keeper) delegate(ctx context.Context, plan []allocation) error {
 		if err := k.addFlow(ctx, a.addr, a.amount, math.ZeroInt()); err != nil {
 			return err
 		}
+		if err := k.addArrival(ctx, a.addr, a.amount); err != nil {
+			return err
+		}
 	}
 	return nil
 }

@@ -47,14 +47,20 @@ type Keeper struct {
 	// to and redelegated from each validator this epoch. Departed entries
 	// keep moved stake liable at its source, Charged marks slashes already
 	// billed to them, and Locks hold moved stake inside the cooldown.
-	Movement    collections.Item[types.MovementState]
-	Flows       collections.Map[string, types.ValidatorFlow]
-	Departed    collections.Map[collections.Pair[string, collections.Pair[int64, uint64]], types.DepartedEntry]
-	Charged     collections.Map[collections.Pair[string, collections.Pair[int64, int64]], types.ChargedInfraction]
-	Locks       collections.Map[collections.Pair[string, int64], types.StakeLock]
-	OpenBatchID collections.Item[uint64]
-	Revisions   collections.Map[uint64, types.PolicyRevision]
-	Batches     collections.Map[uint64, types.Batch]
+	Movement collections.Item[types.MovementState]
+	Flows    collections.Map[string, types.ValidatorFlow]
+	Departed collections.Map[collections.Pair[string, collections.Pair[int64, uint64]], types.DepartedEntry]
+	Charged  collections.Map[collections.Pair[string, collections.Pair[int64, int64]], types.ChargedInfraction]
+	Locks    collections.Map[collections.Pair[string, int64], types.StakeLock]
+	// Arrivals record, by validator and height, the running total of stake
+	// the module added there. ArrivalBases hold each validator's total at
+	// the last entry removed and the height before which arrivals no longer
+	// count.
+	Arrivals     collections.Map[collections.Pair[string, int64], types.ArrivalEntry]
+	ArrivalBases collections.Map[string, types.ArrivalBase]
+	OpenBatchID  collections.Item[uint64]
+	Revisions    collections.Map[uint64, types.PolicyRevision]
+	Batches      collections.Map[uint64, types.Batch]
 	// Records are keyed by batch and raw recipient bytes, so iterating one
 	// batch visits recipients in canonical address order.
 	Records    collections.Map[collections.Pair[uint64, []byte], types.RedemptionRecord]
@@ -116,6 +122,8 @@ func NewKeeper(
 	k.Charged = collections.NewMap(sb, types.ChargedKey, "charged",
 		collections.PairKeyCodec(collections.StringKey, collections.PairKeyCodec(collections.Int64Key, collections.Int64Key)), codec.CollValue[types.ChargedInfraction](cdc))
 	k.Locks = collections.NewMap(sb, types.LocksKey, "locks", collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.StakeLock](cdc))
+	k.Arrivals = collections.NewMap(sb, types.ArrivalsKey, "arrivals", collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.ArrivalEntry](cdc))
+	k.ArrivalBases = collections.NewMap(sb, types.ArrivalBasesKey, "arrival_bases", collections.StringKey, codec.CollValue[types.ArrivalBase](cdc))
 	schema, err := sb.Build()
 	if err != nil {
 		panic(err)
