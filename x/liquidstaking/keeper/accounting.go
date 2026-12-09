@@ -131,7 +131,12 @@ func (k *Keeper) checkInvariants(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if rate.LT(pos.Rate) {
+		// x/staking rounds shares at the eighteenth decimal, so at a
+		// validator that was once slashed any delegation can move the
+		// tokens per share by that much, and a position emptied to dust
+		// can lose all of it. Only a fall worth more than one unit of the
+		// position is a loss.
+		if rate.LT(pos.Rate) && pos.Rate.Sub(rate).Mul(d.Shares).GT(math.LegacyOneDec()) {
 			slashed, err := k.Slashed.Has(ctx, d.ValidatorAddress)
 			if err != nil {
 				return err
