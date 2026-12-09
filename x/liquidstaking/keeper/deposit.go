@@ -66,6 +66,10 @@ func (k *Keeper) Deposit(
 	}
 	hash := requestHash(signer, recipient, amount, minShares, deadline)
 	opKey := collections.Join([]byte(signer), operationID)
+	// A missing record does not prove the request is new: pruneOperationsPage
+	// removes a record once its deadline is operation_retention_blocks in the
+	// past. The deadline check below then refuses the repeat, which is why
+	// that cutoff must never run ahead of the deadline.
 	if prior, err := k.Operations.Get(ctx, opKey); err == nil {
 		if !bytes.Equal(prior.RequestHash, hash) {
 			return zero, zero, types.ErrOperationConflict
