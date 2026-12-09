@@ -8,11 +8,15 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
+
+sys.dont_write_bytecode = True
+import xluna_audit  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
@@ -219,7 +223,13 @@ def trial(home, idle):
         outside = {row["delegation"]["validator_address"]: int(row["balance"]["amount"]) for row in rows}
         paid = [idle_stake - outside[o] for o in operators[1:]]
         assert all(idle_stake // 100 - 10_000 <= p <= idle_stake // 100 + 2 for p in paid), sorted(paid)
-        return {"validators": len(operators), "slash_height": slashed_at, "infraction_height": infraction,
+        # An outside check of every block: conservation, each slash,
+        # third parties, accounting and liveness.
+        audit = xluna_audit.Auditor(binary, endpoint).audit(2, height())
+        assert not audit["violations"], audit["violations"]
+        assert len(audit["slashes"]) == idle, len(audit["slashes"])
+        return {"audited_blocks": audit["blocks"], "audited_slashes": len(audit["slashes"]),
+                "validators": len(operators), "slash_height": slashed_at, "infraction_height": infraction,
                 "pool_at_idle_validators_at_infraction": sum(at_infraction.values()) - at_infraction.get(operators[0], 0),
                 "owed_uluna": owed, "lost_uluna": lost,
                 "moves_in_the_block_that_fixed_the_power": on_the_line,

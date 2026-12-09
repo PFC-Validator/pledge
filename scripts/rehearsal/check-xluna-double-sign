@@ -28,11 +28,15 @@ import re
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from pathlib import Path
 from urllib.error import URLError
 from urllib.request import urlopen
+
+sys.dont_write_bytecode = True
+import xluna_audit  # noqa: E402
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("binary", type=Path)
@@ -315,7 +319,13 @@ def trial(home):
         assert int(movement["departed_stake"]) == sum(int(e["remaining_balance"]) for e in movement["departed"])
         total_owed = sum(c["pool_owed"] for c in cases)
         total_lost = sum(c["pool_lost"] for c in cases)
-        return {"validators": len(operators), "cases": cases, "pool_owed_total": total_owed,
+        # An outside check of every block: conservation, each slash,
+        # third parties, accounting and liveness.
+        audit = xluna_audit.Auditor(binary, endpoint).audit(2, height())
+        assert not audit["violations"], audit["violations"]
+        assert len(audit["slashes"]) == len(cases), audit["slashes"]
+        return {"audited_blocks": audit["blocks"], "audit_warnings": audit["warnings"],
+                "validators": len(operators), "cases": cases, "pool_owed_total": total_owed,
                 "pool_lost_total": total_lost, "backing": int(pool["backing"]),
                 "departed_entries": len(movement["departed"]), "reserve_required": int(movement["reserve_required"])}
     finally:
