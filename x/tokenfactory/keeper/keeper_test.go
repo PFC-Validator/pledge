@@ -47,9 +47,6 @@ func (s *KeeperTestSuite) SetupTest() {
 }
 
 func (s *KeeperTestSuite) TestCreateModuleAccount() {
-	// setup new next account number
-	nextAccountNumber := s.App.Keepers.AccountKeeper.NextAccountNumber(s.Ctx)
-
 	// ensure module account was removed
 	s.Ctx = s.App.NewContextLegacy(true, tmproto.Header{Time: time.Now()})
 	tokenfactoryModuleAccount := s.App.Keepers.AccountKeeper.GetAccount(s.Ctx, s.App.Keepers.AccountKeeper.GetModuleAddress(types.ModuleName))
@@ -62,8 +59,13 @@ func (s *KeeperTestSuite) TestCreateModuleAccount() {
 	tokenfactoryModuleAccount = s.App.Keepers.AccountKeeper.GetAccount(s.Ctx, s.App.Keepers.AccountKeeper.GetModuleAddress(types.ModuleName))
 	s.Require().NotNil(tokenfactoryModuleAccount)
 
-	// check that the account number of the module account is now initialized correctly
-	s.Require().Equal(nextAccountNumber+1, tokenfactoryModuleAccount.GetAccountNumber())
+	// check that the account number of the module account is now initialized
+	// correctly. The SDK no longer numbers accounts in sequence: it derives the
+	// number from the block and the account, and sets the top bit so that it
+	// cannot collide with a number from the old sequence.
+	accountNumber := tokenfactoryModuleAccount.GetAccountNumber()
+	s.Require().Equal(s.App.Keepers.AccountKeeper.NextAccountNumber(s.Ctx, tokenfactoryModuleAccount), accountNumber)
+	s.Require().NotZero(accountNumber >> 63)
 }
 
 func (s *KeeperTestSuite) TestBurnFromModuleAccount() {
