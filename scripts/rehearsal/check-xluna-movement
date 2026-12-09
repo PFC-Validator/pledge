@@ -20,7 +20,13 @@ parser.add_argument("--idle", type=int, default=40, help="validators that never 
 args = parser.parse_args()
 binary = args.binary.resolve()
 deposit = 3_000_000_000
-window = 40  # blocks until the idle validators are slashed for downtime
+# Blocks until the idle validators are slashed for downtime. The slash is
+# sized from the voting power fixed at the end of the block before the
+# infraction height, and the rehearsal wants a move in that block: stake that left then is not
+# liable and stake that arrived then is. An epoch here is about twelve
+# blocks, and the block of a boundary makes no move, so the window is set to
+# end in the middle of an epoch.
+window = 34
 idle_stake = 100_000_000
 
 
@@ -189,6 +195,8 @@ def trial(home, idle):
         # The stake that left the source in those two blocks is charged,
         # less what arrived there in the meantime, and the charge is burned.
         mine = records[source]
+        on_the_line = sum(e["validator"] == source and int(e["creation_height"]) == infraction - 1
+                          for e in movement["departed"])
         net = max(0, int(mine["departed"]) - int(mine["arrived"]))
         assert int(mine["departed"]) > 0 and abs(int(mine["charged"]) - net // 100) <= len(movement["departed"]), mine
         assert abs(int(mine["burned"]) - int(mine["charged"])) <= len(operators), mine
@@ -214,6 +222,7 @@ def trial(home, idle):
         return {"validators": len(operators), "slash_height": slashed_at, "infraction_height": infraction,
                 "pool_at_idle_validators_at_infraction": sum(at_infraction.values()) - at_infraction.get(operators[0], 0),
                 "owed_uluna": owed, "lost_uluna": lost,
+                "moves_in_the_block_that_fixed_the_power": on_the_line,
                 "source_departed": int(mine["departed"]), "source_arrived": int(mine["arrived"]),
                 "charged_uluna": int(mine["charged"]), "burned_uluna": int(mine["burned"]),
                 "sheltered_uluna": sheltered, "settlements": len(records),
@@ -227,5 +236,13 @@ def trial(home, idle):
             proc.wait(30)
 
 
-with tempfile.TemporaryDirectory() as directory:
-    print(json.dumps(trial(Path(directory), args.idle)), flush=True)
+# A run in which the block that fixed the power held no move proves less,
+# so it is repeated.
+for attempt in range(3):
+    with tempfile.TemporaryDirectory() as directory:
+        result = trial(Path(directory), args.idle)
+    if result["moves_in_the_block_that_fixed_the_power"]:
+        break
+else:
+    raise SystemExit(f"inconclusive: no move fell in the block that fixed the slashed power: {json.dumps(result)}")
+print(json.dumps(result), flush=True)

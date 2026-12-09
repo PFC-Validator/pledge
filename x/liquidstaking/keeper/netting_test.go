@@ -316,6 +316,44 @@ func TestTransitStakeAcrossTwoSlashes(t *testing.T) {
 	f.stakingSound()
 }
 
+// A slash is sized from the power x/staking computed at the end of the block
+// before the infraction height. Stake the module moved in that block is in
+// that power at its destination and out of it at its source, so neither
+// the departure nor the arrival counts as coming after the infraction, and
+// each side pays for exactly what it had.
+func TestMoveInTheBlockBeforeAnInfraction(t *testing.T) {
+	f := concentrated(t, moving(nil))
+	a, b := f.vals[0], f.vals[1]
+	power := func(v validator) int64 {
+		p, err := f.app.StakingKeeper.GetLastValidatorPower(f.ctx, v.addr)
+		require.NoError(t, err)
+		return p
+	}
+	f.boundary()
+	require.EqualValues(t, 40, power(a))
+	f.endBlock(time.Minute) // the first move: 10 LUNA from A to B
+	moved := f.ctx.BlockHeight()
+	require.EqualValues(t, 20*luna, f.held(a))
+	require.EqualValues(t, 10*luna, f.held(b))
+	// The validator update of this block already shows the move.
+	require.EqualValues(t, 30, power(a))
+	require.EqualValues(t, 20, power(b))
+
+	// Evidence for the next height arrives as that block begins.
+	f.ctx = f.ctx.WithBlockHeight(moved + 1)
+	source := f.slash(a, moved+1, 20*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.True(t, source.record.Departed.IsNil() || source.record.Departed.IsZero(), "the move was before the infraction")
+	require.InDelta(t, 1_000_000, source.pool, 3)
+	require.InDelta(t, 500_000, source.others, 3)
+
+	destination := f.slash(b, moved+1, 10*luna, 10*luna, stakingtypes.Infraction_INFRACTION_DOUBLE_SIGN)
+	require.True(t, destination.record.Sheltered.IsNil() || destination.record.Sheltered.IsZero(), "the stake was there at the infraction")
+	require.InDelta(t, 500_000, destination.pool, 3)
+	require.InDelta(t, 500_000, destination.others, 3)
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}
+
 // Slashes that leave next to nothing of a validator drop its earlier
 // arrivals instead of scaling them further.
 func TestArrivalScaleFloor(t *testing.T) {

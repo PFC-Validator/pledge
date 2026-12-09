@@ -102,8 +102,8 @@ func (m AppModule) ExportGenesis(ctx sdk.Context, c codec.JSONCodec) json.RawMes
 	return c.MustMarshalJSON(g)
 }
 
-// EndBlock runs after x/staking, which completes ordinary delegators'
-// matured entries first.
+// EndBlock must run before x/staking's, so that stake the module moves or
+// undelegates in a block is counted in that block's validator update.
 func (m AppModule) EndBlock(ctx context.Context) error {
 	return m.keeper.EndBlocker(sdk.UnwrapSDKContext(ctx))
 }

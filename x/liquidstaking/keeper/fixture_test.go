@@ -107,13 +107,13 @@ func (f *fixture) epoch() types.EpochState {
 	return e
 }
 
-// endBlock moves to the next block and runs x/staking's end block and then
-// the module's, the order the application uses.
+// endBlock moves to the next block and runs the module's end block and
+// then x/staking's, the order the application uses.
 func (f *fixture) endBlock(elapsed time.Duration) {
 	f.ctx = f.ctx.WithBlockHeight(f.ctx.BlockHeight() + 1).WithBlockTime(f.ctx.BlockTime().Add(elapsed))
+	require.NoError(f.t, f.k.EndBlocker(f.ctx))
 	_, err := f.app.StakingKeeper.EndBlocker(f.ctx)
 	require.NoError(f.t, err)
-	require.NoError(f.t, f.k.EndBlocker(f.ctx))
 }
 
 // boundary runs the next epoch boundary and returns its report.

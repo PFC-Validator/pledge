@@ -12,9 +12,11 @@ import (
 	"github.com/terra-money/core/v2/x/liquidstaking/types"
 )
 
-// EndBlocker runs after x/staking has completed the block's matured entries.
-// It completes the module's own entries and, when the epoch boundary has
-// passed, runs the boundary. Nothing here can halt the chain: every part
+// EndBlocker runs before x/staking's end block, which computes the block's
+// validator update: the stake moved here is then in that update, and a slash
+// sized from it agrees with the heights on the module's entries. It
+// completes the module's own matured entries, which x/staking leaves to it,
+// and, when the epoch boundary has passed, runs the boundary. Nothing here can halt the chain: every part
 // runs in a cache with panic recovery and a failure is recorded, not
 // returned.
 func (k *Keeper) EndBlocker(ctx sdk.Context) (err error) {

@@ -249,6 +249,13 @@ var endBlockerOrder = []string{
 	capabilitytypes.ModuleName,
 	crisistypes.ModuleName,
 	govtypes.ModuleName,
+	// Liquid staking must run before x/staking. x/staking computes the
+	// block's validator update in its end block, and a slash is sized from
+	// the power in that update. Stake the module moves or undelegates in a
+	// block has to be in that block's update, as a transaction's would be,
+	// or a slash for the next height is sized from stake that the entry
+	// heights say had already left.
+	liquidstakingtypes.ModuleName,
 	stakingtypes.ModuleName,
 	authtypes.ModuleName,
 	banktypes.ModuleName,
@@ -273,9 +280,6 @@ var endBlockerOrder = []string{
 	tokenfactorytypes.ModuleName,
 	alliancetypes.ModuleName,
 	feesharetypes.ModuleName,
-	// Liquid staking runs after x/staking, which completes ordinary
-	// delegators' matured entries earlier in this list.
-	liquidstakingtypes.ModuleName,
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
