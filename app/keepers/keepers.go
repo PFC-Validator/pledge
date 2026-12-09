@@ -509,9 +509,12 @@ func NewTerraAppKeepers(
 			MaxMetadataLen: 5100, // define the length of the governance proposal's title and description
 		},
 		govModuleAddress,
-		// Stake delegated by the liquid staking module does not vote and is
-		// left out of the quorum base.
-		liquidstakingkeeper.NewTally(keepers.StakingKeeper, keepers.AccountKeeper.AddressCodec()),
+		// The liquid staking module's exclude_stake_from_governance
+		// parameter decides whether the stake it delegates counts with the
+		// validator it is delegated to, as natively, or is not counted.
+		liquidstakingkeeper.NewTally(
+			keepers.StakingKeeper, keepers.AccountKeeper.AddressCodec(), keepers.LiquidStakingKeeper.StakeExcludedFromGovernance,
+		),
 	)
 
 	keepers.FeeShareKeeper = feesharekeeper.NewKeeper(

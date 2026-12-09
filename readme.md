@@ -50,7 +50,7 @@ scripts/rehearsal/check-prototype-upgrade ../pledge-prototype/build/terrad build
 
 ## Exercise xLUNA
 
-`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Stake the module delegates does not vote and is left out of the governance quorum base. The module also redelegates its stake toward the policy targets, without the native redelegation wait, and stays liable for stake it moved away from a validator that is later slashed. Use test funds.
+`x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Governance chooses, with one parameter, whether the stake the module delegates counts in a governance tally with the validator it is delegated to, which is how the module starts, or is not counted at all; see [Governance tally](#governance-tally). The module also redelegates its stake toward the policy targets, without the native redelegation wait, and stays liable for stake it moved away from a validator that is later slashed. Use test funds.
 
 The module starts empty: no supply, no policy and so no eligible validator. Governance activates it with one message, `/phoenix.liquidstaking.v1.MsgSchedulePolicyRevision`. Supply the governance module account as `authority` and a `revision` with a `version`, the `first_epoch` it takes effect in and a `weights` table of validator operator addresses and positive integer weights. A revision is never retroactive, so `first_epoch` must be later than the current epoch. A revision may also set `max_commission_rate`; a validator charging more receives no target and no stake. The epoch is `ceil(unbonding_time / max_entries)`, three days with the default staking parameters.
 
@@ -130,6 +130,31 @@ Delayed double-sign evidence goes through CometBFT and x/evidence in a second re
 ```sh
 go build -o build/equivocate ./scripts/rehearsal/equivocate
 scripts/rehearsal/check-xluna-double-sign build/terrad build/equivocate
+```
+
+### Governance tally
+
+An xLUNA holder cannot vote with the LUNA behind the receipt: the delegation belongs to the module, and the module does not vote. The parameter `exclude_stake_from_governance` decides what that stake counts for instead.
+
+| `exclude_stake_from_governance` | A validator that votes | Bonded total that quorum is measured against |
+| --- | --- | --- |
+| `false`, the setting the module starts with | carries the module's delegation to it, as it carries any delegator's who did not vote | includes the module's stake |
+| `true` | carries nothing of the module's | leaves the module's stake out |
+
+With `false` the tally is the SDK's own, unchanged. Quorum works as on a chain without the module, and the policy weights that place the pool's stake also place its voting power: a validator's vote grows with what the module delegates to it. A native delegator who disagrees with a validator can vote and take their stake out of its vote; an xLUNA holder cannot.
+
+With `true` nobody votes with the pool's stake, and quorum, threshold and veto are measured over stake that can vote. A proposal then passes on a smaller share of all bonded stake: `quorum × threshold × (1 − p)` of it voting Yes when the pool holds fraction p.
+
+A tally reads the parameter when the proposal's voting period ends, so a change applies to every proposal still open, and the proposal that changes it is itself tallied under the old setting. Change it with `/phoenix.liquidstaking.v1.MsgUpdateParams` from the governance module account. The message replaces all the module's parameters, so start from the current ones:
+
+```sh
+pledged q liquidstaking params --node "$RPC" -o json   # every governed limit, this switch among them
+```
+
+To watch the switch work on a running node, run its rehearsal. One validator holds 1,000 LUNA of its own, 3,000 from a native delegator and 2,000 from the module, and governance needs 60% of bonded stake to vote. Four proposals pass through real voting periods. The first turns the switch on and is tallied with the module's stake in the validator's vote, 6,000 Yes. A text proposal opened beside it, on which only the delegator votes, ends after the switch is on and passes with 3,000 of the 4,000 that can vote. The third turns the switch off and is tallied without the module's stake, 4,000 Yes. The same text proposal then fails quorum with 3,000 of 6,000.
+
+```sh
+scripts/rehearsal/check-xluna-governance-switch build/terrad
 ```
 
 ### Adversarial testing

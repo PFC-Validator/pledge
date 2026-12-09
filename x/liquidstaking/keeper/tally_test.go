@@ -16,9 +16,15 @@ import (
 	"github.com/terra-money/core/v2/x/liquidstaking/types"
 )
 
-// The module's stake gives no validator a vote and is left out of the quorum
-// base, at the validator's current exchange rate.
-func TestModuleStakeDoesNotVote(t *testing.T) {
+// Governance chooses how the module's stake counts in a tally. As the module
+// starts, it counts with the validator it is delegated to, exactly as the
+// SDK's own tally has it. Switched out, it gives no validator a vote and is
+// left out of the quorum base, at the validator's current exchange rate. The
+// application's governance keeper follows the switch from one tally to the
+// next.
+func TestGovernanceSwitchForModuleStake(t *testing.T) {
+	require.False(t, types.DefaultParams().ExcludeStakeFromGovernance, "the module starts with its stake counted")
+
 	f := newFixture(t, 2, 10_000_000, func(p *types.Params) { p.MinInitialDeposit = math.NewInt(1_000_000) })
 	f.activate(1, 1)
 	alice, bob := f.users[0], f.users[1]
@@ -59,8 +65,35 @@ func TestModuleStakeDoesNotVote(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, "18000000.000000000000000000", nativeResults[v1.OptionYes].String(), "natively the validator inherits the module's stake")
 
+	tally := keeper.NewTally(f.app.StakingKeeper, f.app.AccountKeeper.AddressCodec(), f.k.StakeExcludedFromGovernance)
+	wired := func() v1.TallyResult {
+		ctx, _ := f.ctx.CacheContext()
+		_, _, result, err := f.app.GovKeeper.Tally(ctx, proposal)
+		require.NoError(t, err)
+		return result
+	}
+
+	// Counted: the validator that voted carries the module's 9 with its own 9.
+	require.False(t, f.k.StakeExcludedFromGovernance(f.ctx))
+	counted, _ := f.ctx.CacheContext()
+	voting, base, results, err := tally(counted, f.app.GovKeeper, proposal)
+	require.NoError(t, err)
+	require.Equal(t, nativeResults, results)
+	require.Equal(t, "22500000.000000000000000000", voting.String())
+	require.Equal(t, nativeBase, base, "the module's stake is in the quorum base")
+	require.Equal(t, "18000000", wired().YesCount)
+	require.Equal(t, "4500000", wired().NoCount)
+
+	// Governance switches the module's stake out of the tally.
+	params, err := f.k.Params.Get(f.ctx)
+	require.NoError(t, err)
+	params.ExcludeStakeFromGovernance = true
+	_, err = keeper.NewMsgServerImpl(f.k).UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: f.k.Authority(), Params: params})
+	require.NoError(t, err)
+	require.True(t, f.k.StakeExcludedFromGovernance(f.ctx))
+
 	ours, _ := f.ctx.CacheContext()
-	voting, base, results, err := keeper.NewTally(f.app.StakingKeeper, f.app.AccountKeeper.AddressCodec())(ours, f.app.GovKeeper, proposal)
+	voting, base, results, err = tally(ours, f.app.GovKeeper, proposal)
 	require.NoError(t, err)
 	require.Equal(t, "9000000.000000000000000000", results[v1.OptionYes].String())
 	require.Equal(t, "4500000.000000000000000000", results[v1.OptionNo].String())
@@ -68,11 +101,8 @@ func TestModuleStakeDoesNotVote(t *testing.T) {
 	require.Equal(t, nativeBase.SubRaw(9_000_000), base, "quorum is measured over stake that can vote")
 
 	// The application's governance keeper uses this tally.
-	wired, _ := f.ctx.CacheContext()
-	_, _, tally, err := f.app.GovKeeper.Tally(wired, proposal)
-	require.NoError(t, err)
-	require.Equal(t, "9000000", tally.YesCount)
-	require.Equal(t, "4500000", tally.NoCount)
+	require.Equal(t, "9000000", wired().YesCount)
+	require.Equal(t, "4500000", wired().NoCount)
 
 	// A validator that holds only module stake besides its own votes with its own.
 	other := f.vals[0]
@@ -81,7 +111,19 @@ func TestModuleStakeDoesNotVote(t *testing.T) {
 	}
 	alone, _ := f.ctx.CacheContext()
 	vote(alone, sdk.AccAddress(other.addr), v1.OptionAbstain)
-	_, _, results, err = keeper.NewTally(f.app.StakingKeeper, f.app.AccountKeeper.AddressCodec())(alone, f.app.GovKeeper, proposal)
+	_, _, results, err = tally(alone, f.app.GovKeeper, proposal)
 	require.NoError(t, err)
 	require.Equal(t, "10000000.000000000000000000", results[v1.OptionAbstain].String())
+
+	// Switched back, the validator that holds the module's stake carries it
+	// again.
+	params.ExcludeStakeFromGovernance = false
+	_, err = keeper.NewMsgServerImpl(f.k).UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: f.k.Authority(), Params: params})
+	require.NoError(t, err)
+	back, _ := f.ctx.CacheContext()
+	vote(back, sdk.AccAddress(other.addr), v1.OptionAbstain)
+	_, _, results, err = tally(back, f.app.GovKeeper, proposal)
+	require.NoError(t, err)
+	require.Equal(t, "10000000.000000000000000000", results[v1.OptionAbstain].String(), "the whole deposit went to the other validator")
+	require.Equal(t, "18000000.000000000000000000", results[v1.OptionYes].String())
 }

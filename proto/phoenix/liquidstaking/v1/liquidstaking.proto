@@ -93,6 +93,14 @@ message Params {
   // allocation_page_size is the number of redemption records one block
   // divides a closed batch over.
   uint32 allocation_page_size = 23;
+  // exclude_stake_from_governance switches how the stake the module
+  // delegates counts in a governance tally. While false, it counts as any
+  // delegation whose delegator did not vote: a validator that votes carries
+  // it, and it is part of the bonded total that quorum is measured against.
+  // While true it is not counted at all: no validator votes with it and it
+  // is left out of that total. A tally uses the value in force when the
+  // proposal's voting period ends.
+  bool exclude_stake_from_governance = 24;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.
