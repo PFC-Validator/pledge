@@ -354,7 +354,9 @@ func (w *world) step() {
 		}
 	case p < 89:
 		f.setParams(func(p *types.Params) {
-			switch r.Intn(5) {
+			switch r.Intn(6) {
+			case 5:
+				p.OperationRetentionBlocks = []uint64{1, 20, 100_800}[r.Intn(3)]
 			case 0:
 				p.MovementPageSize = []uint32{0, 1, 2, 8}[r.Intn(4)]
 			case 1:
@@ -367,6 +369,31 @@ func (w *world) step() {
 				p.AllocationPageSize = []uint32{1, 2, 256}[r.Intn(3)]
 			}
 		})
+	case p < 93:
+		// Governance adds or removes one or two validators. The message
+		// is refused when a validator is already on the roster, is not on
+		// it, or is the last one.
+		picked := []int{r.Intn(len(f.vals))}
+		if other := r.Intn(len(f.vals)); other != picked[0] && r.Intn(2) == 0 {
+			picked = append(picked, other)
+		}
+		if r.Intn(2) == 0 {
+			var added []types.ValidatorWeight
+			for _, i := range picked {
+				added = append(added, types.ValidatorWeight{Validator: f.vals[i].addr.String(), Weight: uint64(1 + r.Intn(3))})
+			}
+			w.tx("add", func() error { _, err := f.k.AddValidators(f.ctx, added); return err })
+		} else {
+			var removed []string
+			for _, i := range picked {
+				removed = append(removed, f.vals[i].addr.String())
+			}
+			w.tx("remove", func() error { _, err := f.k.RemoveValidators(f.ctx, removed); return err })
+		}
+	case p < 96:
+		// Governance switches deposits off or on.
+		enabled := r.Intn(3) > 0
+		w.tx("switch", func() error { return f.k.SetIssuance(f.ctx, types.IssuanceParams{Enabled: enabled}) })
 	}
 	// Most blocks follow closely. Some come hours later, and a few after a
 	// halt that spans more than one epoch.
@@ -467,7 +494,8 @@ func (w *world) unwind() {
 }
 
 // Random sequences of deposits, exits, cancellations, claims, transfers,
-// policy revisions, parameter changes, donations, halts, downtime slashes,
+// policy revisions, roster additions and removals, the deposit switch,
+// parameter changes, donations, halts, downtime slashes,
 // delayed double-sign evidence and unjailing. After every block the module
 // must agree with x/staking and x/bank and a share must not have lost
 // value. Every slash must cost the pool the slash fraction of what it held
