@@ -154,8 +154,11 @@ func TestStaleSettlementPricesAfterSettling(t *testing.T) {
 // A deposit is all or nothing, also when it fails after its settlement and
 // delegation have run. Two deposits in one block price in sequence.
 func TestFailedDepositChangesNothing(t *testing.T) {
-	// Governance may set a settlement interval shorter than the epoch.
-	f := newFixture(t, 2, 1_000_000, func(p *types.Params) { p.SettlementInterval = time.Hour })
+	// The module starts with a settlement interval of one hour, shorter
+	// than the epoch: a deposit more than an hour after the last settlement
+	// settles before it prices.
+	f := newFixture(t, 2, 1_000_000, nil)
+	require.Equal(t, time.Hour, types.DefaultParams().SettlementInterval)
 	alice, bob, carol := f.users[0], f.users[1], f.users[2]
 	f.activate(1, 1)
 	f.mustDeposit(alice, 1_000)

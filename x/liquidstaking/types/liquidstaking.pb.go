@@ -76,7 +76,7 @@ type Params struct {
 	// max_deposit_targets bounds the validators one deposit may delegate to.
 	MaxDepositTargets uint32 `protobuf:"varint,3,opt,name=max_deposit_targets,json=maxDepositTargets,proto3" json:"max_deposit_targets,omitempty"`
 	// settlement_interval is the age after which a deposit settles rewards
-	// before it prices. Zero means one epoch.
+	// before it prices. The module starts with one hour. Zero means one epoch.
 	SettlementInterval time.Duration `protobuf:"bytes,4,opt,name=settlement_interval,json=settlementInterval,proto3,stdduration" json:"settlement_interval"`
 	// max_epoch_mint_bps limits shares minted between two boundaries to this
 	// fraction of the supply at the earlier boundary.
