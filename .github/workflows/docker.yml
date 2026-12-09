@@ -73,6 +73,10 @@ jobs:
       - name: Build docker image
         uses: docker/build-push-action@v3
         with:
+          # Build from the checked-out workspace. The action's default is
+          # the Git ref, which does not hold .deps: it is ignored by Git and
+          # written by the step above.
+          context: .
           push: ${{ github.event_name != 'pull_request' }}
           file: Dockerfile
           platforms: linux/amd64,linux/arm64
