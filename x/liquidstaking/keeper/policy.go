@@ -10,7 +10,9 @@ import (
 
 // SchedulePolicyRevision stores a weight table that takes effect at the
 // boundary opening its first epoch. A revision is never retroactive and its
-// version must be newer than every stored one.
+// version must be newer than every stored one. It replaces every scheduled
+// revision that names the same epoch or a later one: once the new revision
+// is active an older version can never take effect, so it is not kept.
 func (k *Keeper) SchedulePolicyRevision(ctx sdk.Context, revision types.PolicyRevision) error {
 	if err := revision.Validate(); err != nil {
 		return err
@@ -26,10 +28,36 @@ func (k *Keeper) SchedulePolicyRevision(ctx sdk.Context, revision types.PolicyRe
 	if err != nil {
 		return err
 	}
+	if revision.FirstEpoch <= epoch.Number {
+		return types.ErrInvalidRevision.Wrapf("first epoch %d is not after the current epoch %d", revision.FirstEpoch, epoch.Number)
+	}
+	latest := epoch.ActiveRevision
+	var replaced []uint64
+	if err := k.Revisions.Walk(ctx, nil, func(version uint64, r types.PolicyRevision) (bool, error) {
+		if version > latest {
+			latest = version
+		}
+		if version != epoch.ActiveRevision && r.FirstEpoch >= revision.FirstEpoch {
+			replaced = append(replaced, version)
+		}
+		return false, nil
+	}); err != nil {
+		return err
+	}
+	if revision.Version <= latest {
+		return types.ErrInvalidRevision.Wrapf("version %d is not newer than %d", revision.Version, latest)
+	}
+	// Nothing is stored or removed unless the revision is accepted.
+	cache, commit := ctx.CacheContext()
+	for _, version := range replaced {
+		if err := k.Revisions.Remove(cache, version); err != nil {
+			return err
+		}
+	}
 	// The limit is on every validator the module has to follow, not only
 	// on those one table names. A revision that names no new validator is
 	// accepted even over the limit, so a roster can always shrink.
-	tracked, err := k.trackedValidators(ctx, epoch)
+	tracked, err := k.trackedValidators(cache, epoch)
 	if err != nil {
 		return err
 	}
@@ -44,27 +72,14 @@ func (k *Keeper) SchedulePolicyRevision(ctx sdk.Context, revision types.PolicyRe
 			"the module follows %d validators and the revision adds %d; the limit is %d",
 			len(tracked), added, params.MaxTrackedValidators)
 	}
-	if revision.FirstEpoch <= epoch.Number {
-		return types.ErrInvalidRevision.Wrapf("first epoch %d is not after the current epoch %d", revision.FirstEpoch, epoch.Number)
-	}
-	latest := epoch.ActiveRevision
-	if err := k.Revisions.Walk(ctx, nil, func(version uint64, _ types.PolicyRevision) (bool, error) {
-		if version > latest {
-			latest = version
-		}
-		return false, nil
-	}); err != nil {
+	if err := k.Revisions.Set(cache, revision.Version, revision.Canonical()); err != nil {
 		return err
 	}
-	if revision.Version <= latest {
-		return types.ErrInvalidRevision.Wrapf("version %d is not newer than %d", revision.Version, latest)
-	}
-	if err := k.Revisions.Set(ctx, revision.Version, revision.Canonical()); err != nil {
-		return err
-	}
+	commit()
 	ctx.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_policy_scheduled",
 		sdk.NewAttribute("version", fmt.Sprint(revision.Version)),
-		sdk.NewAttribute("first_epoch", fmt.Sprint(revision.FirstEpoch))))
+		sdk.NewAttribute("first_epoch", fmt.Sprint(revision.FirstEpoch)),
+		sdk.NewAttribute("replaced", fmt.Sprint(len(replaced)))))
 	return nil
 }
 
@@ -259,10 +274,18 @@ func (k *Keeper) retarget(ctx sdk.Context, number uint64) error {
 	var superseded []uint64
 	if err := k.Revisions.Walk(ctx, nil, func(version uint64, r types.PolicyRevision) (bool, error) {
 		if r.FirstEpoch <= number && version > epoch.ActiveRevision {
-			if epoch.ActiveRevision != 0 {
-				superseded = append(superseded, epoch.ActiveRevision)
-			}
 			epoch.ActiveRevision = version
+		}
+		return false, nil
+	}); err != nil {
+		return err
+	}
+	// Whatever is stored under a lower version than the active revision
+	// can never take effect: the revisions it follows, and any that was
+	// scheduled for a later epoch before it.
+	if err := k.Revisions.Walk(ctx, nil, func(version uint64, _ types.PolicyRevision) (bool, error) {
+		if version < epoch.ActiveRevision {
+			superseded = append(superseded, version)
 		}
 		return false, nil
 	}); err != nil {

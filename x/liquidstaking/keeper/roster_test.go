@@ -192,3 +192,92 @@ func TestSetParamsSwitchesDepositsAndConfiguresTheFirstRoster(t *testing.T) {
 	require.False(t, disabled())
 	f.mustDeposit(f.users[0], luna)
 }
+
+// A validator taken off the roster has no target and is emptied, also when
+// a movement budget cuts the drain short and leaves it less than the
+// deadband: neither what it still holds nor the deficit it goes to has to
+// reach the deadband.
+func TestRemovedValidatorIsDrainedBelowTheDeadband(t *testing.T) {
+	f := newFixture(t, 4, 10*luna, moving(func(p *types.Params) { p.ModuleRedelegationCooldown = 0 }))
+	a, b := f.vals[0], f.vals[1]
+	epoch := func() int64 {
+		f.boundary()
+		f.pages()
+		f.endBlock(time.Minute)
+		return f.held(a)
+	}
+	f.activate(1, 1, 0, 0)
+	f.mustDeposit(f.users[0], 30*luna)
+	require.EqualValues(t, 15*luna, epoch())
+
+	// A validator may lose a tenth of the 70 LUNA bonded in an epoch, and
+	// the deadband is a tenth of the pool, 3 LUNA.
+	f.setParams(func(p *types.Params) { p.MovementDeadbandBps, p.MaxValidatorMovementBps = 1_000, 1_000 })
+	_, err := f.k.RemoveValidators(f.ctx, []string{a.addr.String()})
+	require.NoError(t, err)
+	require.EqualValues(t, 8*luna, epoch())
+	require.EqualValues(t, 1*luna, epoch(), "the budget leaves less than the deadband")
+	require.Zero(t, epoch(), "what is left is moved although it is below the deadband")
+	require.EqualValues(t, 30*luna, f.held(b))
+	require.EqualValues(t, 30*luna, f.backing())
+	left, err := f.k.Positions.Has(f.ctx, a.addr.String())
+	require.NoError(t, err)
+	require.False(t, left, "no position is left at the removed validator")
+	f.stakingSound()
+
+	// The deadband still applies between validators that have targets.
+	f.setParams(func(p *types.Params) { p.MaxValidatorMovementBps = types.BasisPoints })
+	f.mustDeposit(f.users[0], luna)
+	require.NoError(t, f.k.SchedulePolicyRevision(f.ctx, types.PolicyRevision{
+		Version: 9, FirstEpoch: f.epoch().Number + 1, Weights: []types.ValidatorWeight{weight(b, 15), weight(f.vals[2], 1)},
+	}))
+	f.boundary()
+	require.Empty(t, f.movement().Movement.Moves, "a deviation of a sixteenth is inside the deadband")
+}
+
+// A revision scheduled for an epoch replaces the scheduled revisions that
+// name that epoch or a later one: with a lower version they could never
+// take effect. A revision that is refused replaces nothing.
+func TestNewerRevisionReplacesTheScheduledOnesItShadows(t *testing.T) {
+	f := newFixture(t, 3, 10_000_000, nil)
+	a, b, c := f.vals[0], f.vals[1], f.vals[2]
+	f.activate(1, 1, 0)
+	stored := func() (versions []uint64) {
+		require.NoError(t, f.k.Revisions.Walk(f.ctx, nil, func(version uint64, _ types.PolicyRevision) (bool, error) {
+			versions = append(versions, version)
+			return false, nil
+		}))
+		return versions
+	}
+	now := f.epoch().Number
+	table := func(version, first uint64, weights ...types.ValidatorWeight) types.PolicyRevision {
+		return types.PolicyRevision{Version: version, FirstEpoch: first, Weights: weights}
+	}
+	require.NoError(t, f.k.SchedulePolicyRevision(f.ctx, table(2, now+1, weight(a, 1))))
+	require.NoError(t, f.k.SchedulePolicyRevision(f.ctx, table(3, now+5, weight(b, 1))))
+	require.Equal(t, []uint64{1, 2, 3}, stored(), "an earlier revision is kept beside a later one")
+
+	// Refused: nothing is replaced.
+	f.setParams(func(p *types.Params) { p.MaxTrackedValidators = 2 })
+	require.ErrorContains(t, f.k.SchedulePolicyRevision(f.ctx, table(4, now+3, weight(c, 1))), "limit")
+	require.Equal(t, []uint64{1, 2, 3}, stored())
+	f.setParams(func(p *types.Params) { p.MaxTrackedValidators = 32 })
+
+	// Revision 4 for epoch now+3 shadows revision 3, for now+5, and leaves
+	// revision 2, which takes effect first.
+	require.NoError(t, f.k.SchedulePolicyRevision(f.ctx, table(4, now+3, weight(c, 1))))
+	require.Equal(t, []uint64{1, 2, 4}, stored())
+	f.boundary()
+	require.EqualValues(t, 2, f.epoch().ActiveRevision)
+	require.Equal(t, []uint64{2, 4}, stored())
+
+	// A lower version left in the store, as an earlier build could leave
+	// it, is removed when a higher one becomes active.
+	require.NoError(t, f.k.Revisions.Set(f.ctx, 3, table(3, now+9, weight(b, 1))))
+	f.boundary()
+	require.EqualValues(t, 2, f.epoch().ActiveRevision)
+	require.Equal(t, []uint64{2, 3, 4}, stored())
+	f.boundary()
+	require.EqualValues(t, 4, f.epoch().ActiveRevision)
+	require.Equal(t, []uint64{4}, stored())
+}

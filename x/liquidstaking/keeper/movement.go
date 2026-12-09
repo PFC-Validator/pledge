@@ -162,10 +162,14 @@ func (k *Keeper) resetMovement(ctx sdk.Context, number uint64) error {
 }
 
 // planMovement plans redelegations from surpluses to deficits after the
-// close, from actual holdings. A deviation below the deadband is left alone.
-// A source gives only stake above its locked amount, and a destination takes
-// only what the ceilings allow. The budgets and the reserve are applied when
-// each move executes.
+// close, from actual holdings. A deviation below the deadband is left alone,
+// with one exception: a validator that has no target is to be emptied, so
+// it is a source whatever it holds, and its stake may go to a deficit
+// smaller than the deadband. Without that, a removed validator whose drain
+// was cut short by a budget would keep what was left below the deadband
+// until an exit took it. A source gives only stake above its locked amount,
+// and a destination takes only what the ceilings allow. The budgets and the
+// reserve are applied when each move executes.
 func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 	params, err := k.Params.Get(ctx)
 	if err != nil {
@@ -194,30 +198,38 @@ func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 		addr   sdk.ValAddress
 		amount math.Int
 		leave  bool // a source with no target, which should be emptied
+		small  bool // a deficit below the deadband, filled only by such a source
 	}
-	var sources, destinations []side
+	var leaving, sources, destinations []*side
 	for _, s := range slots {
 		deviation := s.current.Sub(s.target)
+		leave := !s.target.IsPositive()
 		switch {
-		case deviation.IsPositive() && deviation.GTE(deadband):
+		case deviation.IsPositive() && (leave || deviation.GTE(deadband)):
 			locked, err := k.lockedAt(ctx, s.addr, ctx.BlockTime())
 			if err != nil {
 				return err
 			}
 			if movable := math.MinInt(deviation, s.current.Sub(locked)); movable.IsPositive() {
-				sources = append(sources, side{s.addr, movable, !s.target.IsPositive()})
+				source := &side{addr: s.addr, amount: movable, leave: leave}
+				if leave {
+					leaving = append(leaving, source)
+				} else {
+					sources = append(sources, source)
+				}
 			}
-		case s.eligible && deviation.IsNegative() && deviation.Neg().GTE(deadband):
+		case s.eligible && deviation.IsNegative():
 			want := deviation.Neg()
+			small := want.LT(deadband)
 			if r := room(s); r != nil {
 				want = math.MinInt(want, *r)
 			}
 			if want.IsPositive() {
-				destinations = append(destinations, side{addr: s.addr, amount: want})
+				destinations = append(destinations, &side{addr: s.addr, amount: want, small: small})
 			}
 		}
 	}
-	largestFirst := func(sides []side) {
+	largestFirst := func(sides []*side) {
 		sort.SliceStable(sides, func(i, j int) bool {
 			if !sides[i].amount.Equal(sides[j].amount) {
 				return sides[i].amount.GT(sides[j].amount)
@@ -225,21 +237,39 @@ func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 			return bytes.Compare(sides[i].addr, sides[j].addr) < 0
 		})
 	}
-	largestFirst(sources)
-	largestFirst(destinations)
-	for i, j := 0, 0; i < len(sources) && j < len(destinations); {
-		amount := math.MinInt(sources[i].amount, destinations[j].amount)
-		state.Moves = append(state.Moves, types.Move{
-			Source: sources[i].addr.String(), Destination: destinations[j].addr.String(), Amount: amount,
-		})
-		sources[i].amount, destinations[j].amount = sources[i].amount.Sub(amount), destinations[j].amount.Sub(amount)
-		if !sources[i].amount.IsPositive() {
-			i++
-		}
-		if !destinations[j].amount.IsPositive() {
-			j++
+	// match pairs sources with destinations, largest first on both sides.
+	match := func(from []*side, to []*side) {
+		for i, j := 0, 0; i < len(from) && j < len(to); {
+			amount := math.MinInt(from[i].amount, to[j].amount)
+			if amount.IsPositive() {
+				state.Moves = append(state.Moves, types.Move{
+					Source: from[i].addr.String(), Destination: to[j].addr.String(), Amount: amount,
+				})
+				from[i].amount, to[j].amount = from[i].amount.Sub(amount), to[j].amount.Sub(amount)
+			}
+			if !from[i].amount.IsPositive() {
+				i++
+			} else if !to[j].amount.IsPositive() {
+				j++
+			}
 		}
 	}
+	// Validators that are leaving are emptied first and may fill any
+	// deficit. The other sources then fill what is left of the deficits
+	// that reach the deadband.
+	largestFirst(leaving)
+	largestFirst(destinations)
+	match(leaving, destinations)
+	var open []*side
+	for _, d := range destinations {
+		if !d.small && d.amount.IsPositive() {
+			open = append(open, d)
+		}
+	}
+	largestFirst(sources)
+	largestFirst(open)
+	match(sources, open)
+	sources = append(leaving, sources...)
 	// The targets are rounded down, so the deficits can add up to a few
 	// units less than the surpluses. A source that is to be emptied sends
 	// that remainder with its last move rather than keep a position worth
