@@ -137,6 +137,11 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 	if err := k.OpenBatchID.Set(ctx, g.OpenBatchId); err != nil {
 		return err
 	}
+	if g.Allocation.BatchId != 0 {
+		if err := k.Allocation.Set(ctx, g.Allocation); err != nil {
+			return err
+		}
+	}
 	for _, r := range g.Revisions {
 		if err := k.Revisions.Set(ctx, r.Version, r.Canonical()); err != nil {
 			return err
@@ -255,6 +260,9 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 		return nil, err
 	}
 	if g.OpenBatchId, err = k.OpenBatchID.Get(ctx); err != nil {
+		return nil, err
+	}
+	if g.Allocation, _, err = k.pendingAllocation(ctx); err != nil {
 		return nil, err
 	}
 	if g.Revisions, err = values(ctx, k.Revisions); err != nil {

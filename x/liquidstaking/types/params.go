@@ -35,6 +35,7 @@ func DefaultParams() Params {
 		MovementPageSize:            8,
 		MaxDepartedEntries:          1_024,
 		LiabilityReserveBps:         1_000,
+		AllocationPageSize:          256,
 	}
 }
 
@@ -75,6 +76,8 @@ func (p Params) Validate() error {
 		return errorsmod.Wrap(ErrInvalidParams, "movement budgets must not exceed 10000")
 	case p.MovementPageSize > 0 && p.MaxDepartedEntries == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "max_departed_entries must be positive while movement is enabled")
+	case p.AllocationPageSize == 0:
+		return errorsmod.Wrap(ErrInvalidParams, "allocation_page_size must be positive")
 	case p.MaxClaimsPerTx == 0:
 		return errorsmod.Wrap(ErrInvalidParams, "max_claims_per_tx must be positive")
 	}

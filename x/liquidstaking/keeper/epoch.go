@@ -35,6 +35,10 @@ func (k *Keeper) EndBlocker(ctx sdk.Context) (err error) {
 	k.completeMatured(ctx)
 	// The committed state is checked before any scheduled work touches it.
 	k.runInvariantCheck(ctx)
+	// Each block divides a closed batch over one page of its records. This
+	// runs before a boundary so that a finished batch does not hold up the
+	// next close.
+	allocated := k.runAllocationPage(ctx)
 	if ctx.BlockTime().Before(epoch.NextBoundary) {
 		// Between boundaries, each block executes one page of the plan.
 		k.runMovementPage(ctx)
@@ -46,6 +50,11 @@ func (k *Keeper) EndBlocker(ctx sdk.Context) (err error) {
 		return nil
 	}
 	commit()
+	// A batch that closed in this block gets its first page here, which is
+	// the whole of it unless it holds more records than a page.
+	if !allocated {
+		k.runAllocationPage(ctx)
+	}
 	return nil
 }
 

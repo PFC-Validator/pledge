@@ -16,6 +16,14 @@ func DefaultGenesis() *GenesisState {
 		Batches:     []Batch{NewOpenBatch(1)},
 		Accounting:  ZeroAccounting(),
 		Movement:    MovementState{CutoffBonded: math.ZeroInt(), Moved: math.ZeroInt()},
+		Allocation:  NoAllocation(),
+	}
+}
+
+// NoAllocation is the allocation of a module with no batch left to divide.
+func NoAllocation() Allocation {
+	return Allocation{
+		Queued: math.ZeroInt(), Closing: math.ZeroInt(), Principal: math.ZeroInt(), Seen: math.ZeroInt(), Closed: math.ZeroInt(),
 	}
 }
 
@@ -102,6 +110,19 @@ func (g GenesisState) Validate() error {
 	for _, r := range g.Receipts {
 		if _, ok := batches[r.BatchId]; !ok {
 			return errorsmod.Wrapf(ErrInvalidAmount, "receipt %d refers to unknown batch %d", r.UnbondingId, r.BatchId)
+		}
+	}
+	if a := g.Allocation; a.BatchId != 0 {
+		b, ok := batches[a.BatchId]
+		switch {
+		case !ok || b.Status == BATCH_STATUS_OPEN || a.BatchId+1 != g.OpenBatchId:
+			return errorsmod.Wrapf(ErrInvalidAmount, "allocation refers to batch %d, which is not the last closed batch", a.BatchId)
+		case a.Queued.IsNil() || a.Closing.IsNil() || a.Principal.IsNil() || a.Seen.IsNil() || a.Closed.IsNil():
+			return errorsmod.Wrap(ErrInvalidAmount, "allocation has unset amounts")
+		case !a.Closing.IsPositive() || a.Closing.GT(a.Queued) || a.Principal.IsNegative():
+			return errorsmod.Wrap(ErrInvalidAmount, "allocation has invalid totals")
+		case a.Seen.IsNegative() || a.Seen.GT(a.Queued) || a.Closed.IsNegative() || a.Closed.GT(a.Closing):
+			return errorsmod.Wrap(ErrInvalidAmount, "allocation has invalid progress")
 		}
 	}
 	return g.validateMovement()

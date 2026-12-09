@@ -54,6 +54,7 @@ var (
 	LocksKey        = collections.NewPrefix(24)
 	ArrivalsKey     = collections.NewPrefix(25)
 	ArrivalBasesKey = collections.NewPrefix(26)
+	AllocationKey   = collections.NewPrefix(27)
 )
 
 // Triggers recorded on a settlement checkpoint.
@@ -73,4 +74,6 @@ const (
 	// StepPlan plans the epoch's redelegations. StepMove executes one page.
 	StepPlan = "plan"
 	StepMove = "move"
+	// StepAllocate divides a closed batch over one page of its records.
+	StepAllocate = "allocate"
 )

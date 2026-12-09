@@ -165,6 +165,14 @@ func (q queryServer) Arrivals(goCtx context.Context, req *types.QueryArrivalsReq
 	return &types.QueryArrivalsResponse{Base: base, Entries: entries, Pagination: page}, nil
 }
 
+func (q queryServer) Allocation(goCtx context.Context, _ *types.QueryAllocationRequest) (*types.QueryAllocationResponse, error) {
+	a, pending, err := q.k.pendingAllocation(sdk.UnwrapSDKContext(goCtx))
+	if err != nil {
+		return nil, err
+	}
+	return &types.QueryAllocationResponse{Pending: pending, Allocation: a}, nil
+}
+
 func (q queryServer) Movement(goCtx context.Context, _ *types.QueryMovementRequest) (*types.QueryMovementResponse, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
 	res := &types.QueryMovementResponse{}

@@ -35,6 +35,12 @@ func (k *Keeper) Claim(ctx sdk.Context, batchID uint64, recipients []sdk.AccAddr
 	if batch.Status != types.BATCH_STATUS_CLAIMABLE {
 		return total, types.ErrBatchNotClaimable.Wrapf("batch %d has %d entries still unbonding", batchID, batch.PendingEntries)
 	}
+	// A record has no interval of the principal until its page is written.
+	if a, pending, err := k.pendingAllocation(cache); err != nil {
+		return total, err
+	} else if pending && a.BatchId == batchID {
+		return total, types.ErrBatchNotClaimable.Wrapf("batch %d is still being divided over its records", batchID)
+	}
 	if !batch.Principal.IsPositive() {
 		return total, types.ErrBatchNotClaimable.Wrapf("batch %d has no principal", batchID)
 	}

@@ -213,6 +213,10 @@ func NewQueryCmd() *cobra.Command {
 				return q.Batch(cmd.Context(), &types.QueryBatchRequest{Id: id})
 			}),
 		batches, redemptions, checkpoints, arrivals,
+		queryCmd("allocation", "Show the closed batch still being divided over its redemption records, if any", cobra.NoArgs,
+			func(_ client.Context, cmd *cobra.Command, q types.QueryClient, _ []string) (proto.Message, error) {
+				return q.Allocation(cmd.Context(), &types.QueryAllocationRequest{})
+			}),
 		queryCmd("movement", "Show the redelegation plan, the epoch's flows, departed stake and the reserve", cobra.NoArgs,
 			func(_ client.Context, cmd *cobra.Command, q types.QueryClient, _ []string) (proto.Message, error) {
 				return q.Movement(cmd.Context(), &types.QueryMovementRequest{})

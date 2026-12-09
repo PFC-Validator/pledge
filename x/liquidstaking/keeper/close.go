@@ -78,8 +78,9 @@ type closeOutcome struct {
 
 // closeBatch closes the open exit batch against committed backing and
 // supply. It burns the shares that can close, undelegates their value with
-// at most one undelegation per validator, fixes every recipient's interval
-// and carries the rest into the next batch, all in the caller's cache.
+// at most one undelegation per validator and opens the next batch with the
+// shares that did not close, all in the caller's cache. Dividing the result
+// over the recipients' records is left to the allocation pages.
 func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, routing plan, fallback bool) (closeOutcome, error) {
 	out := closeOutcome{closedShares: math.ZeroInt(), principal: math.ZeroInt(), carried: math.ZeroInt()}
 	batch, err := k.openBatch(ctx)
@@ -89,6 +90,15 @@ func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, routing plan, f
 	queued := batch.Shares
 	out.carried = queued
 	if !queued.IsPositive() {
+		return out, nil
+	}
+	// The previous batch may still owe this one carried shares.
+	if earlier, pending, err := k.pendingAllocation(ctx); err != nil {
+		return out, err
+	} else if pending {
+		ctx.EventManager().EmitEvent(sdk.NewEvent("liquidstaking_close_deferred",
+			sdk.NewAttribute("batch_id", math.NewIntFromUint64(batch.Id).String()),
+			sdk.NewAttribute("allocating_batch_id", math.NewIntFromUint64(earlier.BatchId).String())))
 		return out, nil
 	}
 	supply := k.Supply(ctx).Amount
@@ -177,7 +187,11 @@ func (k *Keeper) closeBatch(ctx sdk.Context, epochNumber uint64, routing plan, f
 
 	next := types.NewOpenBatch(batch.Id + 1)
 	next.Shares = queued.Sub(closing)
-	if err := k.allocateClose(ctx, batch.Id, next.Id, queued, closing, principal); err != nil {
+	// The records are divided in pages, starting in this block.
+	if err := k.Allocation.Set(ctx, types.Allocation{
+		BatchId: batch.Id, Queued: queued, Closing: closing, Principal: principal,
+		Seen: math.ZeroInt(), Closed: math.ZeroInt(),
+	}); err != nil {
 		return out, err
 	}
 	batch.Status = types.BATCH_STATUS_UNBONDING
@@ -251,52 +265,6 @@ func (k *Keeper) undelegate(ctx sdk.Context, batch uint64, addr sdk.ValAddress, 
 	return entry, k.BatchEntries.Set(ctx, collections.Join(batch, entry.UnbondingId))
 }
 
-// allocateClose splits the closed shares over the batch's records by
-// cumulative intervals in recipient-address order. A record occupying [a,b)
-// of the queued shares closes floor(c×b/s) − floor(c×a/s) of them, which
-// allocates exactly c shares in any iteration order. The closed part gets
-// its interval of the principal and the remainder moves to the next batch.
-func (k *Keeper) allocateClose(ctx sdk.Context, batch, next uint64, queued, closing, principal math.Int) error {
-	iter, err := k.Records.Iterate(ctx, collections.NewPrefixedPairRange[uint64, []byte](batch))
-	if err != nil {
-		return err
-	}
-	records, err := iter.Values()
-	if err != nil {
-		return err
-	}
-	shares := make([]math.Int, len(records))
-	seen := math.ZeroInt()
-	for i, record := range records {
-		shares[i] = record.Shares
-		seen = seen.Add(record.Shares)
-	}
-	if !seen.Equal(queued) {
-		return types.ErrPostcondition.Wrapf("records hold %s shares and the batch holds %s", seen, queued)
-	}
-	for i, part := range splitClose(shares, queued, closing, principal) {
-		record := records[i]
-		recipient, err := sdk.AccAddressFromBech32(record.Recipient)
-		if err != nil {
-			return err
-		}
-		if part.carried.IsPositive() {
-			if err := k.addToRecord(ctx, next, recipient, part.carried); err != nil {
-				return err
-			}
-		}
-		if part.closed.IsPositive() {
-			record.Shares, record.PrincipalStart, record.PrincipalEnd = part.closed, part.start, part.end
-			if err := k.Records.Set(ctx, collections.Join(batch, []byte(recipient)), record); err != nil {
-				return err
-			}
-		} else if err := k.removeRecord(ctx, batch, recipient); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // closeAmounts returns the shares c that close and their value v, given the
 // queued shares s, backing B, supply S and the capacity P of the withdrawal
 // plan. If P covers floor(s×B/S), every queued share closes. Otherwise
@@ -307,29 +275,4 @@ func closeAmounts(queued, backing, supply, capacity math.Int) (closing, value ma
 		closing = math.MinInt(queued, mulDivFloor(capacity, supply, backing))
 	}
 	return closing, mulDivFloor(closing, backing, supply)
-}
-
-// closedPart is one record's share of a close: the shares that closed, the
-// shares carried forward and the closed part's interval of the principal.
-type closedPart struct {
-	closed, carried, start, end math.Int
-}
-
-// splitClose divides c closing shares over records listed in canonical
-// order. A record occupying [a,b) of the s queued shares closes
-// floor(c×b/s) − floor(c×a/s) of them, so the parts sum to exactly c.
-func splitClose(shares []math.Int, queued, closing, principal math.Int) []closedPart {
-	parts := make([]closedPart, len(shares))
-	seen, closedSoFar := math.ZeroInt(), math.ZeroInt()
-	for i, s := range shares {
-		seen = seen.Add(s)
-		closedThrough := mulDivFloor(closing, seen, queued)
-		closed := closedThrough.Sub(closedSoFar)
-		parts[i] = closedPart{
-			closed: closed, carried: s.Sub(closed),
-			start: mulDivFloor(principal, closedSoFar, closing), end: mulDivFloor(principal, closedThrough, closing),
-		}
-		closedSoFar = closedThrough
-	}
-	return parts
 }

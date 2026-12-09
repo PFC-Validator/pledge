@@ -53,6 +53,12 @@ service Query {
     option (google.api.http).get = "/phoenix/liquidstaking/v1/movement";
   }
 
+  // Allocation returns the unfinished division of a closed batch over its
+  // records. pending is false when every closed batch is fully divided.
+  rpc Allocation(QueryAllocationRequest) returns (QueryAllocationResponse) {
+    option (google.api.http).get = "/phoenix/liquidstaking/v1/allocation";
+  }
+
   // Arrivals returns the record of stake the module added to one validator.
   rpc Arrivals(QueryArrivalsRequest) returns (QueryArrivalsResponse) {
     option (google.api.http).get = "/phoenix/liquidstaking/v1/arrivals/{validator}";
@@ -250,6 +256,15 @@ message QueryArrivalsResponse {
   ArrivalBase base = 1 [(gogoproto.nullable) = false];
   repeated ArrivalEntry entries = 2 [(gogoproto.nullable) = false];
   cosmos.base.query.v1beta1.PageResponse pagination = 3;
+}
+
+// QueryAllocationRequest is the request for Query/Allocation.
+message QueryAllocationRequest {}
+
+// QueryAllocationResponse is the response for Query/Allocation.
+message QueryAllocationResponse {
+  bool pending = 1;
+  Allocation allocation = 2 [(gogoproto.nullable) = false];
 }
 
 // QueryMovementRequest is the request for Query/Movement.

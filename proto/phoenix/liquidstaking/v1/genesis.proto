@@ -32,4 +32,7 @@ message GenesisState {
   repeated StakeLock locks = 21 [(gogoproto.nullable) = false];
   repeated ArrivalEntry arrivals = 22 [(gogoproto.nullable) = false];
   repeated ArrivalBase arrival_bases = 23 [(gogoproto.nullable) = false];
+  // allocation is the unfinished division of a closed batch, if any. A zero
+  // batch_id means none.
+  Allocation allocation = 24 [(gogoproto.nullable) = false];
 }

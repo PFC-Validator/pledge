@@ -59,8 +59,11 @@ type Keeper struct {
 	Arrivals     collections.Map[collections.Pair[string, int64], types.ArrivalEntry]
 	ArrivalBases collections.Map[string, types.ArrivalBase]
 	OpenBatchID  collections.Item[uint64]
-	Revisions    collections.Map[uint64, types.PolicyRevision]
-	Batches      collections.Map[uint64, types.Batch]
+	// Allocation is the unfinished division of a closed batch over its
+	// records. It is absent when there is none.
+	Allocation collections.Item[types.Allocation]
+	Revisions  collections.Map[uint64, types.PolicyRevision]
+	Batches    collections.Map[uint64, types.Batch]
 	// Records are keyed by batch and raw recipient bytes, so iterating one
 	// batch visits recipients in canonical address order.
 	Records    collections.Map[collections.Pair[uint64, []byte], types.RedemptionRecord]
@@ -124,6 +127,7 @@ func NewKeeper(
 	k.Locks = collections.NewMap(sb, types.LocksKey, "locks", collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.StakeLock](cdc))
 	k.Arrivals = collections.NewMap(sb, types.ArrivalsKey, "arrivals", collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.ArrivalEntry](cdc))
 	k.ArrivalBases = collections.NewMap(sb, types.ArrivalBasesKey, "arrival_bases", collections.StringKey, codec.CollValue[types.ArrivalBase](cdc))
+	k.Allocation = collections.NewItem(sb, types.AllocationKey, "allocation", codec.CollValue[types.Allocation](cdc))
 	schema, err := sb.Build()
 	if err != nil {
 		panic(err)

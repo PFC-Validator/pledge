@@ -87,6 +87,9 @@ message Params {
   // liability_reserve_bps is the governed floor of the reserve fraction:
   // delegations must stay above this share of departed stake.
   uint32 liability_reserve_bps = 22;
+  // allocation_page_size is the number of redemption records one block
+  // divides a closed batch over.
+  uint32 allocation_page_size = 23;
 }
 
 // ValidatorWeight is one row of a policy revision's weight table.
@@ -282,6 +285,46 @@ message RedemptionRecord {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+}
+
+// Allocation is the progress of dividing a closed batch over its records.
+// It exists from the close until the last record is written. Until then the
+// batch pays no claim and the next batch does not close.
+message Allocation {
+  uint64 batch_id = 1;
+  // queued, closing and principal are the batch's totals at its close: the
+  // shares its records held, the shares that closed and their value.
+  string queued = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string closing = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string principal = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // cursor is the last recipient written, empty before the first.
+  bytes cursor = 5;
+  // seen and closed are the queued and the closed shares of the records
+  // written so far.
+  string seen = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string closed = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // records counts the records written so far.
+  uint64 records = 8;
 }
 
 // UnbondingEntry is one native undelegation owned by a batch.
