@@ -415,3 +415,44 @@ func TestGenesisRoundTrip(t *testing.T) {
 	require.Error(t, exported.Validate())
 	require.NoError(t, types.DefaultGenesis().Validate())
 }
+
+// The roster limit counts every validator the module has to follow, not
+// only those the new table names: one that still holds its stake, and one
+// its stake has left while that stake can still be charged for a slash. A
+// table that names no new validator is accepted whatever the count.
+func TestRosterLimitCountsEveryFollowedValidator(t *testing.T) {
+	f := newFixture(t, 3, 10*luna, moving(func(p *types.Params) {
+		p.MaxTrackedValidators, p.ModuleRedelegationCooldown = 2, 0
+	}))
+	f.activate(1, 1, 0)
+	f.mustDeposit(f.users[0], 20*luna)
+	f.boundary()
+	f.pages()
+	require.EqualValues(t, 10*luna, f.held(f.vals[1]))
+	version := uint64(1)
+	schedule := func(vals ...int) error {
+		rev := types.PolicyRevision{Version: version + 1, FirstEpoch: f.epoch().Number + 1}
+		for _, i := range vals {
+			rev.Weights = append(rev.Weights, types.ValidatorWeight{Validator: f.vals[i].addr.String(), Weight: 1})
+		}
+		err := f.k.SchedulePolicyRevision(f.ctx, rev)
+		if err == nil {
+			version++
+		}
+		return err
+	}
+
+	require.ErrorIs(t, schedule(0, 2), types.ErrInvalidRevision, "a third validator to follow")
+	require.NoError(t, schedule(0), "a roster can shrink")
+	f.boundary()
+	f.pages()
+	require.Zero(t, f.held(f.vals[1]))
+	require.NotEmpty(t, f.left(f.vals[1]))
+	require.ErrorIs(t, schedule(0, 2), types.ErrInvalidRevision, "the stake that left the second can still be charged")
+
+	// One unbonding period later nothing ties the module to it.
+	for i := 0; i < 8; i++ {
+		f.boundary()
+	}
+	require.NoError(t, schedule(0, 2))
+}

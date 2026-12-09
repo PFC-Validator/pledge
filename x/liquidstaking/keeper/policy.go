@@ -26,6 +26,24 @@ func (k *Keeper) SchedulePolicyRevision(ctx sdk.Context, revision types.PolicyRe
 	if err != nil {
 		return err
 	}
+	// The limit is on every validator the module has to follow, not only
+	// on those one table names. A revision that names no new validator is
+	// accepted even over the limit, so a roster can always shrink.
+	tracked, err := k.trackedValidators(ctx, epoch)
+	if err != nil {
+		return err
+	}
+	added := 0
+	for _, w := range revision.Weights {
+		if !tracked[w.Validator] {
+			added++
+		}
+	}
+	if added > 0 && uint32(len(tracked)+added) > params.MaxTrackedValidators {
+		return types.ErrInvalidRevision.Wrapf(
+			"the module follows %d validators and the revision adds %d; the limit is %d",
+			len(tracked), added, params.MaxTrackedValidators)
+	}
 	if revision.FirstEpoch <= epoch.Number {
 		return types.ErrInvalidRevision.Wrapf("first epoch %d is not after the current epoch %d", revision.FirstEpoch, epoch.Number)
 	}
@@ -48,6 +66,47 @@ func (k *Keeper) SchedulePolicyRevision(ctx sdk.Context, revision types.PolicyRe
 		sdk.NewAttribute("version", fmt.Sprint(revision.Version)),
 		sdk.NewAttribute("first_epoch", fmt.Sprint(revision.FirstEpoch))))
 	return nil
+}
+
+// trackedValidators is every validator the module has to follow: one with a
+// target now or in a stored revision, a delegation, an unbonding entry of a
+// batch, or a departed-stake entry that has not expired. The per-block
+// check, a boundary and a slash each do work for some of them.
+func (k *Keeper) trackedValidators(ctx sdk.Context, epoch types.EpochState) (map[string]bool, error) {
+	tracked := make(map[string]bool)
+	for _, w := range epoch.Eligible {
+		tracked[w.Validator] = true
+	}
+	if err := k.Revisions.Walk(ctx, nil, func(_ uint64, r types.PolicyRevision) (bool, error) {
+		for _, w := range r.Weights {
+			tracked[w.Validator] = true
+		}
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := k.Positions.Walk(ctx, nil, func(validator string, _ types.Position) (bool, error) {
+		tracked[validator] = true
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	if err := k.Entries.Walk(ctx, nil, func(_ uint64, e types.UnbondingEntry) (bool, error) {
+		tracked[e.Validator] = true
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	now := ctx.BlockTime()
+	if err := k.Departed.Walk(ctx, nil, func(_ departedKey, e types.DepartedEntry) (bool, error) {
+		if e.ExpiryTime.After(now) {
+			tracked[e.Validator] = true
+		}
+		return false, nil
+	}); err != nil {
+		return nil, err
+	}
+	return tracked, nil
 }
 
 // retarget is the cutoff of the epoch being opened. It activates the newest
