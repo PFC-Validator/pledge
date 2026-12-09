@@ -224,7 +224,7 @@ func (k *Keeper) undelegate(ctx sdk.Context, batch uint64, addr sdk.ValAddress, 
 	if err := k.faultAt("close:undelegate"); err != nil {
 		return entry, err
 	}
-	shares, err := k.staking.ValidateUnbondAmount(ctx, k.delegator, addr, amount)
+	shares, err := k.sharesToTake(ctx, addr, amount)
 	if err != nil {
 		return entry, err
 	}

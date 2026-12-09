@@ -378,3 +378,33 @@ func TestMovesFromOneSourceShareAPageEntry(t *testing.T) {
 	f.endBlock(time.Minute)
 	f.stakingSound()
 }
+
+// At a validator that was slashed a share is worth less than a token. One
+// unit can then convert to shares worth less than one unit, which x/staking
+// refuses to redelegate: nothing moves and nothing fails, so a slash
+// settlement or a movement page that meets such an amount carries on. An
+// amount that is all the position is worth takes all its shares and leaves
+// no position behind.
+func TestMovingDustFromASlashedValidator(t *testing.T) {
+	f := three(t)
+	a, b := f.vals[0], f.vals[1]
+	_, err := f.app.StakingKeeper.Slash(f.ctx, b.cons, f.ctx.BlockHeight(), 20, math.LegacyMustNewDecFromStr("0.013"))
+	require.NoError(t, err)
+	f.endBlock(time.Minute)
+	held := f.held(b)
+	require.EqualValues(t, 9_870_000, held)
+
+	moved, err := f.k.Move(f.ctx, b.addr, a.addr, math.OneInt())
+	require.NoError(t, err)
+	require.True(t, moved.IsZero(), moved.String())
+	require.Equal(t, held, f.held(b))
+	require.Empty(t, f.left(b))
+
+	moved, err = f.k.Move(f.ctx, b.addr, a.addr, math.NewInt(held))
+	require.NoError(t, err)
+	require.Equal(t, held, moved.Int64())
+	_, err = f.app.StakingKeeper.GetDelegation(f.ctx, f.k.DelegatorAddress(), b.addr)
+	require.ErrorIs(t, err, stakingtypes.ErrNoDelegation)
+	f.endBlock(time.Minute)
+	f.stakingSound()
+}

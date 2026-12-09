@@ -49,18 +49,50 @@ func (k *Keeper) addDeparted(ctx sdk.Context, source string, sequence uint64, am
 	return k.adjust(ctx, func(a *types.Accounting) { a.DepartedStake = a.DepartedStake.Add(amount) })
 }
 
+// sharesToTake converts tokens the module takes from its delegation at a
+// validator into shares. An amount that is all the delegation is worth takes
+// all of its shares. Converting the amount instead can leave shares worth
+// less than one unit behind: a position the module would follow for ever
+// and could never move.
+func (k *Keeper) sharesToTake(ctx context.Context, addr sdk.ValAddress, amount math.Int) (math.LegacyDec, error) {
+	d, err := k.staking.GetDelegation(ctx, k.delegator, addr)
+	if err != nil {
+		return math.LegacyDec{}, err
+	}
+	v, err := k.staking.GetValidator(ctx, addr)
+	if err != nil {
+		return math.LegacyDec{}, err
+	}
+	if amount.IsPositive() && amount.Equal(v.TokensFromShares(d.Shares).TruncateInt()) {
+		return d.Shares, nil
+	}
+	return k.staking.ValidateUnbondAmount(ctx, k.delegator, addr, amount)
+}
+
 // move redelegates amount from one validator to another without the native
 // wait and records it at both ends: as an arrival at the destination and as
 // departed stake, still liable, at the source. It returns the tokens moved.
+//
+// At a validator that was once slashed a share is worth less than a token,
+// and an amount of a unit or two can convert to shares worth less than one
+// unit. x/staking refuses to redelegate that. Nothing is moved then and no
+// error is returned: a caller that could not move dust has not failed.
 func (k *Keeper) move(ctx sdk.Context, src, dst sdk.ValAddress, amount math.Int, sequence uint64) (math.Int, error) {
-	shares, err := k.staking.ValidateUnbondAmount(ctx, k.delegator, src, amount)
+	shares, err := k.sharesToTake(ctx, src, amount)
 	if err != nil {
 		return math.Int{}, err
 	}
-	moved, added, err := k.staking.InstantRedelegate(ctx, k.delegator, src, dst, shares)
+	// x/staking has already taken the shares when it finds them worth
+	// nothing, so the attempt runs in a cache of its own.
+	attempt, commit := ctx.CacheContext()
+	moved, added, err := k.staking.InstantRedelegate(attempt, k.delegator, src, dst, shares)
+	if errors.Is(err, stakingtypes.ErrTinyRedelegationAmount) {
+		return math.ZeroInt(), nil
+	}
 	if err != nil {
 		return math.Int{}, err
 	}
+	commit()
 	if err := k.recordShares(ctx, src, shares.Neg()); err != nil {
 		return math.Int{}, err
 	}

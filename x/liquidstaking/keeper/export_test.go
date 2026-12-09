@@ -80,3 +80,9 @@ func Targets(total math.Int, addrs []sdk.ValAddress, weights []uint64) []math.In
 	}
 	return out
 }
+
+// Move redelegates in the caller's context, as a movement page or a slash
+// settlement does.
+func (k *Keeper) Move(ctx sdk.Context, src, dst sdk.ValAddress, amount math.Int) (math.Int, error) {
+	return k.move(ctx, src, dst, amount, 0)
+}

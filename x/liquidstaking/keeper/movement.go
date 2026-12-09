@@ -193,6 +193,7 @@ func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 	type side struct {
 		addr   sdk.ValAddress
 		amount math.Int
+		leave  bool // a source with no target, which should be emptied
 	}
 	var sources, destinations []side
 	for _, s := range slots {
@@ -204,7 +205,7 @@ func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 				return err
 			}
 			if movable := math.MinInt(deviation, s.current.Sub(locked)); movable.IsPositive() {
-				sources = append(sources, side{s.addr, movable})
+				sources = append(sources, side{s.addr, movable, !s.target.IsPositive()})
 			}
 		case s.eligible && deviation.IsNegative() && deviation.Neg().GTE(deadband):
 			want := deviation.Neg()
@@ -212,7 +213,7 @@ func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 				want = math.MinInt(want, *r)
 			}
 			if want.IsPositive() {
-				destinations = append(destinations, side{s.addr, want})
+				destinations = append(destinations, side{addr: s.addr, amount: want})
 			}
 		}
 	}
@@ -237,6 +238,22 @@ func (k *Keeper) planMovement(ctx sdk.Context, epoch types.EpochState) error {
 		}
 		if !destinations[j].amount.IsPositive() {
 			j++
+		}
+	}
+	// The targets are rounded down, so the deficits can add up to a few
+	// units less than the surpluses. A source that is to be emptied sends
+	// that remainder with its last move rather than keep a position worth
+	// a unit or two, which the module would have to follow for ever.
+	remainder := math.NewInt(int64(len(slots)))
+	for _, s := range sources {
+		if !s.leave || !s.amount.IsPositive() || s.amount.GT(remainder) {
+			continue
+		}
+		for i := len(state.Moves) - 1; i >= 0; i-- {
+			if state.Moves[i].Source == s.addr.String() {
+				state.Moves[i].Amount = state.Moves[i].Amount.Add(s.amount)
+				break
+			}
 		}
 	}
 	return k.Movement.Set(ctx, state)
@@ -422,6 +439,9 @@ func (k *Keeper) executeMove(
 	}
 	if moved, err = k.move(ctx, src, dst, amount, state.Pages); err != nil {
 		return math.ZeroInt(), false, "", err
+	}
+	if moved.IsZero() {
+		return moved, false, "the amount is worth less than one unit at the source", nil
 	}
 
 	// The stake is locked at the destination from the plan's cutoff.
