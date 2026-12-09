@@ -7,6 +7,11 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
+// SetRaw writes one key of the module store, as the prototype did.
+func (k *Keeper) SetRaw(ctx sdk.Context, key, value []byte) error {
+	return k.store.OpenKVStore(ctx).Set(key, value)
+}
+
 // SetFault makes a named point fail. Only tests can reach it.
 func (k *Keeper) SetFault(f func(point string) error) { k.fault = f }
 

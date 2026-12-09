@@ -46,6 +46,24 @@ type fixture struct {
 // used as written: params lets a test set the minimum sizes it needs.
 func newFixture(t *testing.T, n int, selfStake int64, params func(*types.Params)) *fixture {
 	t.Helper()
+	f := bareFixture(t, n, selfStake)
+	g := types.DefaultGenesis()
+	g.Params.MinInitialDeposit = math.NewInt(1_000)
+	g.Params.MinLockedShares = math.NewInt(100)
+	g.Params.MaxPoolShareBps = types.BasisPoints
+	// Tests of redelegation switch it on; the rest keep stake where deposits put it.
+	g.Params.MovementPageSize = 0
+	if params != nil {
+		params(&g.Params)
+	}
+	require.NoError(t, f.k.InitGenesis(f.ctx, *g))
+	return f
+}
+
+// bareFixture is the application with n bonded validators and a module that
+// has no state yet.
+func bareFixture(t *testing.T, n int, selfStake int64) *fixture {
+	t.Helper()
 	s := new(test_helpers.AppTestSuite)
 	s.SetT(t)
 	s.Setup()
@@ -80,17 +98,6 @@ func newFixture(t *testing.T, n int, selfStake int64, params func(*types.Params)
 		}
 	}
 	f.users = s.CreateRandomAccounts(4)
-
-	g := types.DefaultGenesis()
-	g.Params.MinInitialDeposit = math.NewInt(1_000)
-	g.Params.MinLockedShares = math.NewInt(100)
-	g.Params.MaxPoolShareBps = types.BasisPoints
-	// Tests of redelegation switch it on; the rest keep stake where deposits put it.
-	g.Params.MovementPageSize = 0
-	if params != nil {
-		params(&g.Params)
-	}
-	require.NoError(t, f.k.InitGenesis(f.ctx, *g))
 	return f
 }
 

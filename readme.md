@@ -37,6 +37,17 @@ make network-daemon
 scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terrad
 ```
 
+A chain that already ran the `v2.23` upgrade with the deposit-only xLUNA prototype takes the `v2.23.1` upgrade instead. It adds no store. Its migration imports the prototype's pool: the delegations become the module's positions, the receipts keep their holders, and the fixed roster is scheduled as policy revision 1 for the first boundary. The delegator account gains the permission to burn, which no exit can close without. Any LUNA sitting in the delegator account moves to the rewards account, and rewards that accrued under the prototype enter the price at the first settlement, which the first deposit runs before it prices. The import also mints `min_locked_shares` (1,000 base units) into module custody so that supply cannot return to zero; existing holders give up that much value between them. Deposits stay paused if governance had switched the prototype off or if the imported state fails the invariants.
+
+The fixture below stakes through a prototype build, votes the upgrade and then takes a deposit, closes an exit and pays it on the imported pool. Build the prototype from the commit before the module replaced it:
+
+```sh
+git worktree add --detach ../pledge-prototype 9fdd546
+(cd ../pledge-prototype && scripts/prepare-deps && make network-daemon)
+make network-daemon
+scripts/rehearsal/check-prototype-upgrade ../pledge-prototype/build/terrad build/terrad
+```
+
 ## Exercise xLUNA
 
 `x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Stake the module delegates does not vote and is left out of the governance quorum base. The module also redelegates its stake toward the policy targets, without the native redelegation wait, and stays liable for stake it moved away from a validator that is later slashed. Use test funds.

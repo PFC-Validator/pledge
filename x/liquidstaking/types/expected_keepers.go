@@ -15,6 +15,8 @@ import (
 type AccountKeeper interface {
 	GetModuleAddress(name string) sdk.AccAddress
 	GetModuleAccount(ctx context.Context, name string) sdk.ModuleAccountI
+	GetModuleAddressAndPermissions(name string) (sdk.AccAddress, []string)
+	SetModuleAccount(ctx context.Context, macc sdk.ModuleAccountI)
 }
 
 // BankKeeper is the part of x/bank the module uses.

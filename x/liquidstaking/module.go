@@ -5,7 +5,6 @@ package liquidstaking
 import (
 	"context"
 	"encoding/json"
-	"errors"
 
 	"cosmossdk.io/core/appmodule"
 	"github.com/cosmos/cosmos-sdk/client"
@@ -80,12 +79,9 @@ func (AppModule) ConsensusVersion() uint64 { return ConsensusVersion }
 func (m AppModule) RegisterServices(c module.Configurator) {
 	types.RegisterMsgServer(c.MsgServer(), keeper.NewMsgServerImpl(m.keeper))
 	types.RegisterQueryServer(c.QueryServer(), keeper.NewQueryServerImpl(m.keeper))
-	// A chain that ran the prototype stores its roster and delegations under
-	// version 1. Importing them is part of the upgrade work and is refused
-	// here until that path exists, so the state is never silently dropped.
-	if err := c.RegisterMigration(types.ModuleName, 1, func(sdk.Context) error {
-		return errors.New("liquidstaking: importing prototype (pledge.liquidstaking.v1) state is not implemented")
-	}); err != nil {
+	// A chain that ran the prototype holds its roster under version 1 and
+	// its pool in x/staking and x/bank. The migration imports both.
+	if err := c.RegisterMigration(types.ModuleName, 1, m.keeper.MigratePrototype); err != nil {
 		panic(err)
 	}
 }

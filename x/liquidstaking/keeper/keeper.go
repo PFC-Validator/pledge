@@ -22,6 +22,9 @@ import (
 type Keeper struct {
 	cdc       codec.BinaryCodec
 	authority string
+	// store is used directly only by the migration from the prototype,
+	// whose single key the schema below reuses.
+	store corestore.KVStoreService
 
 	account  types.AccountKeeper
 	bank     types.BankKeeper
@@ -88,7 +91,7 @@ func NewKeeper(
 	account types.AccountKeeper, bank types.BankKeeper, staking types.StakingKeeper, distr types.DistrKeeper,
 	slashing types.SlashingKeeper, authority string,
 ) *Keeper {
-	k := &Keeper{cdc: cdc, authority: authority, account: account, bank: bank, staking: staking, distr: distr, slashing: slashing}
+	k := &Keeper{cdc: cdc, authority: authority, store: storeService, account: account, bank: bank, staking: staking, distr: distr, slashing: slashing}
 	for name, dst := range map[string]*sdk.AccAddress{
 		types.DelegatorAccount: &k.delegator, types.RewardsAccount: &k.rewards, types.ClaimsAccount: &k.claims,
 	} {
