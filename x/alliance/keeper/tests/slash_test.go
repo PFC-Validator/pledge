@@ -379,6 +379,88 @@ func TestRedelegationSlashUsesRemainingBalance(t *testing.T) {
 	require.False(t, index.Valid())
 }
 
+// redelegationFromSharedValidator has a bystander with 1000 and a mover with
+// 100 delegated to the source validator, and the mover's 100 redelegated to
+// the destination.
+func redelegationFromSharedValidator(t *testing.T) (app *test_helpers.App, ctx sdk.Context, srcAddr, dstAddr sdk.ValAddress, mover sdk.AccAddress) {
+	t.Helper()
+	app, ctx = createTestContext(t)
+	ctx = ctx.WithBlockTime(time.Unix(1, 0).UTC()).WithBlockHeight(1)
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 4, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1000)))
+	srcAddr, dstAddr = sdk.ValAddress(addrs[0]), sdk.ValAddress(addrs[1])
+	bystander, mover := addrs[2], addrs[3]
+	pubKeys := test_helpers.CreateTestPubKeys(2)
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, srcAddr, pubKeys[0]))
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, dstAddr, pubKeys[1]))
+	app.AllianceKeeper.InitGenesis(ctx, &types.GenesisState{
+		Params: types.DefaultParams(),
+		Assets: []types.AllianceAsset{
+			types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime()),
+		},
+	})
+	for delegator, amount := range map[string]int64{bystander.String(): 1000, mover.String(): 100} {
+		src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Delegate(ctx, sdk.MustAccAddressFromBech32(delegator), src, sdk.NewInt64Coin(AllianceDenom, amount))
+		require.NoError(t, err)
+	}
+	src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+	require.NoError(t, err)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Redelegate(ctx, mover, src, dst, sdk.NewInt64Coin(AllianceDenom, 100))
+	require.NoError(t, err)
+	return app, ctx, srcAddr, dstAddr, mover
+}
+
+func requireSourceSlashedByTenth(t *testing.T, app *test_helpers.App, ctx sdk.Context, srcAddr sdk.ValAddress) {
+	t.Helper()
+	require.NoError(t, app.StakingKeeper.Hooks().BeforeValidatorSlashed(ctx, srcAddr, math.LegacyNewDecWithPrec(1, 1)))
+	src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+	require.NoError(t, err)
+	require.Equal(t, math.LegacyNewDec(900), sdk.DecCoins(src.ValidatorShares).AmountOf(AllianceDenom))
+}
+
+// A delegator that redelegates and then undelegates most of it at the
+// destination leaves less there than the slash asks for. That used to fail the
+// slash of the source validator as a whole, and x/staking only logs the error,
+// so every Alliance delegation to that validator went unslashed.
+func TestSlashingAfterRedelegationAndUndelegationAtDestination(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 95))
+	require.NoError(t, err)
+
+	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
+
+	// The slash asks for 10 and the 5 that were left are taken.
+	delegation, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.True(t, found)
+	require.True(t, delegation.Shares.IsZero(), delegation.Shares.String())
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	require.True(t, dst.TotalDelegationSharesWithDenom(AllianceDenom).IsZero())
+	var balance sdk.Coin
+	app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+		balance = redelegation.Balance
+		return true
+	})
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 90), balance)
+}
+
+// The same holds when the destination validator has been removed.
+func TestSlashingAfterRedelegationToRemovedValidator(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, _ := redelegationFromSharedValidator(t)
+	dst, err := app.StakingKeeper.GetValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	dst.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, dst))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, dstAddr))
+
+	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
+}
+
 func TestSlashingAfterUndelegation(t *testing.T) {
 	app, ctx := createTestContext(t)
 	startTime := time.Now()

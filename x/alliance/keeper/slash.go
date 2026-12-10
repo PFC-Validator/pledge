@@ -2,12 +2,14 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
 	"cosmossdk.io/math"
 
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	"github.com/terra-money/core/v2/x/alliance/types"
 )
@@ -98,6 +100,12 @@ func (k Keeper) slashRedelegations(ctx context.Context, valAddr sdk.ValAddress, 
 		if err != nil {
 			return err
 		}
+		// A destination that has left the validator set holds nothing to slash.
+		// Returning an error here would discard the slash of every other
+		// delegation to the source validator.
+		if _, err = k.stakingKeeper.GetValidator(ctx, dstValAddr); errors.Is(err, stakingtypes.ErrNoValidatorFound) {
+			continue
+		}
 		dstVal, err := k.GetAllianceValidator(ctx, dstValAddr)
 		if err != nil {
 			return err
@@ -121,6 +129,12 @@ func (k Keeper) slashRedelegations(ctx context.Context, valAddr sdk.ValAddress, 
 		// Slash delegation shares
 		slashedCoin := sdk.NewCoin(redelegation.Balance.Denom, tokensToSlash)
 		sharesToSlash, err := k.ValidateDelegatedAmount(delegation, slashedCoin, dstVal, asset)
+		if errors.Is(err, stakingtypes.ErrInsufficientShares) {
+			// The delegator has undelegated part of what it moved here. Slash
+			// what is left, as x/staking does, so that the slash of the source
+			// validator still goes through.
+			sharesToSlash, err = delegation.Shares, nil
+		}
 		if err != nil {
 			return err
 		}
