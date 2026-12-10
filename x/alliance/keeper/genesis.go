@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"fmt"
 	"time"
 
 	abci "github.com/cometbft/cometbft/abci/types"
@@ -13,9 +14,16 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 	if err := k.SetParams(ctx, g.Params); err != nil {
 		panic(err)
 	}
+	bondDenom, err := k.stakingKeeper.BondDenom(ctx)
+	if err != nil {
+		panic(err)
+	}
 	for _, asset := range g.Assets {
 		if err := sdk.ValidateDenom(asset.Denom); err != nil {
 			panic(err)
+		}
+		if asset.Denom == bondDenom {
+			panic(fmt.Errorf("%w: the staking bond denom %s cannot be an alliance asset", types.ErrInvalidGenesisState, bondDenom))
 		}
 		if err := k.SetAsset(ctx, asset); err != nil {
 			panic(err)

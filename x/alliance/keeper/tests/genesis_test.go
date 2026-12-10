@@ -25,7 +25,7 @@ func TestGenesis(t *testing.T) {
 			LastTakeRateClaimTime: time.Unix(0, 0).UTC(),
 		},
 		Assets: []types.AllianceAsset{
-			types.NewAllianceAsset("stake", math.LegacyNewDec(1), math.LegacyZeroDec(), math.LegacyNewDec(2), math.LegacyZeroDec(), ctx.BlockTime()),
+			types.NewAllianceAsset(AllianceDenom, math.LegacyNewDec(1), math.LegacyZeroDec(), math.LegacyNewDec(2), math.LegacyZeroDec(), ctx.BlockTime()),
 		},
 	})
 
@@ -41,7 +41,7 @@ func TestGenesis(t *testing.T) {
 	assets := app.AllianceKeeper.GetAllAssets(ctx)
 	require.Equal(t, 1, len(assets))
 	require.Equal(t, &types.AllianceAsset{
-		Denom:                "stake",
+		Denom:                AllianceDenom,
 		RewardWeight:         math.LegacyNewDec(1.0),
 		RewardWeightRange:    types.RewardWeightRange{Min: math.LegacyZeroDec(), Max: math.LegacyNewDec(2.0)},
 		TakeRate:             math.LegacyNewDec(0.0),

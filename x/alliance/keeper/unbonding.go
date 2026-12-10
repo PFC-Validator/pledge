@@ -67,6 +67,12 @@ func (k Keeper) CompleteUnbondings(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// Those tokens are bond denom, and so would be the deposits of an Alliance
+	// asset in that denom. CreateAlliance and InitGenesis refuse such an asset.
+	// Should state hold one anyway, its deposits are not to be burned.
+	if _, found := k.GetAssetByDenom(ctx, bondDenom); found {
+		return nil
+	}
 	coin := k.bankKeeper.GetBalance(ctx, moduleAddr, bondDenom)
 	if !coin.IsZero() {
 		err := k.bankKeeper.BurnCoins(ctx, types.ModuleName, sdk.NewCoins(coin))

@@ -210,6 +210,15 @@ func (m MsgServer) CreateAlliance(ctx context.Context, msg *types.MsgCreateAllia
 		return nil, sdkerrors.Wrapf(govtypes.ErrInvalidSigner, "invalid authority; expected %s, got %s", m.GetAuthority(), msg.Authority)
 	}
 	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	// The module mints and burns the bond denom to carry voting power, and
+	// cannot tell those tokens from deposits of the same denom.
+	bondDenom, err := m.stakingKeeper.BondDenom(sdkCtx)
+	if err != nil {
+		return nil, err
+	}
+	if msg.Denom == bondDenom {
+		return nil, status.Errorf(codes.InvalidArgument, "Alliance denom must not be the staking bond denom %s", bondDenom)
+	}
 	_, found := m.GetAssetByDenom(sdkCtx, msg.Denom)
 
 	if found {
@@ -228,7 +237,7 @@ func (m MsgServer) CreateAlliance(ctx context.Context, msg *types.MsgCreateAllia
 		RewardChangeInterval: msg.RewardChangeInterval,
 		LastRewardChangeTime: rewardStartTime,
 	}
-	err := m.SetAsset(sdkCtx, asset)
+	err = m.SetAsset(sdkCtx, asset)
 	return &types.MsgCreateAllianceResponse{}, err
 }
 
