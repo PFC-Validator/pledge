@@ -17,6 +17,9 @@ func EndBlocker(ctx sdk.Context, k keeper.Keeper) error {
 	if err := k.CompleteUnbondings(ctx); err != nil {
 		return fmt.Errorf("failed to complete undelegations from x/alliance module: %s", err)
 	}
+	if err := k.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock); err != nil {
+		return fmt.Errorf("failed to release delegations from removed validators: %s", err)
+	}
 
 	assets := k.GetAllAssets(ctx)
 	if err := k.InitializeAllianceAssets(ctx, assets); err != nil {

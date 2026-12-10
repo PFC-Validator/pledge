@@ -367,6 +367,7 @@ func TestSuccessfulRedelegation(t *testing.T) {
 			SrcValidatorAddress: valAddr1.String(),
 			DstValidatorAddress: valAddr2.String(),
 			Balance:             sdk.NewCoin(AllianceDenom, math.NewInt(500_000)),
+			UnbondingBalance:    sdk.Coin{Amount: math.ZeroInt()},
 		}, redelegation)
 	}
 

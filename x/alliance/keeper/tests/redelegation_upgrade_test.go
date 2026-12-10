@@ -108,7 +108,7 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 		t.Helper()
 		version, err := app.GetModuleManager().RunMigrations(ctx, app.GetConfigurator(), fromVersion)
 		require.NoError(t, err)
-		require.Equal(t, uint64(6), version[types.ModuleName])
+		require.Equal(t, uint64(7), version[types.ModuleName])
 	}
 	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToModule(ctx, stakingtypes.BondedPoolName, stakingtypes.NotBondedPoolName, adjustment))
 	runMigration()
@@ -119,7 +119,7 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 		require.False(t, found, "legacy key %x", key)
 	}
 	require.True(t, app.AllianceKeeper.HasRedelegation(ctx, delAddr, dst, denom))
-	for _, entry := range []types.Redelegation{legacyA, legacyB} {
+	for i, entry := range []types.Redelegation{legacyA, legacyB} {
 		src, err := sdk.ValAddressFromBech32(entry.SrcValidatorAddress)
 		require.NoError(t, err)
 		key := types.GetRedelegationKey(delAddr, denom, src, dst, legacyCompletion)
@@ -128,7 +128,13 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 		require.NotNil(t, b)
 		var migrated types.Redelegation
 		require.NoError(t, migrated.Unmarshal(b))
-		require.Equal(t, entry, migrated)
+		require.Equal(t, entry.Balance, migrated.Balance)
+		require.Equal(t, entry.SrcValidatorAddress, migrated.SrcValidatorAddress)
+		expectedUnbonding := math.ZeroInt()
+		if i == 0 {
+			expectedUnbonding = math.NewInt(5)
+		}
+		require.Equal(t, sdk.NewCoin(denom, expectedUnbonding), migrated.UnbondingBalance)
 		hasIndex, err := store.Has(types.GetRedelegationIndexKey(src, legacyCompletion, denom, dst, delAddr))
 		require.NoError(t, err)
 		require.True(t, hasIndex)
@@ -142,7 +148,12 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 	require.Equal(t, priorBalance, app.BankKeeper.GetBalance(ctx, moduleAddr, denom))
 	unbondingAfter, err := store.Get(unbondingKey)
 	require.NoError(t, err)
-	require.Equal(t, unbondingValue, unbondingAfter)
+	var migratedUnbonding types.QueuedUndelegation
+	app.AppCodec().MustUnmarshal(unbondingAfter, &migratedUnbonding)
+	require.Len(t, migratedUnbonding.Entries, 1)
+	require.Equal(t, sdk.NewInt64Coin(denom, 5), migratedUnbonding.Entries[0].Balance)
+	require.Len(t, migratedUnbonding.Entries[0].RedelegationLiabilities, 1)
+	require.Equal(t, srcA.String(), migratedUnbonding.Entries[0].RedelegationLiabilities[0].SourceValidatorAddress)
 	unbondingIndexFound, err := store.Has(unbondingIndex)
 	require.NoError(t, err)
 	require.True(t, unbondingIndexFound)

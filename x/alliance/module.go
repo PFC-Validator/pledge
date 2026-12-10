@@ -17,6 +17,7 @@ import (
 	migrationsv4 "github.com/terra-money/core/v2/x/alliance/migrations/v4"
 	migrationsv5 "github.com/terra-money/core/v2/x/alliance/migrations/v5"
 	migrationsv6 "github.com/terra-money/core/v2/x/alliance/migrations/v6"
+	migrationsv7 "github.com/terra-money/core/v2/x/alliance/migrations/v7"
 	"github.com/terra-money/core/v2/x/alliance/types"
 
 	"cosmossdk.io/core/appmodule"
@@ -142,10 +143,14 @@ func (a AppModule) RegisterServices(cfg module.Configurator) {
 	if err != nil {
 		panic(fmt.Sprintf("failed to migrate x/alliance from version 5 to 6: %v", err))
 	}
+	err = cfg.RegisterMigration(types.ModuleName, 6, migrationsv7.Migrate(a.keeper))
+	if err != nil {
+		panic(fmt.Sprintf("failed to migrate x/alliance from version 6 to 7: %v", err))
+	}
 }
 
 func (a AppModule) ConsensusVersion() uint64 {
-	return 6
+	return 7
 }
 
 func (a AppModule) GenerateGenesisState(simState *module.SimulationState) {

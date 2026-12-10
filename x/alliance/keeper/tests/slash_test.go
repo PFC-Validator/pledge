@@ -8,6 +8,7 @@ import (
 	"cosmossdk.io/math"
 
 	"github.com/terra-money/core/v2/x/alliance"
+	"github.com/terra-money/core/v2/x/alliance/keeper"
 	test_helpers "github.com/terra-money/core/v2/x/alliance/testutil"
 	"github.com/terra-money/core/v2/x/alliance/types"
 
@@ -490,6 +491,34 @@ func TestSlashingAfterRedelegationAndFullUndelegationAtDestination(t *testing.T)
 	require.Equal(t, math.NewInt(90), queuedAt(t, app, ctx, mover, dstAddr))
 }
 
+// Shortening the staking unbonding period after a redelegation must neither
+// make the moved tokens withdrawable before their slash exposure ends nor
+// hide the destination undelegation from a source slash.
+func TestSlashingAfterRedelegationAndShorterUnbondingPeriod(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	var redelegationCompletion time.Time
+	app.AllianceKeeper.IterateRedelegations(ctx, func(_ types.Redelegation, completion time.Time) bool {
+		redelegationCompletion = completion
+		return true
+	})
+	require.False(t, redelegationCompletion.IsZero())
+
+	params, err := app.StakingKeeper.GetParams(ctx)
+	require.NoError(t, err)
+	params.UnbondingTime = time.Hour
+	require.NoError(t, app.StakingKeeper.SetParams(ctx, params))
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	undelegationCompletion, err := app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 100))
+	require.NoError(t, err)
+	require.Equal(t, redelegationCompletion, *undelegationCompletion)
+
+	feesBefore := feesCollected(app, ctx)
+	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
+	require.Equal(t, math.NewInt(90), queuedAt(t, app, ctx, mover, dstAddr))
+	require.Equal(t, math.NewInt(10), feesCollected(app, ctx).Sub(feesBefore))
+}
+
 // When the unbonding does not cover the slash, the rest comes out of what is
 // still delegated at the destination.
 func TestSlashingAfterRedelegationSplitsBetweenUnbondingAndDelegation(t *testing.T) {
@@ -563,6 +592,7 @@ func TestSlashingAfterRedelegationToRemovedValidator(t *testing.T) {
 	dst.Status = stakingtypes.Unbonded
 	require.NoError(t, app.StakingKeeper.SetValidator(ctx, dst))
 	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, dstAddr))
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
 
 	// Removal started the undelegation of the 100 that had moved there, and
 	// the slash comes out of that.

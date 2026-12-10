@@ -28,7 +28,7 @@ func (h Hooks) AfterValidatorConsKeyUpdated(_ context.Context, _, _ sdk.ConsAddr
 }
 
 func (h Hooks) AfterValidatorRemoved(ctx context.Context, _ sdk.ConsAddress, valAddr sdk.ValAddress) (err error) {
-	err = h.k.ReleaseRemovedValidator(ctx, valAddr)
+	err = h.k.QueueRemovedValidator(ctx, valAddr)
 	if err != nil {
 		return err
 	}

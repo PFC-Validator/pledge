@@ -1,7 +1,9 @@
 package keeper
 
 import (
+	"bytes"
 	"context"
+	"fmt"
 	"time"
 
 	"github.com/cosmos/cosmos-sdk/runtime"
@@ -366,9 +368,21 @@ func (k Keeper) GetDelegation(
 }
 
 func (k Keeper) SetDelegation(ctx context.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress, denom string, del types.Delegation) error {
+	store := k.storeService.OpenKVStore(ctx)
 	key := types.GetDelegationKey(delAddr, valAddr, denom)
 	b := k.cdc.MustMarshal(&del)
-	return k.storeService.OpenKVStore(ctx).Set(key, b)
+	if err := store.Set(key, b); err != nil {
+		return err
+	}
+	return store.Set(types.GetDelegationByValidatorIndexKey(valAddr, delAddr, denom), key)
+}
+
+func (k Keeper) DeleteDelegation(ctx context.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress, denom string) error {
+	store := k.storeService.OpenKVStore(ctx)
+	if err := store.Delete(types.GetDelegationKey(delAddr, valAddr, denom)); err != nil {
+		return err
+	}
+	return store.Delete(types.GetDelegationByValidatorIndexKey(valAddr, delAddr, denom))
 }
 
 func (k Keeper) DeleteRedelegation(ctx context.Context, redel types.Redelegation, completion time.Time) error {
@@ -403,6 +417,65 @@ func (k Keeper) IterateDelegations(ctx context.Context, cb func(d types.Delegati
 		k.cdc.MustUnmarshal(iter.Value(), &delegation)
 		if cb(delegation) {
 			break
+		}
+	}
+	return nil
+}
+
+func (k Keeper) IterateDelegationsByValidator(ctx context.Context, valAddr sdk.ValAddress, cb func(d types.Delegation) (stop bool)) error {
+	store := k.storeService.OpenKVStore(ctx)
+	iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.GetDelegationsByValidatorKey(valAddr))
+	defer iter.Close() //nolint:errcheck,nolintlint
+	for ; iter.Valid(); iter.Next() {
+		b, err := store.Get(iter.Value())
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			continue
+		}
+		var delegation types.Delegation
+		k.cdc.MustUnmarshal(b, &delegation)
+		if cb(delegation) {
+			break
+		}
+	}
+	return nil
+}
+
+// RebuildDelegationByValidatorIndex creates the validator-first index for
+// state written before consensus version 7.
+func (k Keeper) RebuildDelegationByValidatorIndex(ctx context.Context) error {
+	store := k.storeService.OpenKVStore(ctx)
+	index := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.DelegationByValidatorIndexKey)
+	var stale [][]byte
+	for ; index.Valid(); index.Next() {
+		stale = append(stale, bytes.Clone(index.Key()))
+	}
+	if err := index.Close(); err != nil {
+		return err
+	}
+	for _, key := range stale {
+		if err := store.Delete(key); err != nil {
+			return err
+		}
+	}
+
+	delegations := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.DelegationKey)
+	defer delegations.Close() //nolint:errcheck,nolintlint
+	for ; delegations.Valid(); delegations.Next() {
+		var delegation types.Delegation
+		k.cdc.MustUnmarshal(delegations.Value(), &delegation)
+		delAddr, err := sdk.AccAddressFromBech32(delegation.DelegatorAddress)
+		if err != nil {
+			return err
+		}
+		valAddr, err := sdk.ValAddressFromBech32(delegation.ValidatorAddress)
+		if err != nil {
+			return err
+		}
+		if err = store.Set(types.GetDelegationByValidatorIndexKey(valAddr, delAddr, delegation.Denom), bytes.Clone(delegations.Key())); err != nil {
+			return err
 		}
 	}
 	return nil
@@ -588,6 +661,16 @@ func (k Keeper) queueUndelegation(ctx context.Context, delAddr sdk.AccAddress, v
 		return time.Time{}, err
 	}
 	completionTime := sdkCtx.BlockTime().Add(unbondingTime)
+	liabilities, liabilityCompletion, err := k.allocateRedelegationLiabilities(ctx, delAddr, val, coin)
+	if err != nil {
+		return time.Time{}, err
+	}
+	// A redelegated token must not become withdrawable before its source-slash
+	// exposure ends, even if governance shortens the unbonding period after the
+	// redelegation was created.
+	if liabilityCompletion.After(completionTime) {
+		completionTime = liabilityCompletion
+	}
 	queueKey := types.GetUndelegationQueueKey(completionTime, delAddr)
 	b, err := store.Get(queueKey)
 	var queue types.QueuedUndelegation
@@ -595,18 +678,20 @@ func (k Keeper) queueUndelegation(ctx context.Context, delAddr sdk.AccAddress, v
 		queue = types.QueuedUndelegation{
 			Entries: []*types.Undelegation{
 				{
-					DelegatorAddress: delAddr.String(),
-					ValidatorAddress: val.String(),
-					Balance:          coin,
+					DelegatorAddress:        delAddr.String(),
+					ValidatorAddress:        val.String(),
+					Balance:                 coin,
+					RedelegationLiabilities: liabilities,
 				},
 			},
 		}
 	} else {
 		k.cdc.MustUnmarshal(b, &queue)
 		queue.Entries = append(queue.Entries, &types.Undelegation{
-			DelegatorAddress: delAddr.String(),
-			ValidatorAddress: val.String(),
-			Balance:          coin,
+			DelegatorAddress:        delAddr.String(),
+			ValidatorAddress:        val.String(),
+			Balance:                 coin,
+			RedelegationLiabilities: liabilities,
 		})
 	}
 	err = k.setQueuedUndelegations(ctx, completionTime, delAddr, queue)
@@ -618,6 +703,74 @@ func (k Keeper) queueUndelegation(ctx context.Context, delAddr sdk.AccAddress, v
 		return time.Time{}, err
 	}
 	return completionTime, nil
+}
+
+// allocateRedelegationLiabilities attaches the still-live source slash
+// exposure carried by an undelegation. The primary redelegation tracks how
+// much is already queued, so repeated partial undelegations cannot claim the
+// same liability twice.
+func (k Keeper) allocateRedelegationLiabilities(
+	ctx context.Context,
+	delAddr sdk.AccAddress,
+	dstVal sdk.ValAddress,
+	coin sdk.Coin,
+) ([]types.RedelegationLiability, time.Time, error) {
+	type record struct {
+		key        []byte
+		completion time.Time
+		value      types.Redelegation
+	}
+	store := k.storeService.OpenKVStore(ctx)
+	iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.GetRedelegationsKey(delAddr, coin.Denom, dstVal))
+	var records []record
+	for ; iter.Valid(); iter.Next() {
+		var redelegation types.Redelegation
+		k.cdc.MustUnmarshal(iter.Value(), &redelegation)
+		records = append(records, record{
+			key:        bytes.Clone(iter.Key()),
+			completion: types.ParseRedelegationKeyForCompletionTime(iter.Key()),
+			value:      redelegation,
+		})
+	}
+	if err := iter.Close(); err != nil {
+		return nil, time.Time{}, err
+	}
+
+	remaining := coin.Amount
+	latest := time.Time{}
+	liabilities := make([]types.RedelegationLiability, 0, len(records))
+	now := sdk.UnwrapSDKContext(ctx).BlockTime()
+	for _, record := range records {
+		if remaining.IsZero() || record.completion.Before(now) {
+			continue
+		}
+		unbonding := record.value.UnbondingBalance
+		if unbonding.Denom == "" {
+			unbonding = sdk.NewCoin(coin.Denom, math.ZeroInt())
+		}
+		if unbonding.Denom != coin.Denom || unbonding.Amount.IsNegative() || unbonding.Amount.GT(record.value.Balance.Amount) {
+			return nil, time.Time{}, fmt.Errorf("invalid unbonding balance for redelegation %x", record.key)
+		}
+		available := record.value.Balance.Amount.Sub(unbonding.Amount)
+		allocated := math.MinInt(remaining, available)
+		if !allocated.IsPositive() {
+			continue
+		}
+		liabilities = append(liabilities, types.RedelegationLiability{
+			SourceValidatorAddress:     record.value.SrcValidatorAddress,
+			RedelegationCompletionTime: record.completion,
+			Balance:                    sdk.NewCoin(coin.Denom, allocated),
+		})
+		record.value.UnbondingBalance = unbonding.AddAmount(allocated)
+		if err := store.Set(record.key, k.cdc.MustMarshal(&record.value)); err != nil {
+			return nil, time.Time{}, err
+		}
+		remaining = remaining.Sub(allocated)
+		if record.completion.After(latest) {
+			latest = record.completion
+		}
+	}
+	return liabilities, latest, nil
 }
 
 func (k Keeper) setQueuedUndelegations(ctx context.Context, completionTime time.Time, delAddr sdk.AccAddress, queuedDelegations types.QueuedUndelegation) error {
@@ -658,9 +811,7 @@ func (k Keeper) reduceDelegationShares(ctx context.Context, delAddr sdk.AccAddre
 		return err
 	}
 	if delegation.Shares.IsZero() {
-		store := k.storeService.OpenKVStore(ctx)
-		key := types.GetDelegationKey(delAddr, valAddr, coin.Denom)
-		return store.Delete(key)
+		return k.DeleteDelegation(ctx, delAddr, valAddr, coin.Denom)
 	}
 	return k.SetDelegation(ctx, delAddr, valAddr, coin.Denom, delegation)
 }
@@ -764,10 +915,8 @@ func (k Keeper) ClearDustDelegation(ctx context.Context, delAddr sdk.AccAddress,
 		tokensLeft := types.GetDelegationTokensWithShares(delegation.Shares, validator, asset)
 		// If there are no tokens that can be claimed by the delegation, delete the delegation
 		if tokensLeft.IsZero() {
-			store := k.storeService.OpenKVStore(ctx)
 			delAddr := sdk.MustAccAddressFromBech32(delegation.DelegatorAddress) // acc address should always be valid here
-			key := types.GetDelegationKey(delAddr, valAddr, asset.Denom)
-			err = store.Delete(key)
+			err = k.DeleteDelegation(ctx, delAddr, valAddr, asset.Denom)
 			if err != nil {
 				return err
 			}
@@ -794,60 +943,106 @@ func (k Keeper) ClearDustDelegation(ctx context.Context, delAddr sdk.AccAddress,
 	return nil
 }
 
-// ReleaseRemovedValidator handles a validator that x/staking has removed.
-// GetAllianceValidator needs the staking validator, so nothing delegated to it
-// here could be undelegated, redelegated or claimed afterwards. Everything
-// still delegated to it is therefore undelegated now, to be paid out after the
-// unbonding time like any other undelegation, and the validator's remaining
-// share of each asset goes back to the other validators.
-func (k Keeper) ReleaseRemovedValidator(ctx context.Context, valAddr sdk.ValAddress) error {
-	info, found := k.GetAllianceValidatorInfo(ctx, valAddr)
-	if !found {
-		return nil
-	}
-	sdkCtx := sdk.UnwrapSDKContext(ctx)
-	if !sdk.DecCoins(info.TotalDelegatorShares).IsZero() {
-		// The search below reads every Alliance delegation. A validator can be
-		// removed by the transaction that withdraws the last native delegation
-		// from it, and that delegator is not the one to pay for the search.
-		k.releaseDelegations(sdkCtx.WithGasMeter(storetypes.NewInfiniteGasMeter()), valAddr)
-	}
+const MaxRemovedValidatorDelegationsPerBlock = 100
 
-	info, _ = k.GetAllianceValidatorInfo(ctx, valAddr)
-	for _, share := range info.ValidatorShares {
-		asset, found := k.GetAssetByDenom(ctx, share.Denom)
-		if !found {
-			continue
-		}
-		asset.TotalValidatorShares = math.LegacyMaxDec(asset.TotalValidatorShares.Sub(share.Amount), math.LegacyZeroDec())
-		if err := k.SetAsset(ctx, asset); err != nil {
-			return err
-		}
-	}
-	return k.DeleteValidatorInfo(ctx, valAddr)
+// QueueRemovedValidator records a validator that x/staking has removed. Its
+// Alliance delegations are released in bounded end-block batches; a staking
+// hook must never scan global state or disable gas accounting.
+func (k Keeper) QueueRemovedValidator(ctx context.Context, valAddr sdk.ValAddress) error {
+	return k.storeService.OpenKVStore(ctx).Set(types.GetRemovedValidatorQueueKey(valAddr), []byte{})
 }
 
-// releaseDelegations undelegates each delegation to a removed validator on its
-// own branch of state. One that fails is logged and left as it was, which is
-// where all of them were left before, and the rest still go through.
-func (k Keeper) releaseDelegations(ctx sdk.Context, valAddr sdk.ValAddress) {
-	operator := valAddr.String()
-	var delegations []types.Delegation
-	_ = k.IterateDelegations(ctx, func(delegation types.Delegation) bool {
-		if delegation.ValidatorAddress == operator {
-			delegations = append(delegations, delegation)
+func (k Keeper) IsValidatorRemovalQueued(ctx context.Context, valAddr sdk.ValAddress) bool {
+	b, err := k.storeService.OpenKVStore(ctx).Get(types.GetRemovedValidatorQueueKey(valAddr))
+	return err == nil && b != nil
+}
+
+// ReleaseRemovedValidators undelegates at most limit positions per block. The
+// validator-first index makes the work proportional to the affected validator,
+// and the limit bounds consensus work even when that validator has many users.
+func (k Keeper) ReleaseRemovedValidators(ctx context.Context, limit int) error {
+	if limit <= 0 {
+		return nil
+	}
+	store := k.storeService.OpenKVStore(ctx)
+	queued := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.RemovedValidatorQueueKey)
+	var validators []sdk.ValAddress
+	for ; queued.Valid() && len(validators) < limit; queued.Next() {
+		validators = append(validators, bytes.Clone(types.ParseRemovedValidatorQueueKey(queued.Key())))
+	}
+	if err := queued.Close(); err != nil {
+		return err
+	}
+
+	processed := 0
+	for _, valAddr := range validators {
+		if processed >= limit {
+			break
 		}
-		return false
-	})
+		attempted, err := k.releaseDelegations(ctx, valAddr, limit-processed)
+		if err != nil {
+			return err
+		}
+		// An empty marker still consumes a unit of the work budget.
+		processed += max(attempted, 1)
+		if !k.hasDelegationsByValidator(ctx, valAddr) {
+			if err = k.finishRemovedValidator(ctx, valAddr); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func (k Keeper) hasDelegationsByValidator(ctx context.Context, valAddr sdk.ValAddress) bool {
+	iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx)), types.GetDelegationsByValidatorKey(valAddr))
+	defer iter.Close() //nolint:errcheck,nolintlint
+	return iter.Valid()
+}
+
+// releaseDelegations attempts a bounded batch. Each delegation has its own
+// cache branch, so one bad position is left for a later retry without rolling
+// back releases that succeeded.
+func (k Keeper) releaseDelegations(ctx context.Context, valAddr sdk.ValAddress, limit int) (int, error) {
+	var delegations []types.Delegation
+	if err := k.IterateDelegationsByValidator(ctx, valAddr, func(delegation types.Delegation) bool {
+		delegations = append(delegations, delegation)
+		return len(delegations) >= limit
+	}); err != nil {
+		return 0, err
+	}
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	for _, delegation := range delegations {
 		err := isolated(ctx, func(ctx context.Context) error {
 			return k.releaseDelegation(ctx, valAddr, delegation)
 		})
 		if err != nil {
-			k.Logger(ctx).Error("failed to release an alliance delegation to a removed validator",
-				"validator", operator, "delegator", delegation.DelegatorAddress, "denom", delegation.Denom, "error", err)
+			k.Logger(sdkCtx).Error("failed to release an alliance delegation to a removed validator",
+				"validator", valAddr.String(), "delegator", delegation.DelegatorAddress, "denom", delegation.Denom, "error", err)
 		}
 	}
+	return len(delegations), nil
+}
+
+func (k Keeper) finishRemovedValidator(ctx context.Context, valAddr sdk.ValAddress) error {
+	store := k.storeService.OpenKVStore(ctx)
+	info, found := k.GetAllianceValidatorInfo(ctx, valAddr)
+	if found {
+		for _, share := range info.ValidatorShares {
+			asset, found := k.GetAssetByDenom(ctx, share.Denom)
+			if !found {
+				continue
+			}
+			asset.TotalValidatorShares = math.LegacyMaxDec(asset.TotalValidatorShares.Sub(share.Amount), math.LegacyZeroDec())
+			if err := k.SetAsset(ctx, asset); err != nil {
+				return err
+			}
+		}
+		if err := k.DeleteValidatorInfo(ctx, valAddr); err != nil {
+			return err
+		}
+	}
+	return store.Delete(types.GetRemovedValidatorQueueKey(valAddr))
 }
 
 func (k Keeper) releaseDelegation(ctx context.Context, valAddr sdk.ValAddress, delegation types.Delegation) error {
@@ -855,11 +1050,9 @@ func (k Keeper) releaseDelegation(ctx context.Context, valAddr sdk.ValAddress, d
 	if err != nil {
 		return err
 	}
-	store := k.storeService.OpenKVStore(ctx)
-	delegationKey := types.GetDelegationKey(delAddr, valAddr, delegation.Denom)
 	asset, found := k.GetAssetByDenom(ctx, delegation.Denom)
 	if !found {
-		return store.Delete(delegationKey)
+		return k.DeleteDelegation(ctx, delAddr, valAddr, delegation.Denom)
 	}
 
 	// Rewards from before the validator left are paid if they can be. The
@@ -882,7 +1075,7 @@ func (k Keeper) releaseDelegation(ctx context.Context, valAddr sdk.ValAddress, d
 	if tokens.IsZero() {
 		// Shares too few to stand for a token. ClearDustDelegation would
 		// remove them after any other undelegation.
-		if err = store.Delete(delegationKey); err != nil {
+		if err = k.DeleteDelegation(ctx, delAddr, valAddr, delegation.Denom); err != nil {
 			return err
 		}
 		validator.ReduceShares(sdk.NewDecCoins(sdk.NewDecCoinFromDec(asset.Denom, delegation.Shares)), sdk.NewDecCoins())

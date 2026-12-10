@@ -47,6 +47,8 @@ var (
 	// Indexes for querying
 	// The migration retires the previous redelegation index keyspace 0x31.
 	RedelegationByValidatorIndexKey = []byte{0x33}
+	DelegationByValidatorIndexKey   = []byte{0x34}
+	RemovedValidatorQueueKey        = []byte{0x35}
 	// The full index looks like:
 	// 0x32 + valAddr + completionTime + denom + delAddr
 	// TODO: Simplify this index
@@ -60,6 +62,25 @@ func GetAssetKey(denom string) []byte {
 // GetDelegationKey key is in the format of delegator|validator|denom
 func GetDelegationKey(delAddr sdk.AccAddress, valAddr sdk.ValAddress, denom string) []byte {
 	return append(GetDelegationsKeyForAllDenoms(delAddr, valAddr), address.MustLengthPrefix(CreateDenomAddressPrefix(denom))...)
+}
+
+func GetDelegationsByValidatorKey(valAddr sdk.ValAddress) []byte {
+	return append(DelegationByValidatorIndexKey, address.MustLengthPrefix(valAddr)...)
+}
+
+func GetDelegationByValidatorIndexKey(valAddr sdk.ValAddress, delAddr sdk.AccAddress, denom string) []byte {
+	key := append(GetDelegationsByValidatorKey(valAddr), address.MustLengthPrefix(delAddr)...)
+	return append(key, address.MustLengthPrefix(CreateDenomAddressPrefix(denom))...)
+}
+
+func GetRemovedValidatorQueueKey(valAddr sdk.ValAddress) []byte {
+	return append(RemovedValidatorQueueKey, address.MustLengthPrefix(valAddr)...)
+}
+
+func ParseRemovedValidatorQueueKey(key []byte) sdk.ValAddress {
+	offset := len(RemovedValidatorQueueKey)
+	length := int(key[offset])
+	return sdk.ValAddress(key[offset+1 : offset+1+length])
 }
 
 // GetDelegationsKeyForAllDenoms creates the key for delegator bond with validator for all denoms

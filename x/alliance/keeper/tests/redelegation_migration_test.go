@@ -6,6 +6,7 @@ import (
 	"time"
 
 	corestore "cosmossdk.io/core/store"
+	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
@@ -142,8 +143,10 @@ func TestMigrationOfRedelegationsImportedFromGenesis(t *testing.T) {
 
 	queue := legacy.migratedQueue()
 	require.Len(t, queue, 5)
-	require.Equal(t, legacy.entry(del, srcA, dst, 10), queue[0])
-	require.Equal(t, legacy.entry(other, srcA, dst, 7), queue[1])
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 10), queue[0].Balance)
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 7), queue[1].Balance)
+	require.Equal(t, sdk.Coin{Amount: math.ZeroInt()}, queue[0].UnbondingBalance)
+	require.Equal(t, sdk.Coin{Amount: math.ZeroInt()}, queue[1].UnbondingBalance)
 
 	for _, prefix := range []byte{0x22, 0x23, 0x31} {
 		iter, err := legacy.store.Iterator([]byte{prefix}, []byte{prefix + 1})

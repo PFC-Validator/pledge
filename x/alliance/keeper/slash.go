@@ -137,15 +137,20 @@ func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, c
 	if err != nil {
 		return err
 	}
+	srcValAddr, err := sdk.ValAddressFromBech32(redelegation.SrcValidatorAddress)
+	if err != nil {
+		return err
+	}
 
 	queued, err := k.unbondingsAtDestination(ctx, unbondings, dstValAddr, denom, delAddr)
 	if err != nil {
 		return err
 	}
-	remaining, err := k.slashUnbondingAtDestination(ctx, delAddr, dstValAddr, denom, completion, tokensToSlash, queued)
+	remaining, err := k.slashUnbondingAtDestination(ctx, delAddr, srcValAddr, dstValAddr, denom, completion, tokensToSlash, queued)
 	if err != nil {
 		return err
 	}
+	takenFromUnbonding := tokensToSlash.Sub(remaining)
 	if remaining.IsPositive() {
 		if err = k.slashDelegationAtDestination(ctx, delAddr, dstValAddr, sdk.NewCoin(denom, remaining)); err != nil {
 			return err
@@ -153,6 +158,13 @@ func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, c
 	}
 
 	redelegation.Balance = redelegation.Balance.SubAmount(tokensToSlash)
+	if redelegation.UnbondingBalance.Denom == "" {
+		redelegation.UnbondingBalance = sdk.NewCoin(denom, math.ZeroInt())
+	}
+	if takenFromUnbonding.GT(redelegation.UnbondingBalance.Amount) {
+		return fmt.Errorf("redelegation unbonding liability underflow at %x", redelegationKey)
+	}
+	redelegation.UnbondingBalance = redelegation.UnbondingBalance.SubAmount(takenFromUnbonding)
 	return store.Set(redelegationKey, k.cdc.MustMarshal(&redelegation))
 }
 
@@ -205,15 +217,12 @@ func (k Keeper) unbondingsAtDestination(
 // unbonding at the destination of a redelegation and sends it to the fee
 // collector, as slashUndelegations does. It returns what is left to take.
 //
-// An undelegation carries no record of where its tokens came from, so the
-// redelegation's completion time stands in for that: both periods last the
-// unbonding time, and an undelegation that completes before the redelegation
-// does was started before it. That holds while the unbonding time stays the
-// same. If governance shortens it between the two, the undelegation completes
-// first and is not reached.
+// Only the persisted liability for this exact source and redelegation is
+// eligible. Completion-time ordering is not used as provenance.
 func (k Keeper) slashUnbondingAtDestination(
 	ctx context.Context,
 	delAddr sdk.AccAddress,
+	srcValAddr sdk.ValAddress,
 	dstValAddr sdk.ValAddress,
 	denom string,
 	redelegationCompletion time.Time,
@@ -222,13 +231,10 @@ func (k Keeper) slashUnbondingAtDestination(
 ) (remaining math.Int, err error) {
 	store := k.storeService.OpenKVStore(ctx)
 	remaining = amount
-	delegatorAddress, validatorAddress := delAddr.String(), dstValAddr.String()
+	delegatorAddress, sourceValidatorAddress, validatorAddress := delAddr.String(), srcValAddr.String(), dstValAddr.String()
 	for _, unbonding := range queued {
 		if remaining.IsZero() {
 			break
-		}
-		if unbonding.completion.Before(redelegationCompletion) {
-			continue
 		}
 		b, err := store.Get(unbonding.queueKey)
 		if err != nil {
@@ -246,10 +252,22 @@ func (k Keeper) slashUnbondingAtDestination(
 				!strings.EqualFold(entry.DelegatorAddress, delegatorAddress) {
 				continue
 			}
-			slashed := math.MinInt(remaining, entry.Balance.Amount)
-			entry.Balance = entry.Balance.SubAmount(slashed)
-			remaining = remaining.Sub(slashed)
-			taken = taken.Add(slashed)
+			for i := range entry.RedelegationLiabilities {
+				liability := &entry.RedelegationLiabilities[i]
+				if liability.Balance.Denom != denom ||
+					!strings.EqualFold(liability.SourceValidatorAddress, sourceValidatorAddress) ||
+					!liability.RedelegationCompletionTime.Equal(redelegationCompletion) {
+					continue
+				}
+				slashed := math.MinInt(remaining, math.MinInt(entry.Balance.Amount, liability.Balance.Amount))
+				entry.Balance = entry.Balance.SubAmount(slashed)
+				liability.Balance = liability.Balance.SubAmount(slashed)
+				remaining = remaining.Sub(slashed)
+				taken = taken.Add(slashed)
+				if remaining.IsZero() {
+					break
+				}
+			}
 		}
 		if taken.IsZero() {
 			continue
@@ -357,6 +375,9 @@ func (k Keeper) slashUndelegations(ctx context.Context, valAddr sdk.ValAddress, 
 				continue
 			}
 			tokensToSlash := fraction.MulInt(entry.Balance.Amount).TruncateInt()
+			if err = k.reduceUndelegationLiabilities(ctx, entry, fraction, tokensToSlash); err != nil {
+				return err
+			}
 			entry.Balance = sdk.NewCoin(entry.Balance.Denom, entry.Balance.Amount.Sub(tokensToSlash))
 			coinToSlash := sdk.NewCoin(entry.Balance.Denom, tokensToSlash)
 			err = k.bankKeeper.SendCoinsFromModuleToModule(ctx, types.ModuleName, k.feeCollectorName, sdk.NewCoins(coinToSlash))
@@ -369,6 +390,89 @@ func (k Keeper) slashUndelegations(ctx context.Context, valAddr sdk.ValAddress, 
 		if err != nil {
 			return err
 		}
+	}
+	return nil
+}
+
+// reduceUndelegationLiabilities removes provenance along with funds slashed at
+// the destination. Each redelegation liability receives the same slash
+// fraction; rounding dust is consumed from direct funds first and then
+// assigned deterministically.
+func (k Keeper) reduceUndelegationLiabilities(ctx context.Context, entry *types.Undelegation, fraction math.LegacyDec, amount math.Int) error {
+	liabilityTotal := math.ZeroInt()
+	reductions := make([]math.Int, len(entry.RedelegationLiabilities))
+	reducedTotal := math.ZeroInt()
+	for i, liability := range entry.RedelegationLiabilities {
+		if liability.Balance.Denom != entry.Balance.Denom || liability.Balance.Amount.IsNegative() {
+			return fmt.Errorf("invalid redelegation liability on undelegation for %s", entry.DelegatorAddress)
+		}
+		liabilityTotal = liabilityTotal.Add(liability.Balance.Amount)
+		reductions[i] = fraction.MulInt(liability.Balance.Amount).TruncateInt()
+		reducedTotal = reducedTotal.Add(reductions[i])
+	}
+	if liabilityTotal.GT(entry.Balance.Amount) {
+		return fmt.Errorf("redelegation liabilities exceed undelegation balance for %s", entry.DelegatorAddress)
+	}
+	remaining := amount.Sub(reducedTotal)
+	if remaining.IsNegative() {
+		return fmt.Errorf("liability slash exceeds undelegation slash for %s", entry.DelegatorAddress)
+	}
+	remaining = remaining.Sub(math.MinInt(remaining, entry.Balance.Amount.Sub(liabilityTotal)))
+	for i, liability := range entry.RedelegationLiabilities {
+		if remaining.IsZero() {
+			break
+		}
+		extra := math.MinInt(remaining, liability.Balance.Amount.Sub(reductions[i]))
+		reductions[i] = reductions[i].Add(extra)
+		remaining = remaining.Sub(extra)
+	}
+	if remaining.IsPositive() {
+		return fmt.Errorf("could not allocate undelegation liability slash of %s", amount)
+	}
+
+	delAddr, err := sdk.AccAddressFromBech32(entry.DelegatorAddress)
+	if err != nil {
+		return err
+	}
+	dstValAddr, err := sdk.ValAddressFromBech32(entry.ValidatorAddress)
+	if err != nil {
+		return err
+	}
+	store := k.storeService.OpenKVStore(ctx)
+	for i := range entry.RedelegationLiabilities {
+		liability := &entry.RedelegationLiabilities[i]
+		reduced := reductions[i]
+		if !reduced.IsPositive() {
+			continue
+		}
+		srcValAddr, err := sdk.ValAddressFromBech32(liability.SourceValidatorAddress)
+		if err != nil {
+			return err
+		}
+		key := types.GetRedelegationKey(
+			delAddr, entry.Balance.Denom, srcValAddr, dstValAddr, liability.RedelegationCompletionTime,
+		)
+		b, err := store.Get(key)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			return fmt.Errorf("redelegation liability points to missing record %x", key)
+		}
+		var redelegation types.Redelegation
+		k.cdc.MustUnmarshal(b, &redelegation)
+		if redelegation.UnbondingBalance.Denom == "" {
+			redelegation.UnbondingBalance = sdk.NewCoin(entry.Balance.Denom, math.ZeroInt())
+		}
+		if reduced.GT(redelegation.Balance.Amount) || reduced.GT(redelegation.UnbondingBalance.Amount) {
+			return fmt.Errorf("redelegation liability underflow at %x", key)
+		}
+		redelegation.Balance = redelegation.Balance.SubAmount(reduced)
+		redelegation.UnbondingBalance = redelegation.UnbondingBalance.SubAmount(reduced)
+		if err := store.Set(key, k.cdc.MustMarshal(&redelegation)); err != nil {
+			return err
+		}
+		liability.Balance = liability.Balance.SubAmount(reduced)
 	}
 	return nil
 }

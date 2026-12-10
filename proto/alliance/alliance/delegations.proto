@@ -5,6 +5,7 @@ import "gogoproto/gogo.proto";
 import "cosmos/base/v1beta1/coin.proto";
 import "cosmos_proto/cosmos.proto";
 import "alliance/alliance/params.proto";
+import "google/protobuf/timestamp.proto";
 
 option go_package = "github.com/terra-money/core/v2/x/alliance/types";
 
@@ -36,6 +37,16 @@ message Undelegation {
 
   string delegator_address = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   string validator_address = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.v1beta1.Coin balance = 3 [(gogoproto.nullable) = false];
+  // redelegation_liabilities identify the immature source redelegations whose
+  // tokens this undelegation carries. They keep source slash exposure exact
+  // even when the staking unbonding period changes.
+  repeated RedelegationLiability redelegation_liabilities = 4 [(gogoproto.nullable) = false];
+}
+
+message RedelegationLiability {
+  string source_validator_address = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  google.protobuf.Timestamp redelegation_completion_time = 2 [(gogoproto.nullable) = false, (gogoproto.stdtime) = true];
   cosmos.base.v1beta1.Coin balance = 3 [(gogoproto.nullable) = false];
 }
 

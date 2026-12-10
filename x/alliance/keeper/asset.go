@@ -136,6 +136,10 @@ func (k Keeper) RebalanceBondTokenWeights(ctx context.Context, assets []*types.A
 	err = k.IterateAllianceValidatorInfo(ctx, func(valAddr sdk.ValAddress, info types.AllianceValidatorInfo) bool {
 		var validator types.AllianceValidator
 		validator, err = k.GetAllianceValidator(ctx, valAddr)
+		if err != nil && k.IsValidatorRemovalQueued(ctx, valAddr) {
+			err = nil
+			return false
+		}
 		if err != nil {
 			return true
 		}
@@ -159,8 +163,11 @@ func (k Keeper) RebalanceBondTokenWeights(ctx context.Context, assets []*types.A
 		// already left the active set, and releasing its delegations rewrites
 		// what is stored for the others. Work from what is stored now.
 		validator, err := k.GetAllianceValidator(ctx, valAddr)
-		if err != nil {
+		if err != nil && k.IsValidatorRemovalQueued(ctx, valAddr) {
 			continue
+		}
+		if err != nil {
+			return err
 		}
 		delegation, err := k.stakingKeeper.GetDelegation(ctx, moduleAddr, valAddr)
 		if err == nil {

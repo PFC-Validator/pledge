@@ -25,6 +25,7 @@ func removeValidator(t *testing.T, app *test_helpers.App, ctx sdk.Context, valAd
 	validator.Status = stakingtypes.Unbonded
 	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
 	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, valAddr))
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
 }
 
 // Undelegating, redelegating and claiming all need the staking validator, so
@@ -255,6 +256,7 @@ func TestRebalancingReleasesAValidatorItRemoves(t *testing.T) {
 	asset.RewardWeight = math.LegacyZeroDec()
 	require.NoError(t, app.AllianceKeeper.UpdateAllianceAsset(ctx, asset))
 	rebalance()
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
 
 	_, err = app.StakingKeeper.GetValidator(ctx, leaving)
 	require.ErrorIs(t, err, stakingtypes.ErrNoValidatorFound)
@@ -279,4 +281,49 @@ func TestRebalancingReleasesAValidatorItRemoves(t *testing.T) {
 	_, broken := alliance.RunAllInvariants(ctx, app.AllianceKeeper)
 	require.False(t, broken)
 	rebalance()
+}
+
+func TestRemovingAValidatorIsReleasedInBoundedBatches(t *testing.T) {
+	app, ctx := createTestContext(t)
+	ctx = ctx.WithBlockTime(time.Unix(1, 0).UTC()).WithBlockHeight(1)
+	leaving := sdk.ValAddress(test_helpers.AddTestAddrsIncremental(app, ctx, 1, sdk.NewCoins())[0])
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, leaving, test_helpers.CreateTestPubKeys(1)[0]))
+	app.AllianceKeeper.InitGenesis(ctx, &types.GenesisState{
+		Params: types.DefaultParams(),
+		Assets: []types.AllianceAsset{
+			types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime()),
+		},
+	})
+	delegators := test_helpers.AddTestAddrsIncremental(app, ctx, keeper.MaxRemovedValidatorDelegationsPerBlock+1,
+		sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1)))
+	for _, delegator := range delegators {
+		validator, err := app.AllianceKeeper.GetAllianceValidator(ctx, leaving)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Delegate(ctx, delegator, validator, sdk.NewInt64Coin(AllianceDenom, 1))
+		require.NoError(t, err)
+	}
+
+	validator, err := app.StakingKeeper.GetValidator(ctx, leaving)
+	require.NoError(t, err)
+	validator.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, leaving))
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leaving))
+
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+	remaining := 0
+	for _, delegator := range delegators {
+		if _, found := app.AllianceKeeper.GetDelegation(ctx, delegator, leaving, AllianceDenom); found {
+			remaining++
+		}
+	}
+	require.Equal(t, 1, remaining)
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leaving))
+
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+	for _, delegator := range delegators {
+		_, found := app.AllianceKeeper.GetDelegation(ctx, delegator, leaving, AllianceDenom)
+		require.False(t, found)
+	}
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leaving))
 }
