@@ -421,44 +421,153 @@ func requireSourceSlashedByTenth(t *testing.T, app *test_helpers.App, ctx sdk.Co
 	require.Equal(t, math.LegacyNewDec(900), sdk.DecCoins(src.ValidatorShares).AmountOf(AllianceDenom))
 }
 
+// queuedAt returns what the delegator has unbonding at the validator.
+func queuedAt(t *testing.T, app *test_helpers.App, ctx sdk.Context, delegator sdk.AccAddress, valAddr sdk.ValAddress) math.Int {
+	t.Helper()
+	unbondings, err := app.AllianceKeeper.GetUnbondings(ctx, AllianceDenom, delegator, valAddr)
+	require.NoError(t, err)
+	total := math.ZeroInt()
+	for _, unbonding := range unbondings {
+		total = total.Add(unbonding.Amount)
+	}
+	return total
+}
+
+func feesCollected(app *test_helpers.App, ctx sdk.Context) math.Int {
+	collector := app.AccountKeeper.GetModuleAddress(authtypes.FeeCollectorName)
+	return app.BankKeeper.GetBalance(ctx, collector, AllianceDenom).Amount
+}
+
 // A delegator that redelegates and then undelegates most of it at the
-// destination leaves less there than the slash asks for. That used to fail the
-// slash of the source validator as a whole, and x/staking only logs the error,
-// so every Alliance delegation to that validator went unslashed.
+// destination still owes the source validator's slash on all of it. The slash
+// used to fail there, and x/staking only logs the error, so every Alliance
+// delegation to the source validator went unslashed. It is now taken from what
+// is unbonding at the destination, as x/staking does, and the 5 still
+// delegated are left alone because the unbonding covers it.
 func TestSlashingAfterRedelegationAndUndelegationAtDestination(t *testing.T) {
 	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
 	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
 	require.NoError(t, err)
 	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 95))
 	require.NoError(t, err)
+	feesBefore := feesCollected(app, ctx)
 
 	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
 
-	// The slash asks for 10 and the 5 that were left are taken.
+	require.Equal(t, math.NewInt(85), queuedAt(t, app, ctx, mover, dstAddr))
+	require.Equal(t, math.NewInt(10), feesCollected(app, ctx).Sub(feesBefore))
 	delegation, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
 	require.True(t, found)
-	require.True(t, delegation.Shares.IsZero(), delegation.Shares.String())
-	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
-	require.NoError(t, err)
-	require.True(t, dst.TotalDelegationSharesWithDenom(AllianceDenom).IsZero())
+	require.Equal(t, math.LegacyNewDec(5), delegation.Shares)
 	var balance sdk.Coin
 	app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
 		balance = redelegation.Balance
 		return true
 	})
 	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 90), balance)
+
+	// What matures is what the slash left.
+	unbondingTime, err := app.StakingKeeper.UnbondingTime(ctx)
+	require.NoError(t, err)
+	ctx = ctx.WithBlockTime(ctx.BlockTime().Add(unbondingTime).Add(time.Second))
+	require.NoError(t, app.AllianceKeeper.CompleteUnbondings(ctx))
+	require.Equal(t, math.NewInt(1000-100+85), app.BankKeeper.GetBalance(ctx, mover, AllianceDenom).Amount)
+}
+
+// With everything undelegated at the destination there is no delegation left
+// there at all, and the slash comes out of the unbonding alone.
+func TestSlashingAfterRedelegationAndFullUndelegationAtDestination(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 100))
+	require.NoError(t, err)
+	_, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.False(t, found)
+
+	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
+
+	require.Equal(t, math.NewInt(90), queuedAt(t, app, ctx, mover, dstAddr))
+}
+
+// When the unbonding does not cover the slash, the rest comes out of what is
+// still delegated at the destination.
+func TestSlashingAfterRedelegationSplitsBetweenUnbondingAndDelegation(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 4))
+	require.NoError(t, err)
+
+	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
+
+	require.True(t, queuedAt(t, app, ctx, mover, dstAddr).IsZero())
+	delegation, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.True(t, found)
+	// A slash moves the slashed tokens to every other holder of the asset. So
+	// the 96 delegated here stood for 105 once the source was slashed, and the
+	// remaining 6 came out of that even though nobody else is delegated to this
+	// validator. A little of those 6 comes back as this holder's own part.
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	asset, found := app.AllianceKeeper.GetAssetByDenom(ctx, AllianceDenom)
+	require.True(t, found)
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 100), types.GetDelegationTokens(delegation, dst, asset))
+	_, broken := alliance.RunAllInvariants(ctx, app.AllianceKeeper)
+	require.False(t, broken)
+}
+
+// What was already unbonding at the destination before the redelegation did
+// not come from the source validator and is not slashed for it.
+func TestSlashingAfterRedelegationSparesEarlierUnbondingAtDestination(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+
+	// A second delegator sets up the same position, but with an undelegation
+	// at the destination an hour before its redelegation.
+	early := test_helpers.AddTestAddrsIncremental(app, ctx, 5, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1000)))[4]
+	src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Delegate(ctx, early, src, sdk.NewInt64Coin(AllianceDenom, 100))
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Delegate(ctx, early, dst, sdk.NewInt64Coin(AllianceDenom, 50))
+	require.NoError(t, err)
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, early, dst, sdk.NewInt64Coin(AllianceDenom, 50))
+	require.NoError(t, err)
+	ctx = ctx.WithBlockTime(ctx.BlockTime().Add(time.Hour))
+	src, err = app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+	require.NoError(t, err)
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Redelegate(ctx, early, src, dst, sdk.NewInt64Coin(AllianceDenom, 100))
+	require.NoError(t, err)
+
+	require.NoError(t, app.StakingKeeper.Hooks().BeforeValidatorSlashed(ctx, srcAddr, math.LegacyNewDecWithPrec(1, 1)))
+
+	require.Equal(t, math.NewInt(50), queuedAt(t, app, ctx, early, dstAddr))
+	for _, delegator := range []sdk.AccAddress{early, mover} {
+		delegation, found := app.AllianceKeeper.GetDelegation(ctx, delegator, dstAddr, AllianceDenom)
+		require.True(t, found)
+		require.True(t, delegation.Shares.LT(math.LegacyNewDec(100)), delegation.Shares.String())
+	}
 }
 
 // The same holds when the destination validator has been removed.
 func TestSlashingAfterRedelegationToRemovedValidator(t *testing.T) {
-	app, ctx, srcAddr, dstAddr, _ := redelegationFromSharedValidator(t)
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
 	dst, err := app.StakingKeeper.GetValidator(ctx, dstAddr)
 	require.NoError(t, err)
 	dst.Status = stakingtypes.Unbonded
 	require.NoError(t, app.StakingKeeper.SetValidator(ctx, dst))
 	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, dstAddr))
 
+	// Removal started the undelegation of the 100 that had moved there, and
+	// the slash comes out of that.
 	requireSourceSlashedByTenth(t, app, ctx, srcAddr)
+	require.Equal(t, math.NewInt(90), queuedAt(t, app, ctx, mover, dstAddr))
 }
 
 func TestSlashingAfterUndelegation(t *testing.T) {

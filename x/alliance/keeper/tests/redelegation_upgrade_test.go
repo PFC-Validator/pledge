@@ -206,11 +206,15 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 	require.True(t, found)
 	dstBeforeSlash, err := app.AllianceKeeper.GetAllianceValidator(ctx, dst)
 	require.NoError(t, err)
-	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcA, math.LegacyNewDecWithPrec(5, 1)))
-	assetAfterSlash, found := app.AllianceKeeper.GetAssetByDenom(ctx, denom)
+	srcABeforeSlash, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcA)
+	require.NoError(t, err)
+	assetAtSlash, found := app.AllianceKeeper.GetAssetByDenom(ctx, denom)
 	require.True(t, found)
-	// The destination loses shares for half of source A's 40 tokens at the post-slash exchange rate.
-	sharesToSlash := types.GetDelegationSharesFromTokens(dstBeforeSlash, assetAfterSlash, math.NewInt(20))
+	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcA, math.LegacyNewDecWithPrec(5, 1)))
+	// The destination loses shares for half of source A's 40 tokens at the
+	// exchange rate that follows the slash of source A's own shares.
+	assetAtSlash.TotalValidatorShares = assetAtSlash.TotalValidatorShares.Sub(srcABeforeSlash.ValidatorSharesWithDenom(denom).QuoInt64(2))
+	sharesToSlash := types.GetDelegationSharesFromTokens(dstBeforeSlash, assetAtSlash, math.NewInt(20))
 	delegationAfterSlash, found := app.AllianceKeeper.GetDelegation(ctx, delAddr, dst, denom)
 	require.True(t, found)
 	require.Equal(t, delegationBeforeSlash.Shares.Sub(sharesToSlash), delegationAfterSlash.Shares)
