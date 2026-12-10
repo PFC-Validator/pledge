@@ -10,4 +10,5 @@ cd ..
 out=github.com/terra-money/core/v2/x/alliance/types
 cp "$out"/*.go x/alliance/types/
 for file in "$out"/*.go; do rm "$file"; done
-rmdir -p "$out"
+# Remove the now empty output tree. A parent that holds anything else stays.
+rmdir -p "$out" 2>/dev/null || true

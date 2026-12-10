@@ -24,7 +24,11 @@ if [ -d $temp_dir ]; then
   mv ./$temp_dir ./vendor
 fi
 
-proto_dirs=$(find $icq_proto_dir/proto $cosmos_sdk_dir/proto $ibc_dir/proto $wasm_dir/proto $cosmos_proto_dir/proto ./proto -path -prune -o -name '*.proto' -print0 | xargs -0 -n1 dirname | sort | uniq)
+# SDK v0.55 serves the params queries without shipping their proto files.
+# client/docs/proto holds a copy for these docs.
+docs_proto_dir=./client/docs/proto
+
+proto_dirs=$(find $icq_proto_dir/proto $cosmos_sdk_dir/proto $ibc_dir/proto $wasm_dir/proto $cosmos_proto_dir/proto $docs_proto_dir ./proto -path -prune -o -name '*.proto' -print0 | xargs -0 -n1 dirname | sort | uniq)
 for dir in $proto_dirs; do
   # generate swagger files (filter query files)
   query_file=$(find "${dir}" -maxdepth 1 \( -name 'query.proto' -o -name 'service.proto' \))
@@ -41,6 +45,7 @@ for dir in $proto_dirs; do
     -I "$google_api_dir/third_party/googleapis" \
     -I "$cosmos_proto_dir/proto" \
     -I "$icq_proto_dir/proto" \
+    -I "$docs_proto_dir" \
     -I "proto" \
       "$query_file" \
     --swagger_out ./tmp-swagger-gen \
