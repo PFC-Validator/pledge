@@ -243,9 +243,22 @@ func (k Keeper) Undelegate(ctx context.Context, delAddr sdk.AccAddress, validato
 	if err != nil {
 		return nil, err
 	}
+	return k.undelegateClaimed(ctx, delAddr, validator, asset, coin)
+}
+
+// undelegateClaimed is Undelegate for a delegation whose rewards have been
+// claimed, or given up.
+func (k Keeper) undelegateClaimed(ctx context.Context, delAddr sdk.AccAddress, validator types.AllianceValidator, asset types.AllianceAsset, coin sdk.Coin) (*time.Time, error) {
+	valAddr, err := validator.GetValAddress()
+	if err != nil {
+		return nil, err
+	}
 
 	// Delegation is queried again since it might have been modified when claiming delegation rewards
-	delegation, _ := k.GetDelegation(ctx, delAddr, valAddr, coin.Denom)
+	delegation, ok := k.GetDelegation(ctx, delAddr, valAddr, coin.Denom)
+	if !ok {
+		return nil, stakingtypes.ErrNoDelegatorForAddress
+	}
 
 	// Calculate how much delegation shares to be undelegated taking into account rounding issues
 	delegationSharesToUndelegate, err := k.ValidateDelegatedAmount(delegation, coin, validator, asset)
@@ -779,4 +792,113 @@ func (k Keeper) ClearDustDelegation(ctx context.Context, delAddr sdk.AccAddress,
 		return err
 	}
 	return nil
+}
+
+// ReleaseRemovedValidator handles a validator that x/staking has removed.
+// GetAllianceValidator needs the staking validator, so nothing delegated to it
+// here could be undelegated, redelegated or claimed afterwards. Everything
+// still delegated to it is therefore undelegated now, to be paid out after the
+// unbonding time like any other undelegation, and the validator's remaining
+// share of each asset goes back to the other validators.
+func (k Keeper) ReleaseRemovedValidator(ctx context.Context, valAddr sdk.ValAddress) error {
+	info, found := k.GetAllianceValidatorInfo(ctx, valAddr)
+	if !found {
+		return nil
+	}
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
+	if !sdk.DecCoins(info.TotalDelegatorShares).IsZero() {
+		// The search below reads every Alliance delegation. A validator can be
+		// removed by the transaction that withdraws the last native delegation
+		// from it, and that delegator is not the one to pay for the search.
+		k.releaseDelegations(sdkCtx.WithGasMeter(storetypes.NewInfiniteGasMeter()), valAddr)
+	}
+
+	info, _ = k.GetAllianceValidatorInfo(ctx, valAddr)
+	for _, share := range info.ValidatorShares {
+		asset, found := k.GetAssetByDenom(ctx, share.Denom)
+		if !found {
+			continue
+		}
+		asset.TotalValidatorShares = math.LegacyMaxDec(asset.TotalValidatorShares.Sub(share.Amount), math.LegacyZeroDec())
+		if err := k.SetAsset(ctx, asset); err != nil {
+			return err
+		}
+	}
+	return k.DeleteValidatorInfo(ctx, valAddr)
+}
+
+// releaseDelegations undelegates each delegation to a removed validator on its
+// own branch of state. One that fails is logged and left as it was, which is
+// where all of them were left before, and the rest still go through.
+func (k Keeper) releaseDelegations(ctx sdk.Context, valAddr sdk.ValAddress) {
+	operator := valAddr.String()
+	var delegations []types.Delegation
+	_ = k.IterateDelegations(ctx, func(delegation types.Delegation) bool {
+		if delegation.ValidatorAddress == operator {
+			delegations = append(delegations, delegation)
+		}
+		return false
+	})
+	for _, delegation := range delegations {
+		err := isolated(ctx, func(ctx context.Context) error {
+			return k.releaseDelegation(ctx, valAddr, delegation)
+		})
+		if err != nil {
+			k.Logger(ctx).Error("failed to release an alliance delegation to a removed validator",
+				"validator", operator, "delegator", delegation.DelegatorAddress, "denom", delegation.Denom, "error", err)
+		}
+	}
+}
+
+func (k Keeper) releaseDelegation(ctx context.Context, valAddr sdk.ValAddress, delegation types.Delegation) error {
+	delAddr, err := sdk.AccAddressFromBech32(delegation.DelegatorAddress)
+	if err != nil {
+		return err
+	}
+	store := k.storeService.OpenKVStore(ctx)
+	delegationKey := types.GetDelegationKey(delAddr, valAddr, delegation.Denom)
+	asset, found := k.GetAssetByDenom(ctx, delegation.Denom)
+	if !found {
+		return store.Delete(delegationKey)
+	}
+
+	// Rewards from before the validator left are paid if they can be. The
+	// tokens go back whether or not that works.
+	validator := k.removedAllianceValidator(ctx, valAddr)
+	if err = isolated(ctx, func(ctx context.Context) error {
+		_, err := k.ClaimDelegationRewards(ctx, delAddr, validator, delegation.Denom)
+		return err
+	}); err != nil {
+		k.Logger(sdk.UnwrapSDKContext(ctx)).Error("failed to pay alliance rewards for a removed validator",
+			"validator", delegation.ValidatorAddress, "delegator", delegation.DelegatorAddress, "denom", delegation.Denom, "error", err)
+	}
+
+	validator = k.removedAllianceValidator(ctx, valAddr)
+	delegation, found = k.GetDelegation(ctx, delAddr, valAddr, delegation.Denom)
+	if !found {
+		return nil
+	}
+	tokens := types.GetDelegationTokens(delegation, validator, asset)
+	if tokens.IsZero() {
+		// Shares too few to stand for a token. ClearDustDelegation would
+		// remove them after any other undelegation.
+		if err = store.Delete(delegationKey); err != nil {
+			return err
+		}
+		validator.ReduceShares(sdk.NewDecCoins(sdk.NewDecCoinFromDec(asset.Denom, delegation.Shares)), sdk.NewDecCoins())
+		return k.SetValidator(ctx, validator)
+	}
+	_, err = k.undelegateClaimed(ctx, delAddr, validator, asset, tokens)
+	return err
+}
+
+// removedAllianceValidator pairs what Alliance holds for a validator with a
+// stand-in for the staking validator that no longer exists, carrying only its
+// address.
+func (k Keeper) removedAllianceValidator(ctx context.Context, valAddr sdk.ValAddress) types.AllianceValidator {
+	info, _ := k.GetAllianceValidatorInfo(ctx, valAddr)
+	return types.AllianceValidator{
+		Validator:             &stakingtypes.Validator{OperatorAddress: valAddr.String()},
+		AllianceValidatorInfo: &info,
+	}
 }

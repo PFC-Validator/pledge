@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"context"
 	"fmt"
 
 	"cosmossdk.io/core/store"
@@ -10,6 +11,7 @@ import (
 	"cosmossdk.io/log/v2"
 
 	"github.com/cosmos/cosmos-sdk/codec"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
@@ -67,4 +69,25 @@ func (k Keeper) StoreService() store.KVStoreService {
 
 func (k Keeper) GetAuthority() string {
 	return k.authorityAddr
+}
+
+// isolated runs fn on a branch of ctx's state and keeps what fn wrote only if
+// it returns without an error or a panic.
+func isolated(ctx context.Context, fn func(ctx context.Context) error) (err error) {
+	branch, write := sdk.UnwrapSDKContext(ctx).CacheContext()
+	defer func() {
+		if r := recover(); r != nil {
+			switch r.(type) {
+			case storetypes.ErrorOutOfGas, storetypes.ErrorGasOverflow:
+				// The transaction is out of gas, which is not ours to absorb.
+				panic(r)
+			}
+			err = fmt.Errorf("panic: %v", r)
+		}
+	}()
+	if err = fn(branch); err != nil {
+		return err
+	}
+	write()
+	return nil
 }

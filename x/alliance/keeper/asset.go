@@ -149,11 +149,18 @@ func (k Keeper) RebalanceBondTokenWeights(ctx context.Context, assets []*types.A
 		return err
 	}
 
-	for _, validator := range validators {
+	for _, listed := range validators {
 		currentBondedAmount := cmath.LegacyZeroDec()
-		valAddr, err := validator.GetValAddress()
+		valAddr, err := listed.GetValAddress()
 		if err != nil {
 			return err
+		}
+		// Unbonding the module's stake below can remove a validator that had
+		// already left the active set, and releasing its delegations rewrites
+		// what is stored for the others. Work from what is stored now.
+		validator, err := k.GetAllianceValidator(ctx, valAddr)
+		if err != nil {
+			continue
 		}
 		delegation, err := k.stakingKeeper.GetDelegation(ctx, moduleAddr, valAddr)
 		if err == nil {
