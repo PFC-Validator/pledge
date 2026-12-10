@@ -1178,3 +1178,58 @@ func TestUndelegatingLargeNumbers(t *testing.T) {
 		unbondings,
 	)
 }
+
+// A delegation worth 9.995 tokens cannot take out 10. Upstream valued it at 10
+// by adding 0.01 before cutting to whole tokens, and the other delegators paid
+// the difference.
+func TestUndelegationCannotRoundItsValueUp(t *testing.T) {
+	app, ctx := createTestContext(t)
+	ctx = ctx.WithBlockTime(time.Unix(1, 0).UTC()).WithBlockHeight(1)
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 3, sdk.NewCoins())
+	valAddr, small, large := sdk.ValAddress(addrs[0]), addrs[1], addrs[2]
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, valAddr, test_helpers.CreateTestPubKeys(1)[0]))
+
+	// 2000 shares stand for 1999 tokens, as after a take rate.
+	asset := types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime())
+	asset.TotalTokens = math.NewInt(1999)
+	asset.TotalValidatorShares = math.LegacyNewDec(2000)
+	shares := sdk.NewDecCoins(sdk.NewInt64DecCoin(AllianceDenom, 2000))
+	app.AllianceKeeper.InitGenesis(ctx, &types.GenesisState{
+		Params: types.DefaultParams(),
+		Assets: []types.AllianceAsset{asset},
+		ValidatorInfos: []types.ValidatorInfoState{{
+			ValidatorAddress: valAddr.String(),
+			Validator:        types.AllianceValidatorInfo{ValidatorShares: shares, TotalDelegatorShares: shares},
+		}},
+		Delegations: []types.Delegation{
+			{DelegatorAddress: small.String(), ValidatorAddress: valAddr.String(), Denom: AllianceDenom, Shares: math.LegacyNewDec(10)},
+			{DelegatorAddress: large.String(), ValidatorAddress: valAddr.String(), Denom: AllianceDenom, Shares: math.LegacyNewDec(1990)},
+		},
+	})
+	deposits := sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1999))
+	require.NoError(t, app.BankKeeper.MintCoins(ctx, minttypes.ModuleName, deposits))
+	require.NoError(t, app.BankKeeper.SendCoinsFromModuleToModule(ctx, minttypes.ModuleName, types.ModuleName, deposits))
+
+	validator, err := app.AllianceKeeper.GetAllianceValidator(ctx, valAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, small, validator, sdk.NewInt64Coin(AllianceDenom, 10))
+	require.ErrorIs(t, err, types.ErrInsufficientTokens)
+
+	validator, err = app.AllianceKeeper.GetAllianceValidator(ctx, valAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, small, validator, sdk.NewInt64Coin(AllianceDenom, 9))
+	require.NoError(t, err)
+
+	// The 0.995 the small one could not take out is too little to keep as a
+	// delegation and goes to the other one, which was worth 1989.005.
+	validator, err = app.AllianceKeeper.GetAllianceValidator(ctx, valAddr)
+	require.NoError(t, err)
+	asset, found := app.AllianceKeeper.GetAssetByDenom(ctx, AllianceDenom)
+	require.True(t, found)
+	require.Equal(t, math.NewInt(1990), asset.TotalTokens)
+	delegation, found := app.AllianceKeeper.GetDelegation(ctx, large, valAddr, AllianceDenom)
+	require.True(t, found)
+	require.Equal(t, math.NewInt(1990), types.GetDelegationTokens(delegation, validator, asset).Amount)
+	_, found = app.AllianceKeeper.GetDelegation(ctx, small, valAddr, AllianceDenom)
+	require.False(t, found)
+}

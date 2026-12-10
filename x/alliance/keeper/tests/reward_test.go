@@ -1376,13 +1376,16 @@ func TestMigratedRewards(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, math.NewInt(4_000_000+5714285), rewards2.AmountOf(bondDenom))
 
+	// Two equal delegations split the validator's 10,000,000 evenly. Upstream
+	// paid each one unit less, because it valued the validator's 2,000,000
+	// tokens at 1,999,999.99.
 	rewards3, err := app.AllianceKeeper.ClaimDelegationRewards(ctx, user1, val2, AllianceDenomTwo)
 	require.NoError(t, err)
-	require.Equal(t, math.NewInt(4_000_000+5_000_000-1), rewards3.AmountOf(bondDenom))
+	require.Equal(t, math.NewInt(4_000_000+5_000_000), rewards3.AmountOf(bondDenom))
 
 	rewards4, err := app.AllianceKeeper.ClaimDelegationRewards(ctx, user2, val2, AllianceDenomTwo)
 	require.NoError(t, err)
-	require.Equal(t, math.NewInt(4_000_000+5_000_000-1), rewards4.AmountOf(bondDenom))
+	require.Equal(t, math.NewInt(4_000_000+5_000_000), rewards4.AmountOf(bondDenom))
 
 	// Make sure nothing left to claim
 	rewards1, err = app.AllianceKeeper.ClaimDelegationRewards(ctx, user1, val1, AllianceDenom)

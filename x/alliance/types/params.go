@@ -12,8 +12,15 @@ import (
 )
 
 var (
-	// Rounder is used to round up small errors due to fix point math
-	Rounder               = math.LegacyNewDecWithPrec(1, 2)
+	// Rounder is how far, in shares, a request may be from a whole delegation
+	// and still be taken to mean all of it.
+	Rounder = math.LegacyNewDecWithPrec(1, 2)
+	// ValuationTolerance is what a delegation's value may fall short of a
+	// whole token by and still count as that token. The arithmetic behind a
+	// value is short by a few times 1e-18 tokens for each token a share stands
+	// for. 1e-9 covers that with room to spare, and is too little to be worth
+	// collecting: a billion withdrawals would round up one base unit.
+	ValuationTolerance    = math.LegacyNewDecWithPrec(1, 9)
 	RewardDelayTime       = []byte("RewardDelayTime")
 	TakeRateClaimInterval = []byte("TakeRateClaimInterval")
 	LastTakeRateClaimTime = []byte("LastTakeRateClaimTime")
