@@ -13,6 +13,7 @@ import (
 	teststaking "github.com/cosmos/cosmos-sdk/x/staking/testutil"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
+	"github.com/terra-money/core/v2/x/alliance/keeper"
 	test_helpers "github.com/terra-money/core/v2/x/alliance/testutil"
 	"github.com/terra-money/core/v2/x/alliance/types"
 
@@ -312,4 +313,33 @@ func TestGenesisRefusesMoreUnbondingThanWasRedelegated(t *testing.T) {
 	require.PanicsWithError(t,
 		"invalid genesis state: a redelegation of 100alliance has 101alliance unbonding",
 		func() { app.AllianceKeeper.InitGenesis(ctx, exported) })
+}
+
+// Genesis export/import of a pre-v7 removed validator (delegation present,
+// validator record gone) preserves the exact store without re-queueing work
+// that ReleaseRemovedValidators cannot drain, and keeps the address closed if
+// the validator is later created again.
+func TestGenesisRoundTripPreservesRecordlessRemovedValidator(t *testing.T) {
+	app, ctx, _, dstAddr, mover := redelegationFromSharedValidator(t)
+	removeValidatorTheWayV051Did(t, app, ctx, dstAddr)
+
+	before := allianceStore(t, app, ctx)
+	roundTripGenesis(t, app, ctx)
+	requireSameStore(t, before, allianceStore(t, app, ctx))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, 100))
+	_, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.True(t, found)
+	_, hasInfo := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, dstAddr)
+	require.False(t, hasInfo)
+
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, dstAddr, test_helpers.CreateTestPubKeys(1)[0]))
+	msgServer := keeper.MsgServer{Keeper: app.AllianceKeeper}
+	_, err := msgServer.Delegate(ctx, &types.MsgDelegate{
+		DelegatorAddress: mover.String(),
+		ValidatorAddress: dstAddr.String(),
+		Amount:           sdk.NewInt64Coin(AllianceDenom, 10),
+	})
+	require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
 }

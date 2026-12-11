@@ -8,8 +8,9 @@ import (
 	"github.com/terra-money/core/v2/x/alliance/keeper"
 )
 
-// Migrate adds bounded validator-removal indexing and exact undelegation
-// provenance. Nothing is committed if the stored state cannot be read.
+// Migrate adds bounded validator-removal indexing, queues removed validators
+// whose records remain, and backfills exact undelegation provenance. Nothing
+// is committed if the stored state cannot be read.
 func Migrate(k keeper.Keeper) func(ctx sdk.Context) error {
 	return func(ctx sdk.Context) error {
 		cacheCtx, write := ctx.CacheContext()

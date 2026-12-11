@@ -50,7 +50,10 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 	}
 
 	// Genesis files written before removed_validators existed still need a
-	// safe way out for Alliance state whose staking validator is absent.
+	// safe way out for Alliance validator records whose staking validator is
+	// absent. Delegations whose validator record is already gone cannot be
+	// valued or released; their index entries keep the address closed without
+	// queueing work that ReleaseRemovedValidators cannot drain.
 	queueIfRemoved := func(valAddr sdk.ValAddress) {
 		if _, err := k.stakingKeeper.GetValidator(ctx, valAddr); !errors.Is(err, stakingtypes.ErrNoValidatorFound) {
 			return
@@ -74,7 +77,6 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 		if err := k.SetDelegation(ctx, delAddr, valAddr, delegation.Denom, delegation); err != nil {
 			panic(err)
 		}
-		queueIfRemoved(valAddr)
 	}
 
 	for _, redelegationState := range g.Redelegations {

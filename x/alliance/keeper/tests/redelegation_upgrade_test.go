@@ -534,3 +534,162 @@ func TestV7MigrationIndexesUndelegationsWithLiabilities(t *testing.T) {
 	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcAddr, math.LegacyNewDecWithPrec(1, 1)))
 	require.Equal(t, math.NewInt(85), queuedAt(t, app, ctx, mover, dstAddr))
 }
+
+// Validators removed from x/staking before v7 need a defined outcome:
+// - If the Alliance validator record is gone (v0.5.1 AfterValidatorRemoved),
+//   the delegations cannot be valued or released, so they stay in place
+//   without sticking in the release queue, and the address stays closed to
+//   Alliance operations (while staking slashes still pass through).
+// - If the Alliance validator record is still present without a queue marker,
+//   the migration queues it so ReleaseRemovedValidators releases it normally.
+func TestV7MigrationHandlesValidatorsRemovedBeforeTheUpgrade(t *testing.T) {
+	setup := func(t *testing.T) (*test_helpers.App, sdk.Context, sdk.AccAddress, sdk.AccAddress, sdk.ValAddress, sdk.ValAddress) {
+		t.Helper()
+		app := test_helpers.Setup(t)
+		ctx := app.NewContext(false).WithBlockTime(time.Unix(1_750_000_000, 0).UTC()).WithBlockHeight(100)
+		addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 4, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1_000)))
+		holder, newcomer := addrs[0], addrs[1]
+		leaving, other := sdk.ValAddress(addrs[2]), sdk.ValAddress(addrs[3])
+		asset := types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime())
+		require.NoError(t, app.AllianceKeeper.SetAsset(ctx, asset))
+		pubKeys := test_helpers.CreateTestPubKeys(2)
+		test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, leaving, pubKeys[0]))
+		test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, other, pubKeys[1]))
+		for _, valAddr := range []sdk.ValAddress{leaving, other} {
+			val, err := app.AllianceKeeper.GetAllianceValidator(ctx, valAddr)
+			require.NoError(t, err)
+			_, err = app.AllianceKeeper.Delegate(ctx, holder, val, sdk.NewInt64Coin(AllianceDenom, 100))
+			require.NoError(t, err)
+		}
+		return app, ctx, holder, newcomer, leaving, other
+	}
+
+	t.Run("record deleted by v0.5.1", func(t *testing.T) {
+		app, ctx, holder, newcomer, legacyVal, otherVal := setup(t)
+		removeValidatorTheWayV051Did(t, app, ctx, legacyVal)
+		// Strip the v7 validator-first index to simulate pre-upgrade state.
+		store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+		require.NoError(t, store.Delete(types.GetDelegationByValidatorIndexKey(legacyVal, holder, AllianceDenom)))
+
+		require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+		require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, legacyVal))
+		_, found := app.AllianceKeeper.GetDelegation(ctx, holder, legacyVal, AllianceDenom)
+		require.True(t, found)
+		_, hasInfo := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, legacyVal)
+		require.False(t, hasInfo)
+
+		require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+		_, found = app.AllianceKeeper.GetDelegation(ctx, holder, legacyVal, AllianceDenom)
+		require.True(t, found)
+		_, hasInfo = app.AllianceKeeper.GetAllianceValidatorInfo(ctx, legacyVal)
+		require.False(t, hasInfo)
+
+		// Recreate the validator at the same operator address.
+		test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, legacyVal, test_helpers.CreateTestPubKeys(3)[2]))
+		msgServer := keeper.MsgServer{Keeper: app.AllianceKeeper}
+
+		_, err := msgServer.Delegate(ctx, &types.MsgDelegate{
+			DelegatorAddress: newcomer.String(),
+			ValidatorAddress: legacyVal.String(),
+			Amount:           sdk.NewInt64Coin(AllianceDenom, 50),
+		})
+		require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
+
+		_, err = msgServer.Undelegate(ctx, &types.MsgUndelegate{
+			DelegatorAddress: holder.String(),
+			ValidatorAddress: legacyVal.String(),
+			Amount:           sdk.NewInt64Coin(AllianceDenom, 50),
+		})
+		require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
+
+		_, err = msgServer.ClaimDelegationRewards(ctx, &types.MsgClaimDelegationRewards{
+			DelegatorAddress: holder.String(),
+			ValidatorAddress: legacyVal.String(),
+			Denom:            AllianceDenom,
+		})
+		require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
+
+		_, err = msgServer.Redelegate(ctx, &types.MsgRedelegate{
+			DelegatorAddress:    holder.String(),
+			ValidatorSrcAddress: legacyVal.String(),
+			ValidatorDstAddress: otherVal.String(),
+			Amount:              sdk.NewInt64Coin(AllianceDenom, 50),
+		})
+		require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
+
+		_, err = msgServer.Redelegate(ctx, &types.MsgRedelegate{
+			DelegatorAddress:    holder.String(),
+			ValidatorSrcAddress: otherVal.String(),
+			ValidatorDstAddress: legacyVal.String(),
+			Amount:              sdk.NewInt64Coin(AllianceDenom, 50),
+		})
+		require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
+
+		_, hasInfo = app.AllianceKeeper.GetAllianceValidatorInfo(ctx, legacyVal)
+		require.False(t, hasInfo)
+
+		// A staking slash on the recreated validator must still succeed so
+		// later staking hooks run, and must not fabricate an empty record.
+		require.NoError(t, app.AllianceKeeper.StakingHooks().BeforeValidatorSlashed(ctx, legacyVal, math.LegacyNewDecWithPrec(1, 1)))
+		_, hasInfo = app.AllianceKeeper.GetAllianceValidatorInfo(ctx, legacyVal)
+		require.False(t, hasInfo)
+
+		// Removing the recreated validator queues it via the staking hook; the
+		// release clears the marker without failing or deleting the legacy shares.
+		val, err := app.StakingKeeper.GetValidator(ctx, legacyVal)
+		require.NoError(t, err)
+		val.Status = stakingtypes.Unbonded
+		require.NoError(t, app.StakingKeeper.SetValidator(ctx, val))
+		require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, legacyVal))
+		require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, legacyVal))
+
+		require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+		require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, legacyVal))
+		_, found = app.AllianceKeeper.GetDelegation(ctx, holder, legacyVal, AllianceDenom)
+		require.True(t, found)
+		_, hasInfo = app.AllianceKeeper.GetAllianceValidatorInfo(ctx, legacyVal)
+		require.False(t, hasInfo)
+	})
+
+	t.Run("record deleted by v0.5.1 and recreated before upgrade", func(t *testing.T) {
+		app, ctx, holder, newcomer, legacyVal, _ := setup(t)
+		removeValidatorTheWayV051Did(t, app, ctx, legacyVal)
+		store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+		require.NoError(t, store.Delete(types.GetDelegationByValidatorIndexKey(legacyVal, holder, AllianceDenom)))
+		test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, legacyVal, test_helpers.CreateTestPubKeys(3)[2]))
+
+		require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+		msgServer := keeper.MsgServer{Keeper: app.AllianceKeeper}
+		_, err := msgServer.Delegate(ctx, &types.MsgDelegate{
+			DelegatorAddress: newcomer.String(),
+			ValidatorAddress: legacyVal.String(),
+			Amount:           sdk.NewInt64Coin(AllianceDenom, 50),
+		})
+		require.ErrorIs(t, err, types.ErrValidatorRecordMissing)
+		_, hasInfo := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, legacyVal)
+		require.False(t, hasInfo)
+	})
+
+	t.Run("record still present without queue marker", func(t *testing.T) {
+		app, ctx, holder, _, leavingVal, _ := setup(t)
+		val, err := app.StakingKeeper.GetValidator(ctx, leavingVal)
+		require.NoError(t, err)
+		val.Status = stakingtypes.Unbonded
+		require.NoError(t, app.StakingKeeper.SetValidator(ctx, val))
+		require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, leavingVal))
+		store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+		require.NoError(t, store.Delete(types.GetRemovedValidatorQueueKey(leavingVal)))
+		require.NoError(t, store.Delete(types.GetDelegationByValidatorIndexKey(leavingVal, holder, AllianceDenom)))
+
+		require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+		require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leavingVal))
+
+		require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+		require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leavingVal))
+		_, found := app.AllianceKeeper.GetDelegation(ctx, holder, leavingVal, AllianceDenom)
+		require.False(t, found)
+		_, hasInfo := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, leavingVal)
+		require.False(t, hasInfo)
+		require.Equal(t, math.NewInt(100), queuedAt(t, app, ctx, holder, leavingVal))
+	})
+}

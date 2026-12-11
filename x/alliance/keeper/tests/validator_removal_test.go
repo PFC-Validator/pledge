@@ -1,6 +1,7 @@
 package tests_test
 
 import (
+	"bytes"
 	"testing"
 	"time"
 
@@ -364,4 +365,71 @@ func TestDelegatingToAValidatorBeingReleasedIsRefused(t *testing.T) {
 	require.NoError(t, err)
 	_, found := app.AllianceKeeper.GetDelegation(ctx, newcomer, dstAddr, AllianceDenom)
 	require.True(t, found)
+}
+
+// A queued validator whose Alliance record is gone cannot have its delegations
+// valued or released. ReleaseRemovedValidators clears its queue marker instead
+// of panicking every block or starving validators behind it in the queue, while
+// leaving the legacy delegations in place and the address closed.
+func TestReleaseRemovedValidatorsHandlesMissingRecordWithoutStarvingQueue(t *testing.T) {
+	app, ctx := createTestContext(t)
+	ctx = ctx.WithBlockTime(time.Unix(1, 0).UTC()).WithBlockHeight(1)
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 4, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1_000)))
+	holder := addrs[0]
+	recordless, releasable, emptyMarker := sdk.ValAddress(addrs[1]), sdk.ValAddress(addrs[2]), sdk.ValAddress(addrs[3])
+	if bytes.Compare(recordless, releasable) > 0 {
+		recordless, releasable = releasable, recordless
+	}
+
+	pubKeys := test_helpers.CreateTestPubKeys(2)
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, recordless, pubKeys[0]))
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, releasable, pubKeys[1]))
+	app.AllianceKeeper.InitGenesis(ctx, &types.GenesisState{
+		Params: types.DefaultParams(),
+		Assets: []types.AllianceAsset{
+			types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime()),
+		},
+	})
+	for _, valAddr := range []sdk.ValAddress{recordless, releasable} {
+		val, err := app.AllianceKeeper.GetAllianceValidator(ctx, valAddr)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Delegate(ctx, holder, val, sdk.NewInt64Coin(AllianceDenom, 100))
+		require.NoError(t, err)
+	}
+
+	// Remove recordless the v0.5.1 way, then queue it explicitly as a stale marker.
+	removeValidatorTheWayV051Did(t, app, ctx, recordless)
+	require.NoError(t, app.AllianceKeeper.QueueRemovedValidator(ctx, recordless))
+
+	// Remove releasable the normal way (keeps AllianceValidatorInfo while queued).
+	val, err := app.StakingKeeper.GetValidator(ctx, releasable)
+	require.NoError(t, err)
+	val.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, val))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, releasable))
+
+	// Also queue a validator with neither a record nor delegations.
+	require.NoError(t, app.AllianceKeeper.QueueRemovedValidator(ctx, emptyMarker))
+
+	// With limit=1, the recordless validator sorts ahead of releasable. Three
+	// passes must drain all three markers without starving releasable.
+	for range 3 {
+		require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, 1))
+	}
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, recordless))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, releasable))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, emptyMarker))
+
+	// Recordless delegation stays untouched and creates no record.
+	_, found := app.AllianceKeeper.GetDelegation(ctx, holder, recordless, AllianceDenom)
+	require.True(t, found)
+	_, hasInfo := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, recordless)
+	require.False(t, hasInfo)
+
+	// Releasable validator was released cleanly.
+	_, found = app.AllianceKeeper.GetDelegation(ctx, holder, releasable, AllianceDenom)
+	require.False(t, found)
+	_, hasInfo = app.AllianceKeeper.GetAllianceValidatorInfo(ctx, releasable)
+	require.False(t, hasInfo)
+	require.Equal(t, math.NewInt(100), queuedAt(t, app, ctx, holder, releasable))
 }

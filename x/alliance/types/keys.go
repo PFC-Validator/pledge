@@ -77,6 +77,12 @@ func GetDelegationByValidatorIndexKey(valAddr sdk.ValAddress, delAddr sdk.AccAdd
 	return append(key, address.MustLengthPrefix(CreateDenomAddressPrefix(denom))...)
 }
 
+func ParseDelegationByValidatorIndexKey(key []byte) sdk.ValAddress {
+	offset := len(DelegationByValidatorIndexKey)
+	length := int(key[offset])
+	return sdk.ValAddress(key[offset+1 : offset+1+length])
+}
+
 // GetUndelegationLiabilityIndexPrefix covers the undelegations of denom that
 // the delegator has queued from the validator with a redelegation liability.
 func GetUndelegationLiabilityIndexPrefix(delAddr sdk.AccAddress, denom string, valAddr sdk.ValAddress) []byte {

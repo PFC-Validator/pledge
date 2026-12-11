@@ -95,3 +95,21 @@ func TestValidatorKey(t *testing.T) {
 	parseValAddr := types.ParseAllianceValidatorKey(key)
 	require.Equal(t, parseValAddr, valAddr)
 }
+
+func TestDelegationByValidatorIndexKey(t *testing.T) {
+	delAddr, err := sdk.AccAddressFromHexUnsafe("aa")
+	require.NoError(t, err)
+	valAddr, err := sdk.ValAddressFromHex("bb")
+	require.NoError(t, err)
+
+	key := types.GetDelegationByValidatorIndexKey(valAddr, delAddr, "alliance")
+	require.Equal(t, valAddr, types.ParseDelegationByValidatorIndexKey(key))
+}
+
+func TestRemovedValidatorQueueKey(t *testing.T) {
+	valAddr, err := sdk.ValAddressFromHex("cc")
+	require.NoError(t, err)
+
+	key := types.GetRemovedValidatorQueueKey(valAddr)
+	require.Equal(t, valAddr, types.ParseRemovedValidatorQueueKey(key))
+}

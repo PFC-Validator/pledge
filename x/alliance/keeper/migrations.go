@@ -3,6 +3,7 @@ package keeper
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,13 +16,19 @@ import (
 	"github.com/terra-money/core/v2/x/alliance/types"
 )
 
-// MigrateV7State builds the validator-first delegation index and records the
-// source slash provenance of pending undelegations. An immature redelegation
-// that says more than an attributable undelegation and the destination
-// delegation hold between them is lowered to what they hold.
+// MigrateV7State builds the validator-first delegation index, queues any
+// validator missing from x/staking whose Alliance record is still present
+// (and logs any whose record was deleted before v7), and records the source
+// slash provenance of pending undelegations. An immature redelegation that
+// says more than an attributable undelegation and the destination delegation
+// hold between them is lowered to what they hold unless multiple sources make
+// a positive destination balance ambiguous.
 func (k Keeper) MigrateV7State(ctx context.Context) error {
 	if err := k.RebuildDelegationByValidatorIndex(ctx); err != nil {
 		return fmt.Errorf("rebuild delegation validator index: %w", err)
+	}
+	if err := k.queueValidatorsMissingFromStaking(ctx); err != nil {
+		return err
 	}
 	if err := k.resetRedelegationUnbondingBalances(ctx); err != nil {
 		return err
@@ -79,6 +86,78 @@ func (k Keeper) MigrateV7State(ctx context.Context) error {
 		}
 	}
 	return k.capRedelegationsAtCoverage(ctx)
+}
+
+func (k Keeper) queueValidatorsMissingFromStaking(ctx context.Context) error {
+	type entry struct {
+		valAddr     sdk.ValAddress
+		hasInfo     bool
+		delegations int
+	}
+	entries := map[string]*entry{}
+	var order []string
+	seen := func(valAddr sdk.ValAddress) *entry {
+		key := string(valAddr)
+		e, found := entries[key]
+		if !found {
+			e = &entry{valAddr: bytes.Clone(valAddr)}
+			entries[key] = e
+			order = append(order, key)
+		}
+		return e
+	}
+
+	if err := k.IterateAllianceValidatorInfo(ctx, func(valAddr sdk.ValAddress, _ types.AllianceValidatorInfo) bool {
+		seen(valAddr).hasInfo = true
+		return false
+	}); err != nil {
+		return err
+	}
+
+	store := k.storeService.OpenKVStore(ctx)
+	iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.DelegationByValidatorIndexKey)
+	for ; iter.Valid(); iter.Next() {
+		seen(types.ParseDelegationByValidatorIndexKey(iter.Key())).delegations++
+	}
+	if err := iter.Close(); err != nil {
+		return err
+	}
+
+	logger := k.Logger(sdk.UnwrapSDKContext(ctx))
+	for _, key := range order {
+		e := entries[key]
+		_, err := k.stakingKeeper.GetValidator(ctx, e.valAddr)
+		if err == nil {
+			if !e.hasInfo && e.delegations > 0 {
+				logger.Warn("leaving alliance delegations in place: validator record is gone and they cannot be valued",
+					"validator", e.valAddr.String(),
+					"delegations", e.delegations)
+			}
+			continue
+		}
+		if !errors.Is(err, stakingtypes.ErrNoValidatorFound) {
+			return err
+		}
+		if e.hasInfo {
+			logger.Info("queued removed validator missing from x/staking for alliance delegation release",
+				"validator", e.valAddr.String(),
+				"delegations", e.delegations)
+			if err := k.QueueRemovedValidator(ctx, e.valAddr); err != nil {
+				return err
+			}
+			continue
+		}
+		// Alliance up to v0.5.1 deleted the validator record on removal while
+		// leaving delegations behind. Without that record their shares cannot
+		// be valued or released, so leave them in place without adding a queue
+		// marker that ReleaseRemovedValidators cannot drain; the remaining
+		// delegation index entries keep the address closed to Alliance
+		// operations.
+		logger.Warn("leaving alliance delegations to a removed validator in place: its record is gone and they cannot be valued",
+			"validator", e.valAddr.String(),
+			"delegations", e.delegations)
+	}
+	return nil
 }
 
 func (k Keeper) resetRedelegationUnbondingBalances(ctx context.Context) error {

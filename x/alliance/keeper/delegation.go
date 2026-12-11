@@ -34,6 +34,9 @@ func (k Keeper) Delegate(ctx context.Context, delAddr sdk.AccAddress, validator 
 	if err != nil {
 		return nil, err
 	}
+	if k.hasUnreleasableDelegations(ctx, valAddr) {
+		return nil, types.ErrValidatorRecordMissing
+	}
 	// The validator was removed and has been created again before what was
 	// delegated to it was released. The release takes every delegation it
 	// finds, so a new one has to wait for it to finish.
@@ -122,6 +125,9 @@ func (k Keeper) Redelegate(ctx context.Context, delAddr sdk.AccAddress, srcVal t
 	dstValAddr, err := dstVal.GetValAddress()
 	if err != nil {
 		return nil, err
+	}
+	if k.hasUnreleasableDelegations(ctx, dstValAddr) {
+		return nil, types.ErrValidatorRecordMissing
 	}
 	if k.IsValidatorRemovalQueued(ctx, dstValAddr) {
 		return nil, types.ErrValidatorBeingReleased
@@ -996,10 +1002,28 @@ func (k Keeper) ReleaseRemovedValidators(ctx context.Context, limit int) error {
 		return err
 	}
 
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	processed := 0
 	for _, valAddr := range validators {
 		if processed >= limit {
 			break
+		}
+		if _, found := k.GetAllianceValidatorInfo(ctx, valAddr); !found {
+			if k.hasDelegationsByValidator(ctx, valAddr) {
+				// Alliance up to v0.5.1 deleted the validator record on removal
+				// while leaving delegations behind. Without that record their
+				// shares cannot be valued or released, so leave them in place
+				// and clear the queue marker; the remaining delegation index
+				// entries keep the address closed to Alliance operations
+				// without starving the release queue.
+				k.Logger(sdkCtx).Warn("leaving alliance delegations to a removed validator in place: its record is gone and they cannot be valued",
+					"validator", valAddr.String())
+			}
+			if err := store.Delete(types.GetRemovedValidatorQueueKey(valAddr)); err != nil {
+				return err
+			}
+			processed++
+			continue
 		}
 		attempted, err := k.releaseDelegations(ctx, valAddr, limit-processed)
 		if err != nil {
@@ -1014,6 +1038,16 @@ func (k Keeper) ReleaseRemovedValidators(ctx context.Context, limit int) error {
 		}
 	}
 	return nil
+}
+
+// hasUnreleasableDelegations reports a validator whose Alliance record is gone
+// while delegations to it remain. Alliance up to v0.5.1 deleted the validator
+// record on removal without releasing its delegations; without that record
+// those shares cannot be valued, so they stay in place and the address cannot
+// accept new Alliance state.
+func (k Keeper) hasUnreleasableDelegations(ctx context.Context, valAddr sdk.ValAddress) bool {
+	_, found := k.GetAllianceValidatorInfo(ctx, valAddr)
+	return !found && k.hasDelegationsByValidator(ctx, valAddr)
 }
 
 func (k Keeper) hasDelegationsByValidator(ctx context.Context, valAddr sdk.ValAddress) bool {

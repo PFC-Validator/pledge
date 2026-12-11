@@ -29,31 +29,32 @@ func (k Keeper) SlashValidator(ctx context.Context, valAddr sdk.ValAddress, frac
 
 	// Commit the share and balance updates together.
 	slashCtx, writeSlash := sdk.UnwrapSDKContext(ctx).CacheContext()
-	val, err := k.GetAllianceValidator(slashCtx, valAddr)
-	if err != nil {
-		return err
+	if _, err := k.stakingKeeper.GetValidator(slashCtx, valAddr); err != nil {
+		return fmt.Errorf("validator with address %s does not exist", valAddr.String())
 	}
-	// slashedValidatorShares accumulates the final validator shares after slashing
-	slashedValidatorShares := sdk.NewDecCoins()
-	for _, share := range val.ValidatorShares {
-		sharesToSlash := share.Amount.Mul(fraction)
-		sharesAfterSlashing := sdk.NewDecCoinFromDec(share.Denom, share.Amount.Sub(sharesToSlash))
-		slashedValidatorShares = slashedValidatorShares.Add(sharesAfterSlashing)
-		asset, found := k.GetAssetByDenom(slashCtx, share.Denom)
-		if !found {
-			return types.ErrUnknownAsset
+	if valInfo, found := k.GetAllianceValidatorInfo(slashCtx, valAddr); found {
+		// slashedValidatorShares accumulates the final validator shares after slashing
+		slashedValidatorShares := sdk.NewDecCoins()
+		for _, share := range valInfo.ValidatorShares {
+			sharesToSlash := share.Amount.Mul(fraction)
+			sharesAfterSlashing := sdk.NewDecCoinFromDec(share.Denom, share.Amount.Sub(sharesToSlash))
+			slashedValidatorShares = slashedValidatorShares.Add(sharesAfterSlashing)
+			asset, found := k.GetAssetByDenom(slashCtx, share.Denom)
+			if !found {
+				return types.ErrUnknownAsset
+			}
+			asset.TotalValidatorShares = asset.TotalValidatorShares.Sub(sharesToSlash)
+			if err := k.SetAsset(slashCtx, asset); err != nil {
+				return err
+			}
 		}
-		asset.TotalValidatorShares = asset.TotalValidatorShares.Sub(sharesToSlash)
-		if err = k.SetAsset(slashCtx, asset); err != nil {
+		valInfo.ValidatorShares = slashedValidatorShares
+		if err := k.SetValidatorInfo(slashCtx, valAddr, valInfo); err != nil {
 			return err
 		}
 	}
-	val.ValidatorShares = slashedValidatorShares
-	if err = k.SetValidator(slashCtx, val); err != nil {
-		return err
-	}
 
-	err = k.slashRedelegations(slashCtx, valAddr, fraction)
+	err := k.slashRedelegations(slashCtx, valAddr, fraction)
 	if err != nil {
 		return err
 	}

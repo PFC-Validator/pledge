@@ -20,6 +20,12 @@ func (k Keeper) GetAllianceValidator(ctx context.Context, valAddr sdk.ValAddress
 	}
 	valInfo, found := k.GetAllianceValidatorInfo(ctx, valAddr)
 	if !found {
+		if k.hasDelegationsByValidator(ctx, valAddr) {
+			return types.AllianceValidator{}, types.ErrValidatorRecordMissing
+		}
+		if k.IsValidatorRemovalQueued(ctx, valAddr) {
+			return types.AllianceValidator{}, types.ErrValidatorBeingReleased
+		}
 		valInfo, err = k.createAllianceValidatorInfo(ctx, valAddr)
 		if err != nil {
 			return types.AllianceValidator{}, err
