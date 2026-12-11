@@ -1,6 +1,9 @@
 package tests_test
 
 import (
+	"bytes"
+	"fmt"
+	"sort"
 	"testing"
 	"time"
 
@@ -8,6 +11,7 @@ import (
 
 	minttypes "github.com/cosmos/cosmos-sdk/x/mint/types"
 	teststaking "github.com/cosmos/cosmos-sdk/x/staking/testutil"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	test_helpers "github.com/terra-money/core/v2/x/alliance/testutil"
 	"github.com/terra-money/core/v2/x/alliance/types"
@@ -162,4 +166,124 @@ func TestGenesisLastRewardClaimTime(t *testing.T) {
 	_, err := app.AllianceKeeper.DeductAssetsHook(ctx, assets)
 	require.NoError(t, err)
 	require.Equal(t, app.AllianceKeeper.LastRewardClaimTime(ctx), ctx.BlockTime())
+}
+
+// allianceStore returns what the module has stored and a genesis export is
+// expected to carry.
+func allianceStore(t *testing.T, app *test_helpers.App, ctx sdk.Context) map[string][]byte {
+	t.Helper()
+	iter, err := app.AllianceKeeper.StoreService().OpenKVStore(ctx).Iterator(nil, nil)
+	require.NoError(t, err)
+	stored := map[string][]byte{}
+	for ; iter.Valid(); iter.Next() {
+		// The flag that a rebalance is due is not part of the genesis state.
+		if bytes.Equal(iter.Key(), types.AssetRebalanceQueueKey) {
+			continue
+		}
+		stored[string(iter.Key())] = append([]byte{}, iter.Value()...)
+	}
+	require.NoError(t, iter.Close())
+	return stored
+}
+
+// requireSameStore fails with the keys that differ, which is easier to read
+// than two dumps of the store.
+func requireSameStore(t *testing.T, before, after map[string][]byte) {
+	t.Helper()
+	var differing []string
+	for key, value := range before {
+		if stored, found := after[key]; !found || !bytes.Equal(stored, value) {
+			differing = append(differing, fmt.Sprintf("%x: %x -> %x", key, value, after[key]))
+		}
+	}
+	for key, value := range after {
+		if _, found := before[key]; !found {
+			differing = append(differing, fmt.Sprintf("%x: added %x", key, value))
+		}
+	}
+	sort.Strings(differing)
+	require.Empty(t, differing)
+}
+
+// roundTripGenesis exports the module's state, empties its store and imports
+// what was exported, as a chain restarted from an export does.
+func roundTripGenesis(t *testing.T, app *test_helpers.App, ctx sdk.Context) {
+	t.Helper()
+	exported := app.AllianceKeeper.ExportGenesis(ctx)
+	store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+	for key := range allianceStore(t, app, ctx) {
+		require.NoError(t, store.Delete([]byte(key)))
+	}
+	app.AllianceKeeper.InitGenesis(ctx, exported)
+}
+
+// A redelegation records how much of it is in undelegation queues, and the
+// queued undelegations record which redelegation they are liable for. Import
+// used to restore the second without the first, after which a slash of the
+// source took nothing and a slash of the destination failed outright.
+func TestGenesisRoundTripKeepsRedelegationLiabilities(t *testing.T) {
+	setup := func(t *testing.T) (*test_helpers.App, sdk.Context, sdk.ValAddress, sdk.ValAddress, sdk.AccAddress) {
+		app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+		dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 95))
+		require.NoError(t, err)
+		before := allianceStore(t, app, ctx)
+		roundTripGenesis(t, app, ctx)
+		requireSameStore(t, before, allianceStore(t, app, ctx))
+		return app, ctx, srcAddr, dstAddr, mover
+	}
+
+	t.Run("source slash", func(t *testing.T) {
+		app, ctx, srcAddr, dstAddr, mover := setup(t)
+		require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcAddr, math.LegacyNewDecWithPrec(1, 1)))
+		require.Equal(t, math.NewInt(85), queuedAt(t, app, ctx, mover, dstAddr))
+	})
+	t.Run("destination slash", func(t *testing.T) {
+		app, ctx, _, dstAddr, mover := setup(t)
+		require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, dstAddr, math.LegacyNewDecWithPrec(1, 1)))
+		require.Equal(t, math.NewInt(86), queuedAt(t, app, ctx, mover, dstAddr))
+	})
+}
+
+// The queue of removed validators is not exported. Import finds a validator
+// that x/staking no longer has and queues it again, so what is delegated to it
+// is still released.
+func TestGenesisImportQueuesRemovedValidators(t *testing.T) {
+	app, ctx, _, dstAddr, mover := redelegationFromSharedValidator(t)
+	validator, err := app.StakingKeeper.GetValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	validator.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, dstAddr))
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+
+	before := allianceStore(t, app, ctx)
+	roundTripGenesis(t, app, ctx)
+	requireSameStore(t, before, allianceStore(t, app, ctx))
+
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, 100))
+	_, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.False(t, found)
+	require.Equal(t, math.NewInt(100), queuedAt(t, app, ctx, mover, dstAddr))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+}
+
+func TestGenesisRefusesMoreUnbondingThanWasRedelegated(t *testing.T) {
+	app, ctx, _, dstAddr, mover := redelegationFromSharedValidator(t)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 95))
+	require.NoError(t, err)
+	exported := app.AllianceKeeper.ExportGenesis(ctx)
+	require.Len(t, exported.Redelegations, 1)
+	exported.Redelegations[0].Redelegation.UnbondingBalance = sdk.NewInt64Coin(AllianceDenom, 101)
+
+	store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+	for key := range allianceStore(t, app, ctx) {
+		require.NoError(t, store.Delete([]byte(key)))
+	}
+	require.PanicsWithError(t,
+		"invalid genesis state: a redelegation of 100alliance has 101alliance unbonding",
+		func() { app.AllianceKeeper.InitGenesis(ctx, exported) })
 }

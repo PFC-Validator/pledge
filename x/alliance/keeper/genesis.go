@@ -1,11 +1,14 @@
 package keeper
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
+	"cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	"github.com/terra-money/core/v2/x/alliance/types"
 )
@@ -31,11 +34,25 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 
 	}
 
+	// The queue of removed validators is not part of the genesis state. It is
+	// rebuilt from what is: a validator that Alliance holds something for and
+	// x/staking does not know has been removed, and what is delegated to it
+	// has no way out but the release.
+	queueIfRemoved := func(valAddr sdk.ValAddress) {
+		if _, err := k.stakingKeeper.GetValidator(ctx, valAddr); !errors.Is(err, stakingtypes.ErrNoValidatorFound) {
+			return
+		}
+		if err := k.QueueRemovedValidator(ctx, valAddr); err != nil {
+			panic(err)
+		}
+	}
+
 	for _, val := range g.ValidatorInfos {
 		valAddr, _ := sdk.ValAddressFromBech32(val.ValidatorAddress)
 		if err := k.SetValidatorInfo(ctx, valAddr, val.Validator); err != nil {
 			panic(err)
 		}
+		queueIfRemoved(valAddr)
 	}
 
 	for _, delegation := range g.Delegations {
@@ -44,6 +61,7 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 		if err := k.SetDelegation(ctx, delAddr, valAddr, delegation.Denom, delegation); err != nil {
 			panic(err)
 		}
+		queueIfRemoved(valAddr)
 	}
 
 	for _, redelegationState := range g.Redelegations {
@@ -52,6 +70,12 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 		dstValAddr, _ := sdk.ValAddressFromBech32(redelegationState.Redelegation.DstValidatorAddress)
 
 		if err := k.addRedelegation(ctx, delAddr, srcValAddr, dstValAddr, redelegationState.Redelegation.Balance, redelegationState.CompletionTime); err != nil {
+			panic(err)
+		}
+		// addRedelegation knows only the balance. What the queued undelegations
+		// below hold of it has to come back with it, or a slash finds
+		// liabilities the redelegation does not account for.
+		if err := k.addRedelegationUnbonding(ctx, delAddr, srcValAddr, dstValAddr, redelegationState.Redelegation, redelegationState.CompletionTime); err != nil {
 			panic(err)
 		}
 	}
@@ -80,6 +104,42 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 	}
 
 	return []abci.ValidatorUpdate{}
+}
+
+// addRedelegationUnbonding adds to a stored redelegation the part of an
+// imported one that is held in undelegation queues.
+func (k Keeper) addRedelegationUnbonding(
+	ctx sdk.Context,
+	delAddr sdk.AccAddress,
+	srcVal sdk.ValAddress,
+	dstVal sdk.ValAddress,
+	imported types.Redelegation,
+	completionTime time.Time,
+) error {
+	unbonding := imported.UnbondingBalance
+	// A redelegation that never had anything unbonding carries no denom here.
+	if unbonding.Denom == "" {
+		return nil
+	}
+	if unbonding.Denom != imported.Balance.Denom || unbonding.Amount.IsNil() || unbonding.Amount.IsNegative() {
+		return fmt.Errorf("%w: unbonding balance %s of a redelegation of %s", types.ErrInvalidGenesisState, unbonding, imported.Balance)
+	}
+	store := k.storeService.OpenKVStore(ctx)
+	key := types.GetRedelegationKey(delAddr, imported.Balance.Denom, srcVal, dstVal, completionTime)
+	b, err := store.Get(key)
+	if err != nil {
+		return err
+	}
+	var redelegation types.Redelegation
+	k.cdc.MustUnmarshal(b, &redelegation)
+	if redelegation.UnbondingBalance.Denom == "" {
+		redelegation.UnbondingBalance = sdk.NewCoin(unbonding.Denom, math.ZeroInt())
+	}
+	redelegation.UnbondingBalance = redelegation.UnbondingBalance.Add(unbonding)
+	if redelegation.UnbondingBalance.Amount.GT(redelegation.Balance.Amount) {
+		return fmt.Errorf("%w: a redelegation of %s has %s unbonding", types.ErrInvalidGenesisState, redelegation.Balance, redelegation.UnbondingBalance)
+	}
+	return store.Set(key, k.cdc.MustMarshal(&redelegation))
 }
 
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
