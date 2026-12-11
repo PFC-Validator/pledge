@@ -287,14 +287,6 @@ func (k Keeper) slashUnbondingAtDestination(
 // from what the delegator still has delegated at the destination of a
 // redelegation, or all of them when there are fewer.
 func (k Keeper) slashDelegationAtDestination(ctx context.Context, delAddr sdk.AccAddress, dstValAddr sdk.ValAddress, slashedCoin sdk.Coin) error {
-	// A destination that has left the validator set holds nothing to slash.
-	if _, err := k.stakingKeeper.GetValidator(ctx, dstValAddr); errors.Is(err, stakingtypes.ErrNoValidatorFound) {
-		return nil
-	}
-	dstVal, err := k.GetAllianceValidator(ctx, dstValAddr)
-	if err != nil {
-		return err
-	}
 	asset, found := k.GetAssetByDenom(ctx, slashedCoin.Denom)
 	if !found {
 		return nil
@@ -303,9 +295,26 @@ func (k Keeper) slashDelegationAtDestination(ctx context.Context, delAddr sdk.Ac
 	if _, found = k.GetDelegation(ctx, delAddr, dstValAddr, asset.Denom); !found {
 		return nil
 	}
-	if _, err = k.ClaimDelegationRewards(ctx, delAddr, dstVal, asset.Denom); err != nil {
+
+	var dstVal types.AllianceValidator
+	if _, err := k.stakingKeeper.GetValidator(ctx, dstValAddr); err == nil {
+		dstVal, err = k.GetAllianceValidator(ctx, dstValAddr)
+		if err != nil {
+			return err
+		}
+		if _, err = k.ClaimDelegationRewards(ctx, delAddr, dstVal, asset.Denom); err != nil {
+			return err
+		}
+	} else if errors.Is(err, stakingtypes.ErrNoValidatorFound) {
+		// The staking validator is gone, but its Alliance delegation is still
+		// live until the bounded removal release reaches it. Slash the stored
+		// shares; rewards are left for the release path, which already knows
+		// how to pay a removed validator.
+		dstVal = k.removedAllianceValidator(ctx, dstValAddr)
+	} else {
 		return err
 	}
+
 	// Claiming rewards rewrites the delegation.
 	delegation, found := k.GetDelegation(ctx, delAddr, dstValAddr, asset.Denom)
 	if !found {
@@ -398,14 +407,53 @@ func (k Keeper) slashUndelegations(ctx context.Context, valAddr sdk.ValAddress, 
 // the destination. Each redelegation liability receives the same slash
 // fraction; rounding dust is consumed from direct funds first and then
 // assigned deterministically.
+//
+// A redelegation record is deleted when it matures, but an undelegation it
+// backed can complete later. Such a liability is stale: the source exposure
+// has ended and no later source slash can reach the record. It is dropped
+// before the destination slash is allocated; a missing record that is still
+// immature is corruption.
 func (k Keeper) reduceUndelegationLiabilities(ctx context.Context, entry *types.Undelegation, fraction math.LegacyDec, amount math.Int) error {
+	delAddr, err := sdk.AccAddressFromBech32(entry.DelegatorAddress)
+	if err != nil {
+		return err
+	}
+	dstValAddr, err := sdk.ValAddressFromBech32(entry.ValidatorAddress)
+	if err != nil {
+		return err
+	}
+	now := sdk.UnwrapSDKContext(ctx).BlockTime()
+	store := k.storeService.OpenKVStore(ctx)
+	live := make([]types.RedelegationLiability, 0, len(entry.RedelegationLiabilities))
+	for _, liability := range entry.RedelegationLiabilities {
+		if liability.Balance.Denom != entry.Balance.Denom || liability.Balance.Amount.IsNegative() {
+			return fmt.Errorf("invalid redelegation liability on undelegation for %s", entry.DelegatorAddress)
+		}
+		srcValAddr, err := sdk.ValAddressFromBech32(liability.SourceValidatorAddress)
+		if err != nil {
+			return err
+		}
+		key := types.GetRedelegationKey(
+			delAddr, entry.Balance.Denom, srcValAddr, dstValAddr, liability.RedelegationCompletionTime,
+		)
+		b, err := store.Get(key)
+		if err != nil {
+			return err
+		}
+		if b == nil {
+			if liability.RedelegationCompletionTime.After(now) {
+				return fmt.Errorf("redelegation liability points to missing record %x", key)
+			}
+			continue
+		}
+		live = append(live, liability)
+	}
+	entry.RedelegationLiabilities = live
+
 	liabilityTotal := math.ZeroInt()
 	reductions := make([]math.Int, len(entry.RedelegationLiabilities))
 	reducedTotal := math.ZeroInt()
 	for i, liability := range entry.RedelegationLiabilities {
-		if liability.Balance.Denom != entry.Balance.Denom || liability.Balance.Amount.IsNegative() {
-			return fmt.Errorf("invalid redelegation liability on undelegation for %s", entry.DelegatorAddress)
-		}
 		liabilityTotal = liabilityTotal.Add(liability.Balance.Amount)
 		reductions[i] = fraction.MulInt(liability.Balance.Amount).TruncateInt()
 		reducedTotal = reducedTotal.Add(reductions[i])
@@ -430,15 +478,6 @@ func (k Keeper) reduceUndelegationLiabilities(ctx context.Context, entry *types.
 		return fmt.Errorf("could not allocate undelegation liability slash of %s", amount)
 	}
 
-	delAddr, err := sdk.AccAddressFromBech32(entry.DelegatorAddress)
-	if err != nil {
-		return err
-	}
-	dstValAddr, err := sdk.ValAddressFromBech32(entry.ValidatorAddress)
-	if err != nil {
-		return err
-	}
-	store := k.storeService.OpenKVStore(ctx)
 	for i := range entry.RedelegationLiabilities {
 		liability := &entry.RedelegationLiabilities[i]
 		reduced := reductions[i]

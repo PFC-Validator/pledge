@@ -206,9 +206,20 @@ func (k Keeper) validateRedelegationCoverage(ctx context.Context) error {
 			delegated = types.GetDelegationTokens(delegation, validator, asset).Amount
 		}
 		// Token/share rounding can leave a destination one token below the
-		// nominal redelegation balance. Anything larger is an ambiguous legacy
-		// state that must be repaired explicitly instead of guessed here.
-		if g.unbonded.Sub(delegated).GT(math.OneInt()) {
+		// nominal redelegation balance. A slash of the destination validator
+		// also lowers the destination's value without changing Balance; that is
+		// normal state, not the ambiguous legacy shape this check refuses.
+		// Allow the loss a destination slash can explain, and no more.
+		shortfall := g.unbonded.Sub(delegated)
+		if !shortfall.IsPositive() {
+			continue
+		}
+		allowed := math.LegacyOneDec().
+			Sub(k.destinationSlashRatio(ctx, g.dstVal, g.denom)).
+			MulInt(g.unbonded).
+			TruncateInt().
+			Add(math.OneInt())
+		if shortfall.GT(allowed) {
 			return fmt.Errorf(
 				"redelegation liability for %s at %s is not covered: %s remains but only %s is delegated (attributed unbonding: %s)",
 				g.delAddr, g.dstVal, g.unbonded, delegated, g.undelegated,
@@ -216,4 +227,28 @@ func (k Keeper) validateRedelegationCoverage(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+// destinationSlashRatio returns the fraction of the destination validator's
+// delegation shares that remain after slashing. SlashValidator reduces
+// ValidatorShares but not delegator shares, so a ratio below one means the
+// destination has been slashed and a nominal redelegation balance can
+// legitimately exceed the destination's current value.
+func (k Keeper) destinationSlashRatio(ctx context.Context, dstVal sdk.ValAddress, denom string) math.LegacyDec {
+	info, found := k.GetAllianceValidatorInfo(ctx, dstVal)
+	if !found {
+		return math.LegacyOneDec()
+	}
+	total := sdk.DecCoins(info.TotalDelegatorShares).AmountOf(denom)
+	if !total.IsPositive() {
+		return math.LegacyOneDec()
+	}
+	ratio := sdk.DecCoins(info.ValidatorShares).AmountOf(denom).Quo(total)
+	if ratio.IsNegative() {
+		return math.LegacyZeroDec()
+	}
+	if ratio.GT(math.LegacyOneDec()) {
+		return math.LegacyOneDec()
+	}
+	return ratio
 }

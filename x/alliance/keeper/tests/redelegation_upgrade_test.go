@@ -237,3 +237,11 @@ func TestRedelegationUpgradeReplay(t *testing.T) {
 		require.False(t, indexExists)
 	}
 }
+
+// A pending redelegation to a validator that was slashed during the unbonding
+// window is valid state. The v7 coverage check must not refuse it.
+func TestV7MigrationAllowsSlashedDestination(t *testing.T) {
+	app, ctx, _, dstAddr, _ := redelegationFromSharedValidator(t)
+	require.NoError(t, app.StakingKeeper.Hooks().BeforeValidatorSlashed(ctx, dstAddr, math.LegacyNewDecWithPrec(1, 1)))
+	require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+}
