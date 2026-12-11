@@ -154,6 +154,11 @@ func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, c
 		}
 	}
 
+	// The whole slash is written off, including any part the destination could
+	// not pay. Redelegated tokens leave the destination only through the
+	// unbonding queue, where they keep their liability, so what the two
+	// together could not pay has already been lost to a slash of the
+	// destination or to the take rate.
 	redelegation.Balance = redelegation.Balance.SubAmount(tokensToSlash)
 	if redelegation.UnbondingBalance.Denom == "" {
 		redelegation.UnbondingBalance = sdk.NewCoin(denom, math.ZeroInt())
