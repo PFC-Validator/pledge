@@ -30,14 +30,20 @@ func (k Keeper) Delegate(ctx context.Context, delAddr sdk.AccAddress, validator 
 		return nil, status.Errorf(codes.NotFound, "asset with denom: %s does not exist in alliance whitelist", coin.Denom)
 	}
 
-	// for the AllianceDenomTwo.
-	// Check and send delegated tokens into the alliance module address
-	err := k.bankKeeper.SendCoinsFromAccountToModule(ctx, delAddr, types.ModuleName, sdk.NewCoins(coin))
+	valAddr, err := validator.GetValAddress()
 	if err != nil {
 		return nil, err
 	}
+	// The validator was removed and has been created again before what was
+	// delegated to it was released. The release takes every delegation it
+	// finds, so a new one has to wait for it to finish.
+	if k.IsValidatorRemovalQueued(ctx, valAddr) {
+		return nil, types.ErrValidatorBeingReleased
+	}
 
-	valAddr, err := validator.GetValAddress()
+	// for the AllianceDenomTwo.
+	// Check and send delegated tokens into the alliance module address
+	err = k.bankKeeper.SendCoinsFromAccountToModule(ctx, delAddr, types.ModuleName, sdk.NewCoins(coin))
 	if err != nil {
 		return nil, err
 	}
@@ -116,6 +122,9 @@ func (k Keeper) Redelegate(ctx context.Context, delAddr sdk.AccAddress, srcVal t
 	dstValAddr, err := dstVal.GetValAddress()
 	if err != nil {
 		return nil, err
+	}
+	if k.IsValidatorRemovalQueued(ctx, dstValAddr) {
+		return nil, types.ErrValidatorBeingReleased
 	}
 
 	_, found = k.GetDelegation(ctx, delAddr, srcValAddr, coin.Denom)

@@ -11,6 +11,7 @@ var (
 	ErrValidatorNotFound       = sdkerrors.Register(ModuleName, 11, "validator not found")
 	ErrDelegationNotFound      = sdkerrors.Register(ModuleName, 12, "delegation not found")
 	ErrActiveDelegationsExists = sdkerrors.Register(ModuleName, 13, "active delegations exists")
+	ErrValidatorBeingReleased  = sdkerrors.Register(ModuleName, 14, "delegations to this validator from before it was removed are still being released")
 
 	ErrZeroDelegations    = sdkerrors.Register(ModuleName, 20, "there are no delegations yet")
 	ErrInsufficientTokens = sdkerrors.Register(ModuleName, 21, "insufficient tokens")

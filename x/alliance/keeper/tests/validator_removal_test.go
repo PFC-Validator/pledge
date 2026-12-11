@@ -327,3 +327,41 @@ func TestRemovingAValidatorIsReleasedInBoundedBatches(t *testing.T) {
 	}
 	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leaving))
 }
+
+// An operator can create its validator again while what was delegated to the
+// removed one is still being released. The release takes every delegation to
+// that address, so a delegation made in between would be undelegated straight
+// away and locked for the unbonding time. It is refused until the release is
+// done.
+func TestDelegatingToAValidatorBeingReleasedIsRefused(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, _ := redelegationFromSharedValidator(t)
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 5, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1000)))
+	bystander, newcomer := addrs[2], addrs[4]
+
+	validator, err := app.StakingKeeper.GetValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	validator.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, dstAddr))
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, dstAddr, test_helpers.CreateTestPubKeys(3)[2]))
+
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Delegate(ctx, newcomer, dst, sdk.NewInt64Coin(AllianceDenom, 500))
+	require.ErrorIs(t, err, types.ErrValidatorBeingReleased)
+	require.Equal(t, math.NewInt(1000), app.BankKeeper.GetBalance(ctx, newcomer, AllianceDenom).Amount)
+	src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Redelegate(ctx, bystander, src, dst, sdk.NewInt64Coin(AllianceDenom, 500))
+	require.ErrorIs(t, err, types.ErrValidatorBeingReleased)
+
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Delegate(ctx, newcomer, dst, sdk.NewInt64Coin(AllianceDenom, 500))
+	require.NoError(t, err)
+	_, found := app.AllianceKeeper.GetDelegation(ctx, newcomer, dstAddr, AllianceDenom)
+	require.True(t, found)
+}
