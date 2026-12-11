@@ -177,6 +177,7 @@ func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
 		dstVal  sdk.ValAddress
 		denom   string
 		records []record
+		sources map[string]struct{}
 		// free is what the records say is still delegated at the destination.
 		free math.Int
 	}
@@ -204,12 +205,22 @@ func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
 		id := delAddr.String() + "\x00" + dstVal.String() + "\x00" + redelegation.Balance.Denom
 		g, found := groups[id]
 		if !found {
-			g = &group{delAddr: delAddr, dstVal: dstVal, denom: redelegation.Balance.Denom, free: math.ZeroInt()}
+			g = &group{
+				delAddr: delAddr,
+				dstVal:  dstVal,
+				denom:   redelegation.Balance.Denom,
+				sources: map[string]struct{}{},
+				free:    math.ZeroInt(),
+			}
 			groups[id] = g
 			order = append(order, id)
 		}
 		g.records = append(g.records, record{key: bytes.Clone(iter.Key()), value: redelegation})
-		g.free = g.free.Add(redelegation.Balance.Amount.Sub(redelegation.UnbondingBalance.Amount))
+		free := redelegation.Balance.Amount.Sub(redelegation.UnbondingBalance.Amount)
+		if free.IsPositive() {
+			g.sources[redelegation.SrcValidatorAddress] = struct{}{}
+		}
+		g.free = g.free.Add(free)
 	}
 	if err := iter.Close(); err != nil {
 		return err
@@ -230,6 +241,15 @@ func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
 		// what was redelegated to it. That is not a loss to correct.
 		if g.free.LTE(delegated.Add(math.OneInt())) {
 			continue
+		}
+		// Destination coverage does not say which source caused a historic
+		// shortfall. Dividing one source's slash across several source records
+		// would silently end part of another source's slash exposure.
+		if len(g.sources) > 1 {
+			return fmt.Errorf(
+				"redelegation coverage for %s at %s is ambiguous across %d source validators: %s remains but only %s is delegated",
+				g.delAddr, g.dstVal, len(g.sources), g.free, delegated,
+			)
 		}
 		for _, record := range g.records {
 			free := record.value.Balance.Amount.Sub(record.value.UnbondingBalance.Amount)

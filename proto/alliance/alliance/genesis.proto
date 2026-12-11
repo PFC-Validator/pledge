@@ -59,4 +59,8 @@ message GenesisState {
   repeated UndelegationState undelegations = 7 [
     (gogoproto.nullable) = false
   ];
+  // Validators whose Alliance delegations are still being released after
+  // x/staking removed them. This must be explicit: a validator can be created
+  // again at the same operator address before the bounded release finishes.
+  repeated string removed_validators = 8;
 }

@@ -7,6 +7,8 @@ import (
 
 	"cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
+	"github.com/cosmos/cosmos-sdk/runtime"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
@@ -34,10 +36,21 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 
 	}
 
-	// The queue of removed validators is not part of the genesis state. It is
-	// rebuilt from what is: a validator that Alliance holds something for and
-	// x/staking does not know has been removed, and what is delegated to it
-	// has no way out but the release.
+	// Import the queue before the state that can infer legacy entries. The
+	// explicit list preserves removals even when an operator created the
+	// validator again at the same address before the bounded release finished.
+	for _, validatorAddress := range g.RemovedValidators {
+		valAddr, err := sdk.ValAddressFromBech32(validatorAddress)
+		if err != nil {
+			panic(err)
+		}
+		if err = k.QueueRemovedValidator(ctx, valAddr); err != nil {
+			panic(err)
+		}
+	}
+
+	// Genesis files written before removed_validators existed still need a
+	// safe way out for Alliance state whose staking validator is absent.
 	queueIfRemoved := func(valAddr sdk.ValAddress) {
 		if _, err := k.stakingKeeper.GetValidator(ctx, valAddr); !errors.Is(err, stakingtypes.ErrNoValidatorFound) {
 			return
@@ -150,6 +163,14 @@ func (k Keeper) addRedelegationUnbonding(
 
 func (k Keeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
 	state := types.GenesisState{}
+	store := k.storeService.OpenKVStore(ctx)
+	removed := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.RemovedValidatorQueueKey)
+	for ; removed.Valid(); removed.Next() {
+		state.RemovedValidators = append(state.RemovedValidators, types.ParseRemovedValidatorQueueKey(removed.Key()).String())
+	}
+	if err := removed.Close(); err != nil {
+		panic(err)
+	}
 	assets := k.GetAllAssets(ctx)
 	for _, asset := range assets {
 		state.Assets = append(state.Assets, *asset)

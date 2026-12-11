@@ -246,9 +246,8 @@ func TestGenesisRoundTripKeepsRedelegationLiabilities(t *testing.T) {
 	})
 }
 
-// The queue of removed validators is not exported. Import finds a validator
-// that x/staking no longer has and queues it again, so what is delegated to it
-// is still released.
+// Import preserves an explicit removal marker. This also exercises the legacy
+// fallback that infers the marker when x/staking no longer has the validator.
 func TestGenesisImportQueuesRemovedValidators(t *testing.T) {
 	app, ctx, _, dstAddr, mover := redelegationFromSharedValidator(t)
 	validator, err := app.StakingKeeper.GetValidator(ctx, dstAddr)
@@ -266,6 +265,33 @@ func TestGenesisImportQueuesRemovedValidators(t *testing.T) {
 	_, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
 	require.False(t, found)
 	require.Equal(t, math.NewInt(100), queuedAt(t, app, ctx, mover, dstAddr))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+}
+
+// A validator can be created again at the same operator address before the
+// bounded release reaches all of its Alliance delegations. The explicit
+// genesis marker must survive that state: x/staking presence alone cannot
+// distinguish the new validator from the old one being released.
+func TestGenesisRoundTripKeepsRemovedValidatorQueueAfterRecreation(t *testing.T) {
+	app, ctx, _, dstAddr, mover := redelegationFromSharedValidator(t)
+	validator, err := app.StakingKeeper.GetValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	validator.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, dstAddr))
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+
+	test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, dstAddr, test_helpers.CreateTestPubKeys(1)[0]))
+	before := allianceStore(t, app, ctx)
+	exported := app.AllianceKeeper.ExportGenesis(ctx)
+	require.Equal(t, []string{dstAddr.String()}, exported.RemovedValidators)
+	roundTripGenesis(t, app, ctx)
+	requireSameStore(t, before, allianceStore(t, app, ctx))
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
+
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, 100))
+	_, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.False(t, found)
 	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, dstAddr))
 }
 

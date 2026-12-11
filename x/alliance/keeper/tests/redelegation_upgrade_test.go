@@ -303,6 +303,81 @@ func TestV7MigrationLowersRedelegationSlashedBeforeTheUpgrade(t *testing.T) {
 	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 95), redelegationBalance())
 }
 
+// Destination coverage cannot identify which source produced a historic
+// shortfall. A proportional repair across two sources would lower the
+// unslashed source's future liability, so the upgrade must stop for an
+// operator-rehearsed repair instead of guessing.
+func TestV7MigrationRefusesAmbiguousCoverageAcrossSources(t *testing.T) {
+	app := test_helpers.Setup(t)
+	ctx := app.NewContext(false).WithBlockTime(time.Unix(1_750_000_000, 0).UTC()).WithBlockHeight(100)
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 5, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1_000)))
+	mover := addrs[0]
+	srcA, srcB, dstAddr := sdk.ValAddress(addrs[1]), sdk.ValAddress(addrs[2]), sdk.ValAddress(addrs[3])
+	bystander := addrs[4]
+	asset := types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime())
+	require.NoError(t, app.AllianceKeeper.SetAsset(ctx, asset))
+	pubKeys := test_helpers.CreateTestPubKeys(3)
+	for i, valAddr := range []sdk.ValAddress{srcA, srcB, dstAddr} {
+		test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, valAddr, pubKeys[i]))
+	}
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Delegate(ctx, bystander, dst, sdk.NewInt64Coin(AllianceDenom, 1_000))
+	require.NoError(t, err)
+	for i, srcAddr := range []sdk.ValAddress{srcA, srcB} {
+		if i == 1 {
+			ctx = ctx.WithBlockTime(ctx.BlockTime().Add(time.Minute))
+		}
+		src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Delegate(ctx, mover, src, sdk.NewInt64Coin(AllianceDenom, 100))
+		require.NoError(t, err)
+		dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+		require.NoError(t, err)
+		_, err = app.AllianceKeeper.Redelegate(ctx, mover, src, dst, sdk.NewInt64Coin(AllianceDenom, 100))
+		require.NoError(t, err)
+	}
+
+	// Reproduce a v0.5.1 slash of source A: source and destination shares are
+	// reduced, but both source records still say 100.
+	asset, found := app.AllianceKeeper.GetAssetByDenom(ctx, AllianceDenom)
+	require.True(t, found)
+	fraction := math.LegacyNewDecWithPrec(1, 1)
+	srcInfo, found := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, srcA)
+	require.True(t, found)
+	for i, share := range srcInfo.ValidatorShares {
+		cut := share.Amount.Mul(fraction)
+		srcInfo.ValidatorShares[i].Amount = share.Amount.Sub(cut)
+		asset.TotalValidatorShares = asset.TotalValidatorShares.Sub(cut)
+	}
+	require.NoError(t, app.AllianceKeeper.SetValidatorInfo(ctx, srcA, srcInfo))
+	require.NoError(t, app.AllianceKeeper.SetAsset(ctx, asset))
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	delegation, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.True(t, found)
+	sharesToSlash, err := app.AllianceKeeper.ValidateDelegatedAmount(delegation, sdk.NewInt64Coin(AllianceDenom, 10), dst, asset)
+	require.NoError(t, err)
+	dstInfo := *dst.AllianceValidatorInfo
+	dstInfo.TotalDelegatorShares = sdk.DecCoins(dstInfo.TotalDelegatorShares).Sub(
+		sdk.NewDecCoins(sdk.NewDecCoinFromDec(AllianceDenom, sharesToSlash)),
+	)
+	require.NoError(t, app.AllianceKeeper.SetValidatorInfo(ctx, dstAddr, dstInfo))
+	delegation.Shares = delegation.Shares.Sub(sharesToSlash)
+	require.NoError(t, app.AllianceKeeper.SetDelegation(ctx, mover, dstAddr, AllianceDenom, delegation))
+
+	migrationCtx, _ := ctx.CacheContext()
+	err = app.AllianceKeeper.MigrateV7State(migrationCtx)
+	require.ErrorContains(t, err, "ambiguous across 2 source validators")
+	balances := map[string]math.Int{}
+	app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+		balances[redelegation.SrcValidatorAddress] = redelegation.Balance.Amount
+		return false
+	})
+	require.Equal(t, math.NewInt(100), balances[srcA.String()])
+	require.Equal(t, math.NewInt(100), balances[srcB.String()])
+}
+
 // A redelegation the destination still holds in full is left as it is.
 func TestV7MigrationKeepsCoveredRedelegation(t *testing.T) {
 	app, ctx, _, _, _ := redelegationFromSharedValidator(t)
