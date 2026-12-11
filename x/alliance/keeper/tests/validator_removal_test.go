@@ -367,6 +367,54 @@ func TestDelegatingToAValidatorBeingReleasedIsRefused(t *testing.T) {
 	require.True(t, found)
 }
 
+// A change of reward weight claims each validator's rewards and records the
+// weight they were earned at. A removed validator keeps its record until its
+// delegations are released, and the change used to stop at it without an
+// error, which left the validators after it with neither.
+func TestRewardWeightChangeReachesValidatorsBehindOneBeingReleased(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, _ := redelegationFromSharedValidator(t)
+	// Validators are visited in order of address. The one that leaves has to
+	// come first for the other to be behind it.
+	leaving, staying := srcAddr, dstAddr
+	if bytes.Compare(leaving, staying) > 0 {
+		leaving, staying = staying, leaving
+	}
+	validator, err := app.StakingKeeper.GetValidator(ctx, leaving)
+	require.NoError(t, err)
+	validator.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, leaving))
+	require.True(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leaving))
+	_, hasRecord := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, leaving)
+	require.True(t, hasRecord)
+
+	asset, found := app.AllianceKeeper.GetAssetByDenom(ctx, AllianceDenom)
+	require.True(t, found)
+	asset.RewardWeight = math.LegacyNewDecWithPrec(5, 1)
+	require.NoError(t, app.AllianceKeeper.UpdateAllianceAsset(ctx, asset))
+	asset, found = app.AllianceKeeper.GetAssetByDenom(ctx, AllianceDenom)
+	require.True(t, found)
+	require.Equal(t, math.LegacyNewDecWithPrec(5, 1), asset.RewardWeight)
+
+	oldWeights := map[string][]math.LegacyDec{}
+	app.AllianceKeeper.IterateAllWeightChangeSnapshot(ctx, func(denom string, valAddr sdk.ValAddress, height uint64, snapshot types.RewardWeightChangeSnapshot) bool {
+		require.Equal(t, AllianceDenom, denom)
+		require.Equal(t, uint64(ctx.BlockHeight()), height)
+		oldWeights[valAddr.String()] = append(oldWeights[valAddr.String()], snapshot.PrevRewardWeight)
+		return false
+	})
+	require.Equal(t, map[string][]math.LegacyDec{
+		leaving.String(): {math.LegacyOneDec()},
+		staying.String(): {math.LegacyOneDec()},
+	}, oldWeights)
+
+	// The release still finishes, and takes the removed validator's record.
+	require.NoError(t, app.AllianceKeeper.ReleaseRemovedValidators(ctx, keeper.MaxRemovedValidatorDelegationsPerBlock))
+	require.False(t, app.AllianceKeeper.IsValidatorRemovalQueued(ctx, leaving))
+	_, hasRecord = app.AllianceKeeper.GetAllianceValidatorInfo(ctx, leaving)
+	require.False(t, hasRecord)
+}
+
 // A queued validator whose Alliance record is gone cannot have its delegations
 // valued or released. ReleaseRemovedValidators clears its queue marker instead
 // of panicking every block or starving validators behind it in the queue, while

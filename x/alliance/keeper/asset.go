@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -54,6 +55,15 @@ func (k Keeper) UpdateAllianceAsset(ctx context.Context, newAsset types.Alliance
 	// Only add a snapshot if reward weight changes
 	if !newAsset.RewardWeight.Equal(asset.RewardWeight) {
 		err = k.IterateAllianceValidatorInfo(ctx, func(valAddr sdk.ValAddress, info types.AllianceValidatorInfo) bool {
+			if _, lookupErr := k.stakingKeeper.GetValidator(ctx, valAddr); errors.Is(lookupErr, stakingtypes.ErrNoValidatorFound) {
+				// x/staking has removed the validator and what is delegated to
+				// it here is still being released. There is nothing left to
+				// claim from it, so only the snapshot is written. Stopping
+				// here would leave every validator after this one without its
+				// claim and its snapshot.
+				err = k.SetRewardWeightChangeSnapshot(ctx, asset, k.removedAllianceValidator(ctx, valAddr))
+				return err != nil
+			}
 			var validator types.AllianceValidator
 			validator, err = k.GetAllianceValidator(ctx, valAddr)
 			if err != nil {
