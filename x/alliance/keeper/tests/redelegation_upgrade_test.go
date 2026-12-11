@@ -245,3 +245,70 @@ func TestV7MigrationAllowsSlashedDestination(t *testing.T) {
 	require.NoError(t, app.StakingKeeper.Hooks().BeforeValidatorSlashed(ctx, dstAddr, math.LegacyNewDecWithPrec(1, 1)))
 	require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
 }
+
+// Alliance up to v0.5.1, which is what an upgrading chain ran, slashes a
+// redelegation by taking delegator shares at the destination and leaves the
+// recorded balance alone. The record then says more than the destination
+// holds. The migration refused that state, which stopped the upgrade after any
+// slash of a validator someone had redelegated away from. It lowers the record
+// instead.
+func TestV7MigrationLowersRedelegationSlashedBeforeTheUpgrade(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	// With a second delegator at the destination, the shares the old slash
+	// takes are worth something to someone else.
+	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 5, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1000)))
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Delegate(ctx, addrs[4], dst, sdk.NewInt64Coin(AllianceDenom, 1000))
+	require.NoError(t, err)
+
+	// The source validator loses a tenth, the way v0.5.1 took it.
+	fraction := math.LegacyNewDecWithPrec(1, 1)
+	srcInfo, found := app.AllianceKeeper.GetAllianceValidatorInfo(ctx, srcAddr)
+	require.True(t, found)
+	asset, found := app.AllianceKeeper.GetAssetByDenom(ctx, AllianceDenom)
+	require.True(t, found)
+	for i, share := range srcInfo.ValidatorShares {
+		cut := share.Amount.Mul(fraction)
+		srcInfo.ValidatorShares[i].Amount = share.Amount.Sub(cut)
+		asset.TotalValidatorShares = asset.TotalValidatorShares.Sub(cut)
+	}
+	require.NoError(t, app.AllianceKeeper.SetValidatorInfo(ctx, srcAddr, srcInfo))
+	require.NoError(t, app.AllianceKeeper.SetAsset(ctx, asset))
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	delegation, found := app.AllianceKeeper.GetDelegation(ctx, mover, dstAddr, AllianceDenom)
+	require.True(t, found)
+	sharesToSlash, err := app.AllianceKeeper.ValidateDelegatedAmount(delegation, sdk.NewInt64Coin(AllianceDenom, 10), dst, asset)
+	require.NoError(t, err)
+	dstInfo := *dst.AllianceValidatorInfo
+	dstInfo.TotalDelegatorShares = sdk.DecCoins(dstInfo.TotalDelegatorShares).Sub(sdk.NewDecCoins(sdk.NewDecCoinFromDec(AllianceDenom, sharesToSlash)))
+	require.NoError(t, app.AllianceKeeper.SetValidatorInfo(ctx, dstAddr, dstInfo))
+	delegation.Shares = delegation.Shares.Sub(sharesToSlash)
+	require.NoError(t, app.AllianceKeeper.SetDelegation(ctx, mover, dstAddr, AllianceDenom, delegation))
+
+	redelegationBalance := func() (balance sdk.Coin) {
+		app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+			balance = redelegation.Balance
+			return true
+		})
+		return balance
+	}
+	dst, err = app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 95), types.GetDelegationTokens(delegation, dst, asset))
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 100), redelegationBalance())
+
+	require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+	require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 95), redelegationBalance())
+}
+
+// A redelegation the destination still holds in full is left as it is.
+func TestV7MigrationKeepsCoveredRedelegation(t *testing.T) {
+	app, ctx, _, _, _ := redelegationFromSharedValidator(t)
+	require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+	app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+		require.Equal(t, sdk.NewInt64Coin(AllianceDenom, 100), redelegation.Balance)
+		return false
+	})
+}

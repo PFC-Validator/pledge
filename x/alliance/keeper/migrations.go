@@ -15,10 +15,9 @@ import (
 )
 
 // MigrateV7State builds the validator-first delegation index and records the
-// source slash provenance of pending undelegations. It refuses state in which
-// an immature redelegation is not covered by either an attributable
-// undelegation or the destination delegation; proceeding would silently end
-// slash exposure.
+// source slash provenance of pending undelegations. An immature redelegation
+// that says more than an attributable undelegation and the destination
+// delegation hold between them is lowered to what they hold.
 func (k Keeper) MigrateV7State(ctx context.Context) error {
 	if err := k.RebuildDelegationByValidatorIndex(ctx); err != nil {
 		return fmt.Errorf("rebuild delegation validator index: %w", err)
@@ -73,7 +72,7 @@ func (k Keeper) MigrateV7State(ctx context.Context) error {
 			return err
 		}
 	}
-	return k.validateRedelegationCoverage(ctx)
+	return k.capRedelegationsAtCoverage(ctx)
 }
 
 func (k Keeper) resetRedelegationUnbondingBalances(ctx context.Context) error {
@@ -154,101 +153,97 @@ func (k Keeper) backfillRedelegationLiabilities(
 	return liabilities, nil
 }
 
-func (k Keeper) validateRedelegationCoverage(ctx context.Context) error {
-	type group struct {
-		delAddr     sdk.AccAddress
-		dstVal      sdk.ValAddress
-		denom       string
-		unbonded    math.Int
-		undelegated math.Int
+// capRedelegationsAtCoverage lowers what an immature redelegation is still
+// liable for to what its destination holds.
+//
+// Alliance up to v0.5.1 slashed a redelegation by taking shares from the
+// destination delegation and left the recorded balance as it was, and a slash
+// of the destination or a take rate lowers the delegation in the same way. In
+// each case the record says more than is there to slash. Nothing brings the
+// difference back, and an upgrade that stopped on it would stop on state every
+// earlier slash leaves behind, so the record is corrected instead.
+func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
+	type record struct {
+		key   []byte
+		value types.Redelegation
 	}
-	groups := map[string]group{}
-	var iterateErr error
-	k.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+	type group struct {
+		delAddr sdk.AccAddress
+		dstVal  sdk.ValAddress
+		denom   string
+		records []record
+		// free is what the records say is still delegated at the destination.
+		free math.Int
+	}
+	store := k.storeService.OpenKVStore(ctx)
+	iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(store), types.RedelegationKey)
+	groups := map[string]*group{}
+	// Groups are written in the order the store lists them, not in map order.
+	var order []string
+	for ; iter.Valid(); iter.Next() {
+		var redelegation types.Redelegation
+		k.cdc.MustUnmarshal(iter.Value(), &redelegation)
 		delAddr, err := sdk.AccAddressFromBech32(redelegation.DelegatorAddress)
 		if err != nil {
-			iterateErr = err
-			return true
+			_ = iter.Close()
+			return fmt.Errorf("decode redelegation coverage address: %w", err)
 		}
 		dstVal, err := sdk.ValAddressFromBech32(redelegation.DstValidatorAddress)
 		if err != nil {
-			iterateErr = err
-			return true
+			_ = iter.Close()
+			return fmt.Errorf("decode redelegation coverage address: %w", err)
 		}
-		unbonding := redelegation.UnbondingBalance
-		if unbonding.Denom == "" {
-			unbonding = sdk.NewCoin(redelegation.Balance.Denom, math.ZeroInt())
+		if redelegation.UnbondingBalance.Denom == "" {
+			redelegation.UnbondingBalance = sdk.NewCoin(redelegation.Balance.Denom, math.ZeroInt())
 		}
-		key := delAddr.String() + "\x00" + dstVal.String() + "\x00" + redelegation.Balance.Denom
-		g, found := groups[key]
+		id := delAddr.String() + "\x00" + dstVal.String() + "\x00" + redelegation.Balance.Denom
+		g, found := groups[id]
 		if !found {
-			g.unbonded = math.ZeroInt()
-			g.undelegated = math.ZeroInt()
+			g = &group{delAddr: delAddr, dstVal: dstVal, denom: redelegation.Balance.Denom, free: math.ZeroInt()}
+			groups[id] = g
+			order = append(order, id)
 		}
-		g.delAddr, g.dstVal, g.denom = delAddr, dstVal, redelegation.Balance.Denom
-		g.unbonded = g.unbonded.Add(redelegation.Balance.Amount.Sub(unbonding.Amount))
-		g.undelegated = g.undelegated.Add(unbonding.Amount)
-		groups[key] = g
-		return false
-	})
-	if iterateErr != nil {
-		return fmt.Errorf("decode redelegation coverage address: %w", iterateErr)
+		g.records = append(g.records, record{key: bytes.Clone(iter.Key()), value: redelegation})
+		g.free = g.free.Add(redelegation.Balance.Amount.Sub(redelegation.UnbondingBalance.Amount))
+	}
+	if err := iter.Close(); err != nil {
+		return err
 	}
 
-	for _, g := range groups {
+	logger := k.Logger(sdk.UnwrapSDKContext(ctx))
+	for _, id := range order {
+		g := groups[id]
 		delegated := math.ZeroInt()
 		if delegation, found := k.GetDelegation(ctx, g.delAddr, g.dstVal, g.denom); found {
-			asset, found := k.GetAssetByDenom(ctx, g.denom)
-			if !found {
-				return fmt.Errorf("redelegation coverage references unknown asset %s", g.denom)
+			// A delegation left behind by a deleted asset holds nothing.
+			if asset, found := k.GetAssetByDenom(ctx, g.denom); found {
+				validator := k.removedAllianceValidator(ctx, g.dstVal)
+				delegated = types.GetDelegationTokens(delegation, validator, asset).Amount
 			}
-			validator := k.removedAllianceValidator(ctx, g.dstVal)
-			delegated = types.GetDelegationTokens(delegation, validator, asset).Amount
 		}
-		// Token/share rounding can leave a destination one token below the
-		// nominal redelegation balance. A slash of the destination validator
-		// also lowers the destination's value without changing Balance; that is
-		// normal state, not the ambiguous legacy shape this check refuses.
-		// Allow the loss a destination slash can explain, and no more.
-		shortfall := g.unbonded.Sub(delegated)
-		if !shortfall.IsPositive() {
+		// Token and share rounding can leave a destination one token below
+		// what was redelegated to it. That is not a loss to correct.
+		if g.free.LTE(delegated.Add(math.OneInt())) {
 			continue
 		}
-		allowed := math.LegacyOneDec().
-			Sub(k.destinationSlashRatio(ctx, g.dstVal, g.denom)).
-			MulInt(g.unbonded).
-			TruncateInt().
-			Add(math.OneInt())
-		if shortfall.GT(allowed) {
-			return fmt.Errorf(
-				"redelegation liability for %s at %s is not covered: %s remains but only %s is delegated (attributed unbonding: %s)",
-				g.delAddr, g.dstVal, g.unbonded, delegated, g.undelegated,
-			)
+		for _, record := range g.records {
+			free := record.value.Balance.Amount.Sub(record.value.UnbondingBalance.Amount)
+			covered := free.Mul(delegated).Quo(g.free)
+			if covered.Equal(free) {
+				continue
+			}
+			lowered := record.value.UnbondingBalance.Amount.Add(covered)
+			logger.Info("lowered an alliance redelegation to what its destination holds",
+				"delegator", record.value.DelegatorAddress,
+				"source", record.value.SrcValidatorAddress,
+				"destination", record.value.DstValidatorAddress,
+				"from", record.value.Balance.String(),
+				"to", lowered.String())
+			record.value.Balance = sdk.NewCoin(g.denom, lowered)
+			if err := store.Set(record.key, k.cdc.MustMarshal(&record.value)); err != nil {
+				return err
+			}
 		}
 	}
 	return nil
-}
-
-// destinationSlashRatio returns the fraction of the destination validator's
-// delegation shares that remain after slashing. SlashValidator reduces
-// ValidatorShares but not delegator shares, so a ratio below one means the
-// destination has been slashed and a nominal redelegation balance can
-// legitimately exceed the destination's current value.
-func (k Keeper) destinationSlashRatio(ctx context.Context, dstVal sdk.ValAddress, denom string) math.LegacyDec {
-	info, found := k.GetAllianceValidatorInfo(ctx, dstVal)
-	if !found {
-		return math.LegacyOneDec()
-	}
-	total := sdk.DecCoins(info.TotalDelegatorShares).AmountOf(denom)
-	if !total.IsPositive() {
-		return math.LegacyOneDec()
-	}
-	ratio := sdk.DecCoins(info.ValidatorShares).AmountOf(denom).Quo(total)
-	if ratio.IsNegative() {
-		return math.LegacyZeroDec()
-	}
-	if ratio.GT(math.LegacyOneDec()) {
-		return math.LegacyOneDec()
-	}
-	return ratio
 }

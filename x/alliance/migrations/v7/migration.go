@@ -9,7 +9,7 @@ import (
 )
 
 // Migrate adds bounded validator-removal indexing and exact undelegation
-// provenance without committing partial migration state on validation errors.
+// provenance. Nothing is committed if the stored state cannot be read.
 func Migrate(k keeper.Keeper) func(ctx sdk.Context) error {
 	return func(ctx sdk.Context) error {
 		cacheCtx, write := ctx.CacheContext()
