@@ -270,6 +270,12 @@ func (k Keeper) slashDelegationAtDestination(ctx context.Context, delAddr sdk.Ac
 	if _, found = k.GetDelegation(ctx, delAddr, dstValAddr, asset.Denom); !found {
 		return nil
 	}
+	// A delegation whose validator record was deleted before v7 cannot be
+	// valued or slashed. Returning nil lets slashRedelegation keep anything it
+	// already took from the unbonding queue and write off the rest.
+	if _, found = k.GetAllianceValidatorInfo(ctx, dstValAddr); !found {
+		return nil
+	}
 
 	var dstVal types.AllianceValidator
 	if _, err := k.stakingKeeper.GetValidator(ctx, dstValAddr); err == nil {
@@ -313,8 +319,12 @@ func (k Keeper) slashDelegationAtDestination(ctx context.Context, delAddr sdk.Ac
 	// every holder of the asset, as SlashValidator does. Taking delegator
 	// shares alone would hand the tokens to the other delegators of this
 	// validator, and back to the delegator itself when it is the only one.
+	totalDelegationShares := dstVal.TotalDelegationSharesWithDenom(asset.Denom)
+	if !totalDelegationShares.IsPositive() {
+		return nil
+	}
 	validatorSharesToSlash := dstVal.ValidatorSharesWithDenom(asset.Denom).
-		Mul(sharesToSlash).Quo(dstVal.TotalDelegationSharesWithDenom(asset.Denom))
+		Mul(sharesToSlash).Quo(totalDelegationShares)
 	asset.TotalValidatorShares = asset.TotalValidatorShares.Sub(validatorSharesToSlash)
 	if err = k.SetAsset(ctx, asset); err != nil {
 		return err

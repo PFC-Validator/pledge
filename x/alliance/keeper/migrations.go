@@ -10,6 +10,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/runtime"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	"github.com/terra-money/core/v2/x/alliance/types"
 )
@@ -166,7 +167,10 @@ func (k Keeper) backfillRedelegationLiabilities(
 // of the destination or a take rate lowers the delegation in the same way. In
 // each case the record says more than is there to slash. Nothing brings the
 // difference back, and an upgrade that stopped on it would stop on state every
-// earlier slash leaves behind, so the record is corrected instead.
+// earlier slash leaves behind, so the record is corrected instead. When a
+// destination still holds tokens and several sources point at it, coverage
+// cannot tell which source lost them, so those records are left as they are
+// and logged instead of stopping the upgrade.
 func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
 	type record struct {
 		key   []byte
@@ -231,10 +235,19 @@ func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
 		g := groups[id]
 		delegated := math.ZeroInt()
 		if delegation, found := k.GetDelegation(ctx, g.delAddr, g.dstVal, g.denom); found {
-			// A delegation left behind by a deleted asset holds nothing.
+			// A delegation left behind by a deleted asset or a validator whose
+			// Alliance record is gone holds nothing that can be valued or slashed.
 			if asset, found := k.GetAssetByDenom(ctx, g.denom); found {
-				validator := k.removedAllianceValidator(ctx, g.dstVal)
-				delegated = types.GetDelegationTokens(delegation, validator, asset).Amount
+				if info, found := k.GetAllianceValidatorInfo(ctx, g.dstVal); found {
+					validator := types.AllianceValidator{
+						Validator:             &stakingtypes.Validator{OperatorAddress: g.dstVal.String()},
+						AllianceValidatorInfo: &info,
+					}
+					if validator.ValidatorSharesWithDenom(g.denom).IsPositive() &&
+						validator.TotalDelegationSharesWithDenom(g.denom).IsPositive() {
+						delegated = types.GetDelegationTokens(delegation, validator, asset).Amount
+					}
+				}
 			}
 		}
 		// Token and share rounding can leave a destination one token below
@@ -244,12 +257,21 @@ func (k Keeper) capRedelegationsAtCoverage(ctx context.Context) error {
 		}
 		// Destination coverage does not say which source caused a historic
 		// shortfall. Dividing one source's slash across several source records
-		// would silently end part of another source's slash exposure.
-		if len(g.sources) > 1 {
-			return fmt.Errorf(
-				"redelegation coverage for %s at %s is ambiguous across %d source validators: %s remains but only %s is delegated",
-				g.delAddr, g.dstVal, len(g.sources), g.free, delegated,
-			)
+		// would silently end part of another source's slash exposure, and
+		// failing here would stop the upgrade on a state a validator operator
+		// can arrange. When tokens remain delegated at the destination, leave
+		// the records as they are and log the discrepancy; when nothing is left
+		// there, every source has zero coverage at the destination and can be
+		// lowered to its unbonding balance.
+		if len(g.sources) > 1 && delegated.IsPositive() {
+			logger.Warn("leaving alliance redelegations as they are: destination coverage is ambiguous across sources",
+				"delegator", g.delAddr.String(),
+				"destination", g.dstVal.String(),
+				"denom", g.denom,
+				"sources", len(g.sources),
+				"remains", g.free.String(),
+				"delegated", delegated.String())
+			continue
 		}
 		for _, record := range g.records {
 			free := record.value.Balance.Amount.Sub(record.value.UnbondingBalance.Amount)

@@ -304,10 +304,11 @@ func TestV7MigrationLowersRedelegationSlashedBeforeTheUpgrade(t *testing.T) {
 }
 
 // Destination coverage cannot identify which source produced a historic
-// shortfall. A proportional repair across two sources would lower the
-// unslashed source's future liability, so the upgrade must stop for an
-// operator-rehearsed repair instead of guessing.
-func TestV7MigrationRefusesAmbiguousCoverageAcrossSources(t *testing.T) {
+// shortfall. Dividing the shortfall across two sources would silently lower
+// the unslashed source's future liability, while failing the upgrade would
+// halt the chain on a state a validator operator can arrange. The migration
+// leaves the records as they are and logs the discrepancy.
+func TestV7MigrationLeavesAmbiguousCoverageAcrossSources(t *testing.T) {
 	app := test_helpers.Setup(t)
 	ctx := app.NewContext(false).WithBlockTime(time.Unix(1_750_000_000, 0).UTC()).WithBlockHeight(100)
 	addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 5, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1_000)))
@@ -366,16 +367,126 @@ func TestV7MigrationRefusesAmbiguousCoverageAcrossSources(t *testing.T) {
 	delegation.Shares = delegation.Shares.Sub(sharesToSlash)
 	require.NoError(t, app.AllianceKeeper.SetDelegation(ctx, mover, dstAddr, AllianceDenom, delegation))
 
-	migrationCtx, _ := ctx.CacheContext()
-	err = app.AllianceKeeper.MigrateV7State(migrationCtx)
-	require.ErrorContains(t, err, "ambiguous across 2 source validators")
-	balances := map[string]math.Int{}
-	app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
-		balances[redelegation.SrcValidatorAddress] = redelegation.Balance.Amount
-		return false
+	require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+	balances := func() map[string]math.Int {
+		got := map[string]math.Int{}
+		app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+			got[redelegation.SrcValidatorAddress] = redelegation.Balance.Amount
+			return false
+		})
+		return got
+	}
+	got := balances()
+	require.Equal(t, math.NewInt(100), got[srcA.String()])
+	require.Equal(t, math.NewInt(100), got[srcB.String()])
+
+	// A subsequent slash of either source still succeeds against the destination.
+	require.NoError(t, app.AllianceKeeper.StakingHooks().BeforeValidatorSlashed(ctx, srcA, math.LegacyNewDecWithPrec(1, 1)))
+	got = balances()
+	require.Equal(t, math.NewInt(90), got[srcA.String()])
+	require.Equal(t, math.NewInt(100), got[srcB.String()])
+}
+
+// removeValidatorTheWayV051Did reproduces Alliance v0.5.1's AfterValidatorRemoved:
+// x/staking removes the validator, Alliance deletes its validator record and
+// leaves delegations to that validator behind without queueing a release.
+func removeValidatorTheWayV051Did(t *testing.T, app *test_helpers.App, ctx sdk.Context, valAddr sdk.ValAddress) {
+	t.Helper()
+	validator, err := app.StakingKeeper.GetValidator(ctx, valAddr)
+	require.NoError(t, err)
+	validator.Status = stakingtypes.Unbonded
+	require.NoError(t, app.StakingKeeper.SetValidator(ctx, validator))
+	require.NoError(t, app.StakingKeeper.RemoveValidator(ctx, valAddr))
+	store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+	require.NoError(t, store.Delete(types.GetRemovedValidatorQueueKey(valAddr)))
+	require.NoError(t, app.AllianceKeeper.DeleteValidatorInfo(ctx, valAddr))
+}
+
+// When the destination validator's Alliance record is gone (removed before v7),
+// nothing at the destination can be valued or slashed. Even with multiple
+// sources, every record in the group has zero coverage at the destination and
+// is lowered to its unbonding balance so a later source slash does not divide
+// by zero on an empty destination pool.
+func TestV7MigrationLowersMultiSourceGroupWhenDestinationRecordIsGone(t *testing.T) {
+	setup := func(t *testing.T) (*test_helpers.App, sdk.Context, sdk.AccAddress, sdk.ValAddress, sdk.ValAddress, sdk.ValAddress) {
+		t.Helper()
+		app := test_helpers.Setup(t)
+		ctx := app.NewContext(false).WithBlockTime(time.Unix(1_750_000_000, 0).UTC()).WithBlockHeight(100)
+		addrs := test_helpers.AddTestAddrsIncremental(app, ctx, 4, sdk.NewCoins(sdk.NewInt64Coin(AllianceDenom, 1_000)))
+		mover := addrs[0]
+		srcA, srcB, dstAddr := sdk.ValAddress(addrs[1]), sdk.ValAddress(addrs[2]), sdk.ValAddress(addrs[3])
+		asset := types.NewAllianceAsset(AllianceDenom, math.LegacyOneDec(), math.LegacyZeroDec(), math.LegacyOneDec(), math.LegacyZeroDec(), ctx.BlockTime())
+		require.NoError(t, app.AllianceKeeper.SetAsset(ctx, asset))
+		pubKeys := test_helpers.CreateTestPubKeys(3)
+		for i, valAddr := range []sdk.ValAddress{srcA, srcB, dstAddr} {
+			test_helpers.RegisterNewValidator(t, app, ctx, teststaking.NewValidator(t, valAddr, pubKeys[i]))
+		}
+		for i, srcAddr := range []sdk.ValAddress{srcA, srcB} {
+			if i == 1 {
+				ctx = ctx.WithBlockTime(ctx.BlockTime().Add(time.Minute))
+			}
+			src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+			require.NoError(t, err)
+			_, err = app.AllianceKeeper.Delegate(ctx, mover, src, sdk.NewInt64Coin(AllianceDenom, 100))
+			require.NoError(t, err)
+			dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+			require.NoError(t, err)
+			_, err = app.AllianceKeeper.Redelegate(ctx, mover, src, dst, sdk.NewInt64Coin(AllianceDenom, 100))
+			require.NoError(t, err)
+		}
+		return app, ctx, mover, srcA, srcB, dstAddr
+	}
+
+	t.Run("no unbonding", func(t *testing.T) {
+		app, ctx, _, srcA, srcB, dstAddr := setup(t)
+		removeValidatorTheWayV051Did(t, app, ctx, dstAddr)
+
+		require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+		balances := map[string]math.Int{}
+		app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+			balances[redelegation.SrcValidatorAddress] = redelegation.Balance.Amount
+			return false
+		})
+		require.Equal(t, math.ZeroInt(), balances[srcA.String()])
+		require.Equal(t, math.ZeroInt(), balances[srcB.String()])
+
+		require.NoError(t, app.AllianceKeeper.StakingHooks().BeforeValidatorSlashed(ctx, srcA, math.LegacyNewDecWithPrec(1, 1)))
 	})
-	require.Equal(t, math.NewInt(100), balances[srcA.String()])
-	require.Equal(t, math.NewInt(100), balances[srcB.String()])
+
+	t.Run("partial unbonding preserved", func(t *testing.T) {
+		app, ctx, mover, srcA, srcB, dstAddr := setup(t)
+		dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+		require.NoError(t, err)
+		completion, err := app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 60))
+		require.NoError(t, err)
+		removeValidatorTheWayV051Did(t, app, ctx, dstAddr)
+
+		// Strip v7 liabilities/index to simulate pre-upgrade state.
+		store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+		require.NoError(t, store.Delete(types.GetUndelegationLiabilityIndexKey(mover, AllianceDenom, dstAddr, *completion)))
+		queueKey := types.GetUndelegationQueueKey(*completion, mover)
+		b, err := store.Get(queueKey)
+		require.NoError(t, err)
+		var queue types.QueuedUndelegation
+		app.AppCodec().MustUnmarshal(b, &queue)
+		queue.Entries[0].RedelegationLiabilities = nil
+		require.NoError(t, store.Set(queueKey, app.AppCodec().MustMarshal(&queue)))
+
+		require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+		balances := map[string]math.Int{}
+		unbonding := map[string]math.Int{}
+		app.AllianceKeeper.IterateRedelegations(ctx, func(redelegation types.Redelegation, _ time.Time) bool {
+			balances[redelegation.SrcValidatorAddress] = redelegation.Balance.Amount
+			unbonding[redelegation.SrcValidatorAddress] = redelegation.UnbondingBalance.Amount
+			return false
+		})
+		require.Equal(t, math.NewInt(60), balances[srcA.String()])
+		require.Equal(t, math.NewInt(60), unbonding[srcA.String()])
+		require.Equal(t, math.ZeroInt(), balances[srcB.String()])
+
+		require.NoError(t, app.AllianceKeeper.StakingHooks().BeforeValidatorSlashed(ctx, srcA, math.LegacyNewDecWithPrec(1, 1)))
+		require.Equal(t, math.NewInt(54), queuedAt(t, app, ctx, mover, dstAddr))
+	})
 }
 
 // A redelegation the destination still holds in full is left as it is.
