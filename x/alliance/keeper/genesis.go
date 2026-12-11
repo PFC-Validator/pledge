@@ -93,6 +93,12 @@ func (k Keeper) InitGenesis(ctx sdk.Context, g *types.GenesisState) []abci.Valid
 			if err := k.setUnbondingIndexByVal(ctx, valAddr, undelegationState.CompletionTime, delAddr, undelegation.Balance.Denom); err != nil {
 				panic(err)
 			}
+			if len(undelegation.RedelegationLiabilities) == 0 {
+				continue
+			}
+			if err := k.setUndelegationLiabilityIndex(ctx, delAddr, undelegation.Balance.Denom, valAddr, undelegationState.CompletionTime); err != nil {
+				panic(err)
+			}
 		}
 	}
 

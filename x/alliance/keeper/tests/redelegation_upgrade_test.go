@@ -312,3 +312,39 @@ func TestV7MigrationKeepsCoveredRedelegation(t *testing.T) {
 		return false
 	})
 }
+
+// The migration attributes queued undelegations to the redelegations they
+// came from and lists them where a slash of the source looks for them.
+func TestV7MigrationIndexesUndelegationsWithLiabilities(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 95))
+	require.NoError(t, err)
+
+	// State from before the upgrade has neither the liabilities nor the list.
+	store := app.AllianceKeeper.StoreService().OpenKVStore(ctx)
+	unbondingTime, err := app.StakingKeeper.UnbondingTime(ctx)
+	require.NoError(t, err)
+	completion := ctx.BlockTime().Add(unbondingTime)
+	indexKey := types.GetUndelegationLiabilityIndexKey(mover, AllianceDenom, dstAddr, completion)
+	indexed, err := store.Has(indexKey)
+	require.NoError(t, err)
+	require.True(t, indexed)
+	require.NoError(t, store.Delete(indexKey))
+	queueKey := types.GetUndelegationQueueKey(completion, mover)
+	b, err := store.Get(queueKey)
+	require.NoError(t, err)
+	var queue types.QueuedUndelegation
+	app.AppCodec().MustUnmarshal(b, &queue)
+	require.Len(t, queue.Entries, 1)
+	queue.Entries[0].RedelegationLiabilities = nil
+	require.NoError(t, store.Set(queueKey, app.AppCodec().MustMarshal(&queue)))
+
+	require.NoError(t, app.AllianceKeeper.MigrateV7State(ctx))
+	indexed, err = store.Has(indexKey)
+	require.NoError(t, err)
+	require.True(t, indexed)
+	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, srcAddr, math.LegacyNewDecWithPrec(1, 1)))
+	require.Equal(t, math.NewInt(85), queuedAt(t, app, ctx, mover, dstAddr))
+}

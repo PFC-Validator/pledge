@@ -49,6 +49,10 @@ var (
 	RedelegationByValidatorIndexKey = []byte{0x33}
 	DelegationByValidatorIndexKey   = []byte{0x34}
 	RemovedValidatorQueueKey        = []byte{0x35}
+	// UndelegationLiabilityIndexKey lists the undelegation queues that carry a
+	// redelegation liability:
+	// 0x36 + delAddr + denom + valAddr + completionTime
+	UndelegationLiabilityIndexKey = []byte{0x36}
 	// The full index looks like:
 	// 0x32 + valAddr + completionTime + denom + delAddr
 	// TODO: Simplify this index
@@ -71,6 +75,24 @@ func GetDelegationsByValidatorKey(valAddr sdk.ValAddress) []byte {
 func GetDelegationByValidatorIndexKey(valAddr sdk.ValAddress, delAddr sdk.AccAddress, denom string) []byte {
 	key := append(GetDelegationsByValidatorKey(valAddr), address.MustLengthPrefix(delAddr)...)
 	return append(key, address.MustLengthPrefix(CreateDenomAddressPrefix(denom))...)
+}
+
+// GetUndelegationLiabilityIndexPrefix covers the undelegations of denom that
+// the delegator has queued from the validator with a redelegation liability.
+func GetUndelegationLiabilityIndexPrefix(delAddr sdk.AccAddress, denom string, valAddr sdk.ValAddress) []byte {
+	key := append(UndelegationLiabilityIndexKey, address.MustLengthPrefix(delAddr)...) //nolint:gocritic // we intend to append this way
+	key = append(key, address.MustLengthPrefix(CreateDenomAddressPrefix(denom))...)
+	return append(key, address.MustLengthPrefix(valAddr)...)
+}
+
+func GetUndelegationLiabilityIndexKey(delAddr sdk.AccAddress, denom string, valAddr sdk.ValAddress, completion time.Time) []byte {
+	return append(GetUndelegationLiabilityIndexPrefix(delAddr, denom, valAddr), sdk.FormatTimeBytes(completion)...)
+}
+
+// ParseUndelegationLiabilityIndexKey returns the completion time that follows
+// a prefix from GetUndelegationLiabilityIndexPrefix.
+func ParseUndelegationLiabilityIndexKey(key []byte, prefixLength int) (time.Time, error) {
+	return sdk.ParseTimeBytes(key[prefixLength:])
 }
 
 func GetRemovedValidatorQueueKey(valAddr sdk.ValAddress) []byte {

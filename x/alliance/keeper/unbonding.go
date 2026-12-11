@@ -55,6 +55,9 @@ func (k Keeper) CompleteUnbondings(ctx context.Context) error {
 			if err = store.Delete(indexKey); err != nil {
 				return err
 			}
+			if err = store.Delete(types.GetUndelegationLiabilityIndexKey(delAddr, undel.Balance.Denom, valAddr, completionTime)); err != nil {
+				return err
+			}
 		}
 		if err := store.Delete(iter.Key()); err != nil {
 			return err

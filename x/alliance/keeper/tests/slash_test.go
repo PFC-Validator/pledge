@@ -12,6 +12,7 @@ import (
 	test_helpers "github.com/terra-money/core/v2/x/alliance/testutil"
 	"github.com/terra-money/core/v2/x/alliance/types"
 
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	teststaking "github.com/cosmos/cosmos-sdk/x/staking/testutil"
@@ -677,6 +678,45 @@ func TestSlashingAfterRedelegationMaturesBeforeUndelegation(t *testing.T) {
 
 	require.NoError(t, app.AllianceKeeper.SlashValidator(ctx, dstAddr, math.LegacyNewDecWithPrec(1, 1)))
 	require.Equal(t, math.NewInt(90), queuedAt(t, app, ctx, bystander, dstAddr))
+}
+
+// A slash of a redelegation's source finds the undelegations that are liable
+// for it through a list kept per delegator, validator and denomination. An
+// undelegation with no liability is not listed, and a listed one leaves the
+// list when it completes.
+func TestUndelegationLiabilityIndexFollowsTheQueue(t *testing.T) {
+	app, ctx, srcAddr, dstAddr, mover := redelegationFromSharedValidator(t)
+	listed := func(delegator sdk.AccAddress, valAddr sdk.ValAddress) (n int) {
+		prefix := types.GetUndelegationLiabilityIndexPrefix(delegator, AllianceDenom, valAddr)
+		iter, err := app.AllianceKeeper.StoreService().OpenKVStore(ctx).Iterator(prefix, storetypes.PrefixEndBytes(prefix))
+		require.NoError(t, err)
+		for ; iter.Valid(); iter.Next() {
+			n++
+		}
+		require.NoError(t, iter.Close())
+		return n
+	}
+
+	// The bystander undelegates what it delegated itself: no liability.
+	bystander := test_helpers.AddTestAddrsIncremental(app, ctx, 3, sdk.NewCoins())[2]
+	src, err := app.AllianceKeeper.GetAllianceValidator(ctx, srcAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, bystander, src, sdk.NewInt64Coin(AllianceDenom, 100))
+	require.NoError(t, err)
+	require.Zero(t, listed(bystander, srcAddr))
+
+	// The mover undelegates what it redelegated.
+	dst, err := app.AllianceKeeper.GetAllianceValidator(ctx, dstAddr)
+	require.NoError(t, err)
+	_, err = app.AllianceKeeper.Undelegate(ctx, mover, dst, sdk.NewInt64Coin(AllianceDenom, 95))
+	require.NoError(t, err)
+	require.Equal(t, 1, listed(mover, dstAddr))
+
+	unbondingTime, err := app.StakingKeeper.UnbondingTime(ctx)
+	require.NoError(t, err)
+	ctx = ctx.WithBlockTime(ctx.BlockTime().Add(unbondingTime).Add(time.Second))
+	require.NoError(t, app.AllianceKeeper.CompleteUnbondings(ctx))
+	require.Zero(t, listed(mover, dstAddr))
 }
 
 func TestSlashingAfterUndelegation(t *testing.T) {

@@ -94,12 +94,9 @@ func (k Keeper) slashRedelegations(ctx context.Context, valAddr sdk.ValAddress, 
 		return err
 	}
 
-	// A destination's undelegations are read once, however many redelegations
-	// point at it.
-	unbondings := destinationUnbondings{}
 	for _, redelegation := range redelegations {
 		err := isolated(ctx, func(ctx context.Context) error {
-			return k.slashRedelegation(ctx, redelegation.key, redelegation.completion, fraction, unbondings)
+			return k.slashRedelegation(ctx, redelegation.key, redelegation.completion, fraction)
 		})
 		if err != nil {
 			k.Logger(sdkCtx).Error("failed to slash an alliance redelegation",
@@ -112,7 +109,7 @@ func (k Keeper) slashRedelegations(ctx context.Context, valAddr sdk.ValAddress, 
 // slashRedelegation takes the slash of one redelegation at its destination:
 // first from what the delegator has since started unbonding there, then from
 // what is still delegated, which is the order x/staking uses.
-func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, completion time.Time, fraction math.LegacyDec, unbondings destinationUnbondings) error {
+func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, completion time.Time, fraction math.LegacyDec) error {
 	store := k.storeService.OpenKVStore(ctx)
 	b, err := store.Get(redelegationKey)
 	if err != nil {
@@ -142,7 +139,7 @@ func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, c
 		return err
 	}
 
-	queued, err := k.unbondingsAtDestination(ctx, unbondings, dstValAddr, denom, delAddr)
+	queued, err := k.liableUnbondings(ctx, delAddr, denom, dstValAddr)
 	if err != nil {
 		return err
 	}
@@ -168,49 +165,22 @@ func (k Keeper) slashRedelegation(ctx context.Context, redelegationKey []byte, c
 	return store.Set(redelegationKey, k.cdc.MustMarshal(&redelegation))
 }
 
-// queuedUnbonding locates the queue that holds a delegator's undelegations
-// completing at one time.
-type queuedUnbonding struct {
-	completion time.Time
-	queueKey   []byte
-}
-
-// destinationUnbondings holds, for each destination validator read so far, its
-// index of undelegations grouped by denomination and delegator.
-type destinationUnbondings map[string]map[string][]queuedUnbonding
-
-// unbondingsAtDestination returns where the delegator's undelegations of denom
-// from the validator are queued, in order of completion.
-func (k Keeper) unbondingsAtDestination(
-	ctx context.Context,
-	read destinationUnbondings,
-	valAddr sdk.ValAddress,
-	denom string,
-	delAddr sdk.AccAddress,
-) ([]queuedUnbonding, error) {
-	byDelegator, ok := read[string(valAddr)]
-	if !ok {
-		byDelegator = map[string][]queuedUnbonding{}
-		prefix := types.GetUndelegationsIndexOrderedByValidatorKey(valAddr)
-		iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx)), prefix)
-		for ; iter.Valid(); iter.Next() {
-			key := iter.Key()
-			queueKey, completion, _, err := types.ParseUnbondingIndexKey(key)
-			if err != nil {
-				_ = iter.Close()
-				return nil, err
-			}
-			// What follows the validator and the completion time is the
-			// denomination and the delegator.
-			rest := string(key[len(prefix)+1+int(key[len(prefix)]):])
-			byDelegator[rest] = append(byDelegator[rest], queuedUnbonding{completion: completion, queueKey: queueKey})
-		}
-		if err := iter.Close(); err != nil {
+// liableUnbondings returns the keys of the queues that hold the delegator's
+// undelegations of denom from the validator with a redelegation liability, in
+// order of completion.
+func (k Keeper) liableUnbondings(ctx context.Context, delAddr sdk.AccAddress, denom string, valAddr sdk.ValAddress) ([][]byte, error) {
+	prefix := types.GetUndelegationLiabilityIndexPrefix(delAddr, denom, valAddr)
+	iter := storetypes.KVStorePrefixIterator(runtime.KVStoreAdapter(k.storeService.OpenKVStore(ctx)), prefix)
+	var queueKeys [][]byte
+	for ; iter.Valid(); iter.Next() {
+		completion, err := types.ParseUndelegationLiabilityIndexKey(iter.Key(), len(prefix))
+		if err != nil {
+			_ = iter.Close()
 			return nil, err
 		}
-		read[string(valAddr)] = byDelegator
+		queueKeys = append(queueKeys, types.GetUndelegationQueueKey(completion, delAddr))
 	}
-	return byDelegator[string(types.GetPartialUnbondingKeySuffix(denom, delAddr))], nil
+	return queueKeys, iter.Close()
 }
 
 // slashUnbondingAtDestination takes up to amount from what the delegator has
@@ -227,16 +197,16 @@ func (k Keeper) slashUnbondingAtDestination(
 	denom string,
 	redelegationCompletion time.Time,
 	amount math.Int,
-	queued []queuedUnbonding,
+	queueKeys [][]byte,
 ) (remaining math.Int, err error) {
 	store := k.storeService.OpenKVStore(ctx)
 	remaining = amount
 	delegatorAddress, sourceValidatorAddress, validatorAddress := delAddr.String(), srcValAddr.String(), dstValAddr.String()
-	for _, unbonding := range queued {
+	for _, queueKey := range queueKeys {
 		if remaining.IsZero() {
 			break
 		}
-		b, err := store.Get(unbonding.queueKey)
+		b, err := store.Get(queueKey)
 		if err != nil {
 			return amount, err
 		}
@@ -272,7 +242,7 @@ func (k Keeper) slashUnbondingAtDestination(
 		if taken.IsZero() {
 			continue
 		}
-		if err = store.Set(unbonding.queueKey, k.cdc.MustMarshal(&queue)); err != nil {
+		if err = store.Set(queueKey, k.cdc.MustMarshal(&queue)); err != nil {
 			return amount, err
 		}
 		err = k.bankKeeper.SendCoinsFromModuleToModule(ctx, types.ModuleName, k.feeCollectorName, sdk.NewCoins(sdk.NewCoin(denom, taken)))

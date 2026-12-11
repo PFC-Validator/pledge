@@ -67,6 +67,11 @@ func (k Keeper) MigrateV7State(ctx context.Context) error {
 			if err != nil {
 				return err
 			}
+			if len(entry.RedelegationLiabilities) > 0 {
+				if err = k.setUndelegationLiabilityIndex(ctx, delAddr, entry.Balance.Denom, dstVal, queues[i].completion); err != nil {
+					return err
+				}
+			}
 		}
 		if err := store.Set(queues[i].key, k.cdc.MustMarshal(&queues[i].queue)); err != nil {
 			return err

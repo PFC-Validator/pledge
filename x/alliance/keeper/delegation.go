@@ -702,6 +702,11 @@ func (k Keeper) queueUndelegation(ctx context.Context, delAddr sdk.AccAddress, v
 	if err != nil {
 		return time.Time{}, err
 	}
+	if len(liabilities) > 0 {
+		if err = k.setUndelegationLiabilityIndex(ctx, delAddr, coin.Denom, val, completionTime); err != nil {
+			return time.Time{}, err
+		}
+	}
 	return completionTime, nil
 }
 
@@ -784,6 +789,14 @@ func (k Keeper) setUnbondingIndexByVal(ctx context.Context, valAddr sdk.ValAddre
 	store := k.storeService.OpenKVStore(ctx)
 	indexKey := types.GetUnbondingIndexKey(valAddr, completionTime, denom, delAddr)
 	return store.Set(indexKey, []byte{})
+}
+
+// setUndelegationLiabilityIndex records that the queue completing at
+// completionTime holds an undelegation with a redelegation liability, so a
+// slash of the redelegation's source finds it without reading the
+// undelegations of anyone else.
+func (k Keeper) setUndelegationLiabilityIndex(ctx context.Context, delAddr sdk.AccAddress, denom string, valAddr sdk.ValAddress, completionTime time.Time) error {
+	return k.storeService.OpenKVStore(ctx).Set(types.GetUndelegationLiabilityIndexKey(delAddr, denom, valAddr, completionTime), []byte{})
 }
 
 func (k Keeper) upsertDelegationWithNewTokens(ctx context.Context, delAddr sdk.AccAddress, validator types.AllianceValidator, coin sdk.Coin, asset types.AllianceAsset) (types.Delegation, math.LegacyDec, error) { //nolint:unparam // may wish to investigate
