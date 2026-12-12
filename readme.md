@@ -7,9 +7,14 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | [upstream/v2.22.1](https://github.com/PFC-Validator/pledge/tree/upstream/v2.22.1) | Unmodified Phoenix Directive Core v2.22.1, commit `acec79e3c2c3f0695dd98d8e4b9f5cf3424b2429`. |
 | [v2.22.1-pledgeway](https://github.com/PFC-Validator/pledge/tree/v2.22.1-pledgeway) | The baseline used by `pledgeway-rehearsal-1`. Its application reports `v2.22.1-pledgeway-genesis1`. |
 | [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes governance-controlled native xLUNA deposits. |
+| [v2.24](https://github.com/PFC-Validator/pledge/tree/v2.24) | RPC release based on v2.23 with [compact subscriptions and optional WebSocket compression](docs/rpc-events.md). |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
 [Container images and Docker commands](containers/pledge/README.md)
+
+## Run a v2.24 RPC node
+
+Use the `v2.24` branch for a non-validating node on a network running the matching v2.23 application. Build with `make network-daemon` for an existing `terrad` service or `make build` for `pledged`. Both report `v2.24.0-dev`. See [RPC deployment and client examples](docs/rpc-events.md) for compatibility and configuration.
 
 ## Build and install v2.23
 

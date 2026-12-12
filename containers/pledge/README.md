@@ -1,6 +1,6 @@
 # Pledge containers
 
-The public package is [ghcr.io/pfc-validator/pledge](https://github.com/orgs/PFC-Validator/packages/container/package/pledge). Each versioned tag contains Linux amd64 and arm64 images. The baseline uses `v2.22.1` and `v2.22.1-pledgeway-genesis1`. The development tags are `v2.23.0-dev` and `v3.0.0-dev`. Record the manifest digest to pin a deployment.
+The public package is [ghcr.io/pfc-validator/pledge](https://github.com/orgs/PFC-Validator/packages/container/package/pledge). Each versioned tag contains Linux amd64 and arm64 images. The baseline uses `v2.22.1` and `v2.22.1-pledgeway-genesis1`. The development tags are `v2.23.0-dev` and `v3.0.0-dev`. Publishing the v2.24 branch produces `v2.24.0-dev` for [RPC nodes](../../docs/rpc-events.md). Record the manifest digest to pin a deployment.
 
 ```sh
 docker run --rm ghcr.io/pfc-validator/pledge:v2.22.1 version

@@ -22,6 +22,8 @@ jobs:
       # scripts/prepare-deps materialises.
       - name: Prepare the locally patched dependencies
         run: scripts/prepare-deps
+      - name: Test WebSocket subscriptions
+        run: go test -mod=readonly ./app/rpc
       - name: simulate
         run: |
           make simulate
