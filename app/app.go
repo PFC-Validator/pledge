@@ -118,6 +118,7 @@ func NewTerraApp(
 	cdc := encodingConfig.Amino
 	interfaceRegistry := encodingConfig.InterfaceRegistry
 
+	baseAppOptions = append(baseAppOptions, baseapp.SetOptimisticExecution())
 	bApp := baseapp.NewBaseApp(terraappconfig.AppName, logger, db, encodingConfig.TxConfig.TxDecoder(), baseAppOptions...)
 
 	bApp.SetVersion(version.Version)
@@ -143,9 +144,6 @@ func NewTerraApp(
 	app.tkeys = app.Keepers.GetTransientStoreKey()
 	app.memKeys = app.Keepers.GetMemoryStoreKey()
 	bApp.SetParamStore(&app.Keepers.ConsensusParamsKeeper.ParamsStore)
-
-	// TODO: Verify if this is needed
-	baseAppOptions = append(baseAppOptions, baseapp.SetOptimisticExecution())
 
 	// upgrade handlers
 	app.configurator = module.NewConfigurator(app.appCodec, app.MsgServiceRouter(), app.GRPCQueryRouter())
