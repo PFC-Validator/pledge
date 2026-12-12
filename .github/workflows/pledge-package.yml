@@ -10,7 +10,7 @@ env:
   IMAGE: ghcr.io/pfc-validator/pledge
 jobs:
   build:
-    if: github.repository == 'PFC-Validator/pledge' && contains(fromJSON('["v2.22.1-pledgeway","v2.23","v3"]'), github.ref_name) && github.ref_type == 'branch'
+    if: github.repository == 'PFC-Validator/pledge' && contains(fromJSON('["v2.22.1-pledgeway","v2.23","v2.24","v3"]'), github.ref_name) && github.ref_type == 'branch'
     strategy:
       fail-fast: false
       matrix:

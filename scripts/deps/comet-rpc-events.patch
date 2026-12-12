@@ -1,0 +1,227 @@
+--- a/config/config.go
++++ b/config/config.go
+@@ -393,4 +393,7 @@
+ 	// connections may be dropped unnecessarily.
+ 	WebSocketWriteBufferSize int `mapstructure:"experimental_websocket_write_buffer_size"`
++
++	// Negotiate permessage-deflate with clients that request it.
++	WebSocketCompression bool `mapstructure:"websocket_compression"`
+
+ 	// If a WebSocket client cannot read fast enough, at present we may
+--- a/config/toml.go
++++ b/config/toml.go
+@@ -223,4 +223,7 @@
+ experimental_websocket_write_buffer_size = {{ .RPC.WebSocketWriteBufferSize }}
+
++# Negotiate permessage-deflate with clients that request it (uses extra CPU).
++websocket_compression = {{ .RPC.WebSocketCompression }}
++
+ # If a WebSocket client cannot read fast enough, at present we may
+ # silently drop events instead of generating an error or disconnecting the
+--- a/node/node.go
++++ b/node/node.go
+@@ -905,4 +905,5 @@
+ 			rpcserver.WriteChanCapacity(n.config.RPC.WebSocketWriteBufferSize),
+ 		)
++		wm.EnableCompression = n.config.RPC.WebSocketCompression
+ 		wm.SetLogger(wmLogger)
+ 		mux.HandleFunc("/websocket", wm.WebsocketHandler)
+--- a/rpc/jsonrpc/server/ws_handler.go
++++ b/rpc/jsonrpc/server/ws_handler.go
+@@ -6,4 +6,5 @@
+ 	"errors"
+ 	"fmt"
++	"io"
+ 	"net/http"
+ 	"reflect"
+@@ -334,4 +335,8 @@
+ 			}
+
++			// Apply the configured request limit to decoded input too.
++			if wsc.readLimit > 0 {
++				r = io.LimitReader(r, wsc.readLimit)
++			}
+ 			dec := json.NewDecoder(r)
+ 			var request types.RPCRequest
+--- a/libs/pubsub/query/query.go
++++ b/libs/pubsub/query/query.go
+@@ -94,4 +94,9 @@
+ 	}
+ 	return q.matchesEvents(ExpandEvents(events)), nil
++}
++
++// MatchesEvent requires all conditions to hold on one original ABCI event.
++func (q *Query) MatchesEvent(event types.Event) bool {
++	return q == nil || q.matchesEvents([]types.Event{event})
+ }
+
+--- a/rpc/core/events.go
++++ b/rpc/core/events.go
+@@ -49,4 +49,9 @@
+ 	}
+
++	slim, err := slimFilter(ctx.JSONReq.Params, q)
++	if err != nil {
++		return nil, err
++	}
++
+ 	subCtx, cancel := context.WithTimeout(ctx.Context(), SubscribeTimeout)
+ 	defer cancel()
+@@ -65,11 +70,19 @@
+ 			select {
+ 			case msg := <-sub.Out():
+-				var (
+-					resultEvent = &ctypes.ResultEvent{Query: query, Data: msg.Data(), Events: msg.Events()}
+-					resp        = rpctypes.NewRPCSuccessResponse(subscriptionID, resultEvent)
+-				)
++				var result any
++				if slim == nil {
++					result = &ctypes.ResultEvent{Query: query, Data: msg.Data(), Events: msg.Events()}
++				} else {
++					frame := slim.frame(msg.Data())
++					if frame == nil {
++						continue
++					}
++					result = frame
++				}
++				resp := rpctypes.NewRPCSuccessResponse(subscriptionID, result)
+ 				writeCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+-				defer cancel()
+-				if err := ctx.WSConn.WriteRPCResponse(writeCtx, resp); err != nil {
++				err := ctx.WSConn.WriteRPCResponse(writeCtx, resp)
++				cancel()
++				if err != nil {
+ 					env.Logger.Info("Can't write response (slow client)",
+ 						"to", addr, "subscriptionID", subscriptionID, "err", err)
+diff --git a/rpc/core/slim.go b/rpc/core/slim.go
+new file mode 100644
+--- /dev/null
++++ b/rpc/core/slim.go
+@@ -0,0 +1,127 @@
++package core
++
++import (
++	"bytes"
++	"encoding/json"
++	"errors"
++	"fmt"
++	"time"
++
++	abci "github.com/cometbft/cometbft/abci/types"
++	"github.com/cometbft/cometbft/libs/pubsub/query"
++	"github.com/cometbft/cometbft/libs/pubsub/query/syntax"
++	"github.com/cometbft/cometbft/types"
++)
++
++// The bus matches the original query against the entire message. The output
++// filter additionally requires one ABCI event to satisfy all attribute tests.
++type slimSubscription struct {
++	kind       string
++	attributes *query.Query
++}
++
++func slimFilter(params json.RawMessage, q *query.Query) (*slimSubscription, error) {
++	// Keep the one-argument positional RPC signature. Only named params opt in.
++	var opts struct {
++		Slim bool `json:"slim"`
++	}
++	if !bytes.HasPrefix(bytes.TrimSpace(params), []byte("{")) {
++		return nil, nil
++	}
++	if err := json.Unmarshal(params, &opts); err != nil || !opts.Slim {
++		return nil, err
++	}
++
++	var kind string
++	var attributes syntax.Query
++	var txOnly bool
++	for _, cond := range q.Syntax() {
++		switch cond.Tag {
++		case types.EventTypeKey:
++			if kind != "" || cond.Op != syntax.TEq || cond.Arg.Type != syntax.TString {
++				return nil, errors.New("slim requires one tm.event equality")
++			}
++			kind = cond.Arg.Value()
++		case types.TxHeightKey, types.TxHashKey:
++			txOnly = true
++		default:
++			attributes = append(attributes, cond)
++		}
++	}
++	switch kind {
++	case types.EventTx, types.EventNewBlock, types.EventNewBlockEvents, types.EventNewBlockHeader:
++	default:
++		return nil, errors.New("slim requires tm.event equal to Tx, NewBlock, NewBlockEvents or NewBlockHeader")
++	}
++	if txOnly && kind != types.EventTx {
++		return nil, errors.New("tx.height and tx.hash require Tx")
++	}
++	if kind == types.EventNewBlockHeader && len(attributes) > 0 {
++		return nil, errors.New("NewBlockHeader has no event attributes")
++	}
++	sub := &slimSubscription{kind: kind}
++	if len(attributes) > 0 {
++		filter, err := query.Compile(attributes)
++		if err != nil {
++			return nil, err
++		}
++		sub.attributes = filter
++	}
++	return sub, nil
++}
++
++type slimFrame struct {
++	Height int64        `json:"height"`
++	Time   *time.Time   `json:"time,omitempty"`
++	Tx     *slimTx      `json:"tx,omitempty"`
++	Events []abci.Event `json:"events,omitempty"`
++}
++
++type slimTx struct {
++	Hash  string `json:"hash"`
++	Index uint32 `json:"index"`
++	Code  uint32 `json:"code"`
++}
++
++func (s *slimSubscription) frame(data any) *slimFrame {
++	var f slimFrame
++	var events []abci.Event
++	switch v := data.(type) {
++	case types.EventDataTx:
++		if s.kind != types.EventTx {
++			return nil
++		}
++		f.Height, events = v.Height, v.Result.Events
++		f.Tx = &slimTx{Hash: fmt.Sprintf("%X", types.Tx(v.Tx).Hash()), Index: v.Index, Code: v.Result.Code}
++	case types.EventDataNewBlockEvents:
++		if s.kind != types.EventNewBlockEvents {
++			return nil
++		}
++		f.Height, events = v.Height, v.Events
++	case types.EventDataNewBlock:
++		if s.kind != types.EventNewBlock {
++			return nil
++		}
++		f.Height, f.Time, events = v.Block.Height, &v.Block.Time, v.ResultFinalizeBlock.Events
++	case types.EventDataNewBlockHeader:
++		if s.kind != types.EventNewBlockHeader {
++			return nil
++		}
++		f.Height, f.Time = v.Header.Height, &v.Header.Time
++	default:
++		return nil
++	}
++	if s.attributes == nil {
++		f.Events = events
++		return &f
++	}
++	for _, event := range events {
++		if s.attributes.MatchesEvent(event) {
++			f.Events = append(f.Events, event)
++		}
++	}
++	if len(f.Events) == 0 {
++		return nil
++	}
++	return &f
++}
