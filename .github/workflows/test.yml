@@ -20,12 +20,17 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.id == 81114960
-    runs-on: ubuntu-latest
+    runs-on: pledge-public-builder
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install runner tools
+        run: scripts/ci/install-tools python3 build-essential
       - uses: actions/setup-go@v5
         with:
           go-version-file: .go-version
+          cache: false
       # The app imports the locally patched modules in .deps, which
       # scripts/prepare-deps materialises.
       - name: Prepare the locally patched dependencies
