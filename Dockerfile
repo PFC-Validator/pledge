@@ -53,10 +53,13 @@ WORKDIR ${GOPATH}/src/app
 COPY ledger-go ./ledger-go
 COPY go.mod go.sum ./
 
-RUN go mod download
+# scripts/prepare-deps provides the local modules used by go.mod.
+RUN --mount=type=bind,source=.pledge-deps,target=/go/src/app/.pledge-deps \
+    go mod download
 
 # Use the matching, checksum-verified library from the public WasmVM release.
-RUN set -eu; \
+RUN --mount=type=bind,source=.pledge-deps,target=/go/src/app/.pledge-deps \
+    set -eu; \
     case "$GOARCH" in \
         amd64) archive=libwasmvm_muslc.x86_64.a ;; \
         arm64) archive=libwasmvm_muslc.aarch64.a ;; \
@@ -74,7 +77,7 @@ RUN set -eu; \
 
 ###############################################################################
 
-FROM builder-stage-1 as builder-stage-2
+FROM builder-stage-1 AS builder-stage-2
 
 # Build app binary from the mounted source tree.
 RUN --mount=type=bind,target=/source \
@@ -104,7 +107,7 @@ COPY --from=builder-stage-2 /go/bin/terrad /terrad
 
 ################################################################################
 
-FROM alpine:${ALPINE_VERSION} as terra-core
+FROM alpine:${ALPINE_VERSION} AS terra-core
 
 COPY --from=builder-stage-2 /go/bin/terrad /usr/local/bin/terrad
 

@@ -1,3 +1,5 @@
+# The runner allows HTTPS only. Use a Debian CA bundle without an HTTP apt bootstrap.
+FROM buildpack-deps:trixie-curl AS certs
 FROM debian:trixie-slim
 ARG REVISION
 ARG VERSION
@@ -7,9 +9,7 @@ LABEL org.opencontainers.image.source="https://github.com/PFC-Validator/pledge" 
       org.opencontainers.image.revision="$REVISION" \
       org.opencontainers.image.version="$VERSION" \
       org.opencontainers.image.licenses="Apache-2.0"
-RUN apt-get update && \
-    apt-get install -y --no-install-recommends ca-certificates && \
-    rm -rf /var/lib/apt/lists/*
+COPY --from=certs /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY . /opt/pledge/
 RUN ln -s /opt/pledge/bin/terrad /usr/bin/terrad && \
     ln -s /opt/pledge/bin/pledged /usr/bin/pledged && \
