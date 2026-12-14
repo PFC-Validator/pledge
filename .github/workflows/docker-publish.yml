@@ -20,21 +20,23 @@ jobs:
       github.actor == 'PFC-developer' &&
       github.triggering_actor == 'PFC-developer' &&
       github.event_name == 'push'
-    runs-on: ubuntu-latest
+    runs-on: pledge-public-builder
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install runner tools
+        run: scripts/ci/install-tools python3
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
           go-version-file: .go-version
+          cache: false
 
       - name: Prepare the locally patched dependencies
         run: scripts/prepare-deps
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@2b82ce82d56a2a04d2637cd93a637ae1b359c0a7 # v2
 
       - name: Setup Docker buildx
         uses: docker/setup-buildx-action@885d1462b80bc1c1c7f0b00334ad271f09369c55 # v2
@@ -71,6 +73,6 @@ jobs:
           build-args: |
             GIT_VERSION=${{ github.ref_type == 'tag' && github.ref_name || '' }}
             GIT_COMMIT=${{ github.sha }}
-          platforms: linux/amd64,linux/arm64
+          platforms: linux/amd64
           tags: ${{ env.DOCKER_METADATA_OUTPUT_TAGS }}
           labels: ${{ env.DOCKER_METADATA_OUTPUT_LABELS }}

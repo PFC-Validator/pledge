@@ -29,16 +29,20 @@ jobs:
       github.event_name == 'pull_request' &&
       github.event.pull_request.head.repo.full_name == github.repository &&
       github.event.pull_request.user.id == 81114960
-    runs-on: ubuntu-latest
+    runs-on: pledge-public-builder
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Install runner tools
+        run: scripts/ci/install-tools python3 build-essential
 
       - name: Setup Go ${{ env.GO_VERSION }}
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache-dependency-path: interchaintest/go.sum
+          cache: false
 
       # The Dockerfile resolves several modules from the locally patched
       # copies in .deps, which scripts/prepare-deps materialises.
@@ -53,7 +57,11 @@ jobs:
         with:
           context: .
           tags: ${{ env.IMAGE_NAME }}:latest
+          platforms: linux/amd64
           load: true
 
       - name: Run PMF interchain tests
+        # Keep test data on the work volume shared with the Docker sidecar.
+        env:
+          TMPDIR: ${{ runner.temp }}
         run: make test-e2e-pmf
