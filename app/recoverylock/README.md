@@ -4,6 +4,8 @@ This port of [Phoenix Directive Core PR #38](https://github.com/phoenix-directiv
 
 While the lock is active, listed wallets cannot sign native xLUNA deposits, donations, redemptions, cancellations or claims. They can transfer existing xLUNA to the recovery address under the bank send rules.
 
+A pending redemption whose recipient is a listed account stays recoverable. Once its batch is claimable, any unlisted account may send `MsgClaim` naming the listed account in `recipients`. The module pays the listed account, which then sends the LUNA to the recovery address with a co-signed bank send.
+
 The recovery lock applies on `phoenix-1` from the configured activation height until the first block whose time reaches the configured expiry. It adds no store and uses the app's account codec for messages and the Terra account prefix for the compiled manifest.
 
 A listed account can send coins to the recovery address, unbond, claim supported staking rewards, set its distribution withdrawal address to itself or the recovery address, and revoke its own authorization grants. Each action requires a direct transaction with a configured co-signer as the fee payer, a positive fee in `uluna`, and an empty fee granter. Set a distribution withdrawal address in its own transaction before requesting a withdrawal or undelegation.
