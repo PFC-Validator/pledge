@@ -9,7 +9,7 @@ FROM ${BASE_IMAGE} AS base
 ###############################################################################
 
 FROM base AS builder-stage-1
-ARG GO_VERSION="1.25.14"
+ARG GO_VERSION="1.27.4"
 ARG GIT_COMMIT
 ARG GIT_VERSION
 ARG TARGETARCH
@@ -53,16 +53,19 @@ WORKDIR ${GOPATH}/src/app
 COPY ledger-go ./ledger-go
 COPY go.mod go.sum ./
 
-RUN go mod download
+# scripts/prepare-deps provides the local modules used by go.mod.
+RUN --mount=type=bind,source=.deps,target=/go/src/app/.deps \
+    go mod download
 
 # Use the matching, checksum-verified library from the public WasmVM release.
-RUN set -eu; \
+RUN --mount=type=bind,source=.deps,target=/go/src/app/.deps \
+    set -eu; \
     case "$GOARCH" in \
         amd64) archive=libwasmvm_muslc.x86_64.a ;; \
         arm64) archive=libwasmvm_muslc.aarch64.a ;; \
         *) echo "Unsupported build architecture: $GOARCH" >&2; exit 1 ;; \
     esac; \
-    wasmvm_version=$(go list -mod=readonly -m -f '{{.Version}}' github.com/CosmWasm/wasmvm/v2); \
+    wasmvm_version=$(go list -mod=readonly -m -f '{{.Version}}' github.com/CosmWasm/wasmvm/v3); \
     downloads="https://github.com/CosmWasm/wasmvm/releases/download/$wasmvm_version"; \
     cd /lib; \
     wget -O "$archive" "$downloads/$archive"; \
@@ -74,7 +77,7 @@ RUN set -eu; \
 
 ###############################################################################
 
-FROM builder-stage-1 as builder-stage-2
+FROM builder-stage-1 AS builder-stage-2
 
 # Build app binary from the mounted source tree.
 RUN --mount=type=bind,target=/source \
@@ -104,7 +107,7 @@ COPY --from=builder-stage-2 /go/bin/terrad /terrad
 
 ################################################################################
 
-FROM alpine:${ALPINE_VERSION} as terra-core
+FROM alpine:${ALPINE_VERSION} AS terra-core
 
 COPY --from=builder-stage-2 /go/bin/terrad /usr/local/bin/terrad
 
