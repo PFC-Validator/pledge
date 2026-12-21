@@ -45,7 +45,9 @@ The Alliance fixture covers the redelegation records that the same upgrade moves
 scripts/rehearsal/check-alliance-upgrade ../pledge-baseline/build/terrad build/terrad
 ```
 
-A chain that already runs `v2.23` takes the `v2.23.2` upgrade. It runs no migration and changes no state, and it refuses a chain whose module versions differ from this binary's. It exists so that every node changes binary at the same height, because the binary changes what contracts may do: they may query the xLUNA pool (see [Read the rate from a contract](#read-the-rate-from-a-contract)), and code built for CosmWasm 2.0, 2.1 and 2.2 may be stored. A chain coming from v2.22.1 takes `v2.23` into this binary and does not need it.
+Chains already running `v2.23` use the `v2.23.2` upgrade to switch binaries at the same height. The new binary lets contracts [read the xLUNA pool](#read-the-rate-from-a-contract) and accepts code built for CosmWasm 2.0, 2.1 and 2.2. A chain moving from `v2.22.1` directly to this binary uses the `v2.23` upgrade alone.
+
+The `v2.23.2` handler runs no migrations. Before scheduling it, check that every module registered by the binary has a matching on-chain version entry, including `07-tendermint` at version 0. A missing or mismatched entry stops the upgrade. The SDK can retain entries for retired modules, which the handler preserves.
 
 ## Exercise xLUNA
 
@@ -64,7 +66,11 @@ pledged q liquidstaking arrivals "$VALOPER" --node "$RPC"  # stake the module ad
 
 ### Read the rate from a contract
 
-A contract reads the pool with a chain query to `/phoenix.liquidstaking.v1.Query/Pool` and an empty `QueryPoolRequest`. It is the only gRPC query path contracts may call; wasmd refuses every other. With `QueryRequest::Stargate` the answer is the response in Protobuf JSON, and `rate` is a decimal string such as `"1.100000000000000000"`. With `QueryRequest::Grpc` (CosmWasm 2.0) the answer is Protobuf, where `rate` is the integer string of the rate scaled by 10^18. `rate` is `backing / supply`; `backing` and `supply` are in the response too, in base units.
+Send an empty `QueryPoolRequest` to `/phoenix.liquidstaking.v1.Query/Pool`, the only path allowed through the Stargate and gRPC query plugins. Both return `backing` and `supply` in base units. The rate is `backing / supply` when supply is positive and zero when the pool is empty. Backing sums each delegation's value rounded down and excludes pending rewards. Deposits settle rewards before pricing, so the next deposit can use a different rate.
+
+`QueryRequest::Stargate` returns Protobuf JSON with a decimal string such as `"1.100000000000000000"`. `QueryRequest::Grpc` (CosmWasm 2.0) returns binary Protobuf with the same rate scaled by 10^18 and encoded as the string `"1100000000000000000"`. If the open redemption batch cannot be read, both queries fail.
+
+### Validator eligibility and deposits
 
 A weight alone does not make a validator eligible. At each epoch cutoff, and again before every delegation, the module ranks all validators by outside stake: a validator's tokens less the module's own delegation to it, ordered as native staking orders consensus power. A validator receives a target only while it is bonded and unjailed, within the commission ceiling, and ranked inside the active-set size. One that has no target yet must rank `entry_margin` places further in. `q liquidstaking targets` shows each validator's outside stake and rank, the reason it receives nothing, and whether the module's own stake is what keeps it bonded.
 

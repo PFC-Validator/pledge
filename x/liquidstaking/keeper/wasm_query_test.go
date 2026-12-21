@@ -56,10 +56,12 @@ func TestContractReadsPoolRate(t *testing.T) {
 	}
 	request, err := (&types.QueryPoolRequest{}).Marshal()
 	require.NoError(t, err)
+	stargatePool := wasmvmtypes.QueryRequest{Stargate: &wasmvmtypes.StargateQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}}
+	grpcPool := wasmvmtypes.QueryRequest{Grpc: &wasmvmtypes.GrpcQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}}
 	cdc := f.s.EncodingConfig.Marshaler
 
 	// Stargate answers in proto JSON.
-	bz, err := chain(reflect1, wasmvmtypes.QueryRequest{Stargate: &wasmvmtypes.StargateQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}})
+	bz, err := chain(reflect1, stargatePool)
 	require.NoError(t, err)
 	var viaStargate types.QueryPoolResponse
 	require.NoError(t, cdc.UnmarshalJSON(bz, &viaStargate))
@@ -72,7 +74,7 @@ func TestContractReadsPoolRate(t *testing.T) {
 	require.Equal(t, "1.100000000000000000", raw["rate"], "a contract parses the rate as a decimal string")
 
 	// gRPC answers in protobuf, where a Dec is its integer scaled by 10^18.
-	bz, err = chain(reflect2, wasmvmtypes.QueryRequest{Grpc: &wasmvmtypes.GrpcQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}})
+	bz, err = chain(reflect2, grpcPool)
 	require.NoError(t, err)
 	var viaGrpc types.QueryPoolResponse
 	require.NoError(t, cdc.Unmarshal(bz, &viaGrpc))
@@ -84,4 +86,13 @@ func TestContractReadsPoolRate(t *testing.T) {
 	require.ErrorContains(t, err, "path is not allowed from the contract")
 	_, err = chain(reflect2, wasmvmtypes.QueryRequest{Grpc: &wasmvmtypes.GrpcQuery{Path: params, Data: []byte{}}})
 	require.ErrorContains(t, err, "path is not allowed from the contract")
+
+	// A missing batch must not look like a healthy pool with an empty queue.
+	id, err := f.k.OpenBatchID.Get(f.ctx)
+	require.NoError(t, err)
+	require.NoError(t, f.k.Batches.Remove(f.ctx, id))
+	_, err = chain(reflect1, stargatePool)
+	require.Error(t, err)
+	_, err = chain(reflect2, grpcPool)
+	require.Error(t, err)
 }
