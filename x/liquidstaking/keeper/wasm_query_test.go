@@ -10,15 +10,15 @@ import (
 	"github.com/CosmWasm/wasmd/x/wasm/keeper/testdata"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	wasmvmtypes "github.com/CosmWasm/wasmvm/v3/types"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
 	"github.com/terra-money/core/v2/app/custom_queriers"
 	"github.com/terra-money/core/v2/x/liquidstaking/types"
 )
 
-// A contract reads the pool, and so the xLUNA rate, with a Stargate query.
-// The chain offers capabilities up to cosmwasm_1_5, so QueryRequest::Grpc
-// (cosmwasm_2_0) is not reachable from a contract and is not exercised here.
+// A contract reads the pool, and so the xLUNA rate: a CosmWasm 1.x contract
+// with a Stargate query, and a CosmWasm 2.x contract with a gRPC query.
 func TestContractReadsPoolRate(t *testing.T) {
 	f := newFixture(t, 1, 1_000_000, nil)
 	alice, bob := f.users[0], f.users[1]
@@ -33,12 +33,17 @@ func TestContractReadsPoolRate(t *testing.T) {
 	wantRate := math.LegacyNewDecWithPrec(11, 1)
 
 	contracts := wasmkeeper.NewDefaultPermissionKeeper(f.app.WasmKeeper)
-	codeID, _, err := contracts.Create(f.ctx, alice, testdata.MigrateReflectContractWasm() /* reflect, cosmwasm 1.1 */, &wasmtypes.AccessConfig{Permission: wasmtypes.AccessTypeEverybody})
-	require.NoError(t, err)
-	contract, _, err := contracts.Instantiate(f.ctx, codeID, alice, alice, []byte("{}"), "reflect", nil)
-	require.NoError(t, err)
+	instantiate := func(code []byte) sdk.AccAddress {
+		codeID, _, err := contracts.Create(f.ctx, alice, code, &wasmtypes.AccessConfig{Permission: wasmtypes.AccessTypeEverybody})
+		require.NoError(t, err)
+		addr, _, err := contracts.Instantiate(f.ctx, codeID, alice, alice, []byte("{}"), "reflect", nil)
+		require.NoError(t, err)
+		return addr
+	}
+	reflect1 := instantiate(testdata.MigrateReflectContractWasm()) // cosmwasm 1.1
+	reflect2 := instantiate(testdata.ReflectContractWasm())        // requires cosmwasm_2_0
 
-	chain := func(req wasmvmtypes.QueryRequest) ([]byte, error) {
+	chain := func(contract sdk.AccAddress, req wasmvmtypes.QueryRequest) ([]byte, error) {
 		msg, err := json.Marshal(testdata.ReflectQueryMsg{Chain: &testdata.ChainQuery{Request: &req}})
 		require.NoError(t, err)
 		bz, err := f.app.WasmKeeper.QuerySmart(f.ctx, contract, msg)
@@ -53,8 +58,8 @@ func TestContractReadsPoolRate(t *testing.T) {
 	require.NoError(t, err)
 	cdc := f.s.EncodingConfig.Marshaler
 
-	// The answer is the response in proto JSON.
-	bz, err := chain(wasmvmtypes.QueryRequest{Stargate: &wasmvmtypes.StargateQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}})
+	// Stargate answers in proto JSON.
+	bz, err := chain(reflect1, wasmvmtypes.QueryRequest{Stargate: &wasmvmtypes.StargateQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}})
 	require.NoError(t, err)
 	var viaStargate types.QueryPoolResponse
 	require.NoError(t, cdc.UnmarshalJSON(bz, &viaStargate))
@@ -66,7 +71,17 @@ func TestContractReadsPoolRate(t *testing.T) {
 	require.NoError(t, json.Unmarshal(bz, &raw))
 	require.Equal(t, "1.100000000000000000", raw["rate"], "a contract parses the rate as a decimal string")
 
-	// Any path not on the accept list is still refused.
-	_, err = chain(wasmvmtypes.QueryRequest{Stargate: &wasmvmtypes.StargateQuery{Path: "/phoenix.liquidstaking.v1.Query/Params", Data: []byte{}}})
+	// gRPC answers in protobuf, where a Dec is its integer scaled by 10^18.
+	bz, err = chain(reflect2, wasmvmtypes.QueryRequest{Grpc: &wasmvmtypes.GrpcQuery{Path: custom_queriers.LiquidStakingPoolPath, Data: request}})
+	require.NoError(t, err)
+	var viaGrpc types.QueryPoolResponse
+	require.NoError(t, cdc.Unmarshal(bz, &viaGrpc))
+	require.Equal(t, viaStargate, viaGrpc)
+
+	// Any path not on the accept list is still refused, on both plugins.
+	params := "/phoenix.liquidstaking.v1.Query/Params"
+	_, err = chain(reflect1, wasmvmtypes.QueryRequest{Stargate: &wasmvmtypes.StargateQuery{Path: params, Data: []byte{}}})
+	require.ErrorContains(t, err, "path is not allowed from the contract")
+	_, err = chain(reflect2, wasmvmtypes.QueryRequest{Grpc: &wasmvmtypes.GrpcQuery{Path: params, Data: []byte{}}})
 	require.ErrorContains(t, err, "path is not allowed from the contract")
 }
