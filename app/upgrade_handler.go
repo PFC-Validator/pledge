@@ -10,6 +10,7 @@ import (
 	v2_22_1 "github.com/terra-money/core/v2/app/upgrades/v2.22.1"
 	v2_23 "github.com/terra-money/core/v2/app/upgrades/v2.23"
 	v2_23_1 "github.com/terra-money/core/v2/app/upgrades/v2.23.1"
+	v2_23_2 "github.com/terra-money/core/v2/app/upgrades/v2.23.2"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 )
 
@@ -42,6 +43,10 @@ func (app *TerraApp) RegisterUpgradeHandlers() {
 	app.Keepers.UpgradeKeeper.SetUpgradeHandler(
 		terraappconfig.Upgrade2_23_1,
 		v2_23_1.CreateUpgradeHandler(app.GetModuleManager(), app.GetConfigurator(), app.Keepers),
+	)
+	app.Keepers.UpgradeKeeper.SetUpgradeHandler(
+		terraappconfig.Upgrade2_23_2,
+		v2_23_2.CreateUpgradeHandler(app.GetModuleManager(), app.GetConfigurator()),
 	)
 }
 

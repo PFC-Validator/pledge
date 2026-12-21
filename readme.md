@@ -56,6 +56,8 @@ make network-daemon
 scripts/rehearsal/check-prototype-upgrade ../pledge-prototype/build/terrad build/terrad
 ```
 
+A chain that already runs `v2.23` or `v2.23.1` takes the `v2.23.2` upgrade. It changes no state and runs no migration. It exists so that every node changes binary at the same height, because the binary changes what contracts may do: they may query the xLUNA pool (see [Read the rate from a contract](#read-the-rate-from-a-contract)), and code built for CosmWasm 2.0, 2.1 and 2.2 may be stored. A chain coming from v2.22.1 takes `v2.23` into this binary and does not need it.
+
 ## Exercise xLUNA
 
 `x/liquidstaking` implements the module core of the native xLUNA specification (draft 0.13): synchronous deposits, settlement of rewards into the price, epoch exit batches, per-entry completion and claims. Its public Protobuf package is `phoenix.liquidstaking.v1`. Governance chooses, with one parameter, whether the stake the module delegates counts in a governance tally with the validator it is delegated to, which is how the module starts, or is not counted at all; see [Governance tally](#governance-tally). The module also redelegates its stake toward the policy targets, without the native redelegation wait, and stays liable for stake it moved away from a validator that is later slashed. Use test funds.
@@ -70,6 +72,10 @@ pledged q liquidstaking targets --node "$RPC"   # each validator's delegation ag
 pledged q liquidstaking movement --node "$RPC"  # the redelegation plan, this epoch's flows, departed stake and the reserve
 pledged q liquidstaking arrivals "$VALOPER" --node "$RPC"  # stake the module added to one validator, by height
 ```
+
+### Read the rate from a contract
+
+A contract reads the pool with a chain query to `/phoenix.liquidstaking.v1.Query/Pool` and an empty `QueryPoolRequest`. It is the only gRPC query path contracts may call; wasmd refuses every other. With `QueryRequest::Stargate` the answer is the response in Protobuf JSON, and `rate` is a decimal string such as `"1.100000000000000000"`. With `QueryRequest::Grpc` (CosmWasm 2.0) the answer is Protobuf, where `rate` is the integer string of the rate scaled by 10^18. `rate` is `backing / supply`; `backing` and `supply` are in the response too, in base units.
 
 A weight alone does not make a validator eligible. At each epoch cutoff, and again before every delegation, the module ranks all validators by outside stake: a validator's tokens less the module's own delegation to it, ordered as native staking orders consensus power. A validator receives a target only while it is bonded and unjailed, within the commission ceiling, and ranked inside the active-set size. One that has no target yet must rank `entry_margin` places further in. `q liquidstaking targets` shows each validator's outside stake and rank, the reason it receives nothing, and whether the module's own stake is what keeps it bonded.
 
