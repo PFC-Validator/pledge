@@ -45,18 +45,7 @@ The Alliance fixture covers the redelegation records that the same upgrade moves
 scripts/rehearsal/check-alliance-upgrade ../pledge-baseline/build/terrad build/terrad
 ```
 
-A chain that already ran the `v2.23` upgrade with the deposit-only xLUNA prototype takes the `v2.23.1` upgrade instead. It adds no store. Its migration imports the prototype's pool: the delegations become the module's positions, the receipts keep their holders, and the fixed roster is scheduled as policy revision 1 for the first boundary. The delegator account gains the permission to burn, which no exit can close without. Any LUNA sitting in the delegator account moves to the rewards account, and rewards that accrued under the prototype enter the price at the first settlement, which the first deposit runs before it prices. The import also mints `min_locked_shares` (1,000 base units) into module custody so that supply cannot return to zero; existing holders give up that much value between them. If governance had switched the prototype's deposits off, they stay off under the module's own switch, `deposits_disabled`, until governance turns them on with `MsgSetParams`. If the imported state fails the invariants, the module is paused. The same upgrade moves the pending Alliance redelegation records that the prototype, which carried Alliance v0.5.1, left under retired key prefixes into source-aware keys. Their slash exposure and transitive redelegation locks survive the upgrade; the delegations themselves are untouched.
-
-The fixture below stakes through a prototype build, votes the upgrade and then takes a deposit, closes an exit and pays it on the imported pool. Build the prototype from the commit before the module replaced it:
-
-```sh
-git worktree add --detach ../pledge-prototype 9fdd546
-(cd ../pledge-prototype && scripts/prepare-deps && make network-daemon)
-make network-daemon
-scripts/rehearsal/check-prototype-upgrade ../pledge-prototype/build/terrad build/terrad
-```
-
-A chain that already runs `v2.23` or `v2.23.1` takes the `v2.23.2` upgrade. It changes no state and runs no migration. It exists so that every node changes binary at the same height, because the binary changes what contracts may do: they may query the xLUNA pool (see [Read the rate from a contract](#read-the-rate-from-a-contract)), and code built for CosmWasm 2.0, 2.1 and 2.2 may be stored. A chain coming from v2.22.1 takes `v2.23` into this binary and does not need it.
+A chain that already runs `v2.23` takes the `v2.23.2` upgrade. It runs no migration and changes no state, and it refuses a chain whose module versions differ from this binary's. It exists so that every node changes binary at the same height, because the binary changes what contracts may do: they may query the xLUNA pool (see [Read the rate from a contract](#read-the-rate-from-a-contract)), and code built for CosmWasm 2.0, 2.1 and 2.2 may be stored. A chain coming from v2.22.1 takes `v2.23` into this binary and does not need it.
 
 ## Exercise xLUNA
 
