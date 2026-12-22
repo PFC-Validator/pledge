@@ -5,7 +5,7 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 | Branch | What it builds |
 | --- | --- |
 | [upstream/v2.22.1](https://github.com/PFC-Validator/pledge/tree/upstream/v2.22.1) | Unmodified Phoenix Directive Core v2.22.1, commit `acec79e3c2c3f0695dd98d8e4b9f5cf3424b2429`. |
-| [v2.22.1-pledgeway](https://github.com/PFC-Validator/pledge/tree/v2.22.1-pledgeway) | The baseline used by `pledgeway-rehearsal-1`. Its application reports `v2.22.1-pledgeway-genesis1`. |
+| [v2.22.1-pledgeway](https://github.com/PFC-Validator/pledge/tree/v2.22.1-pledgeway) | The original genesis baseline for `pledgeway-rehearsal-1`. Its application reports `v2.22.1-pledgeway-genesis1`. |
 | [v2.23](https://github.com/PFC-Validator/pledge/tree/v2.23) | Core upgrade candidate using SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0 and wasmvm 3.0.10. Includes governance-controlled native xLUNA deposits. |
 | [v3](https://github.com/PFC-Validator/pledge/tree/v3) | Development build of the v2.23 application with hybrid Ed25519 and ML-DSA-65 consensus. |
 
@@ -13,7 +13,9 @@ Pledge is a Phoenix-derived Cosmos chain. This repository contains the applicati
 
 ## Build and install v2.23
 
-This is the development candidate for the scheduled `v2.23` upgrade. It runs the existing v2.22.1 feature set on Cosmos SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0, wasmd 0.70.6 and wasmvm 3.0.10. It retains ICS-29 fee middleware, async ICQ and capabilities, adds governance-controlled IBC transfer rate limiting, and uses Ed25519 consensus.
+RC7 includes [upstream v2.22.2](https://github.com/phoenix-directive/core/commit/f139910ef3d960be2cc18130f941a04625572623), including the released Phoenix and Pisco recovery manifests.
+
+This is the development candidate for the scheduled `v2.23` upgrade. It runs the existing v2.22.2 feature set on Cosmos SDK 0.55.2, CometBFT 0.40.1, IBC-Go 11.2.0, wasmd 0.70.6 and wasmvm 3.0.10. It retains ICS-29 fee middleware, async ICQ and capabilities, adds governance-controlled IBC transfer rate limiting, and uses Ed25519 consensus.
 
 The [Terra recovery lock](app/recoverylock/README.md) applies only to `phoenix-1` and `pisco-1`. Each requires approved activation and expiry values in its embedded manifest before the daemon can start. Pledge networks run with the lock disabled.
 
@@ -26,28 +28,28 @@ make install PREFIX="$HOME/.local/pledge-v223"
 "$HOME/.local/pledge-v223/bin/pledged" version
 ```
 
-Expected version: `v2.23.0-dev`. For a local build, run `make build` and use `build/pledged`. The branded CLI defaults to `~/.pledged`. For an existing `terrad` service, `make network-daemon` builds `build/terrad` with the original CLI and home layout. Use a separate clone, installation prefix and node home per network.
+Expected version: `v2.23.3-rc7`. For a local build, run `make build` and use `build/pledged`. The branded CLI defaults to `~/.pledged`. For an existing `terrad` service, `make network-daemon` builds `build/terrad` with the original CLI and home layout. Use a separate clone, installation prefix and node home per network.
 
 ## Exercise the core upgrade
 
-The scheduled upgrade fixture starts a disposable v2.22.1 chain, executes a Wasm contract, submits and votes a `v2.23` software-upgrade proposal, restarts the application at the upgrade height and calls the same contract again. It also checks the retained IBC settings. Build the baseline in a second clone:
+The scheduled upgrade fixture starts a disposable v2.22.2 chain, executes a Wasm contract, submits and votes a `v2.23` software-upgrade proposal, restarts the application at the upgrade height and calls the same contract again. It also checks the retained IBC settings. Build the baseline in a second clone:
 
 ```sh
-git clone --branch v2.22.1-pledgeway https://github.com/PFC-Validator/pledge.git ../pledge-baseline
-make -C ../pledge-baseline network-daemon
+git clone --branch v2.22.2 https://github.com/phoenix-directive/core.git ../pledge-baseline
+GOTOOLCHAIN=go1.25.14 make -C ../pledge-baseline build
 make network-daemon
 scripts/rehearsal/check-core-upgrade ../pledge-baseline/build/terrad build/terrad
 ```
 
-The Alliance fixture covers the redelegation records that the same upgrade moves. A v2.22.1 chain creates an Alliance and a redelegation and is exported. A second v2.22.1 chain starts from that export, as Pledge-1 starts from an export of Phoenix-1, makes a redelegation of its own and votes the upgrade. The candidate has to carry both records across, keep the redelegation lock, and complete them when they mature.
+The Alliance fixture covers the redelegation records that the same upgrade moves. A v2.22.2 chain creates an Alliance and a redelegation and is exported. A second v2.22.2 chain starts from that export, as Pledge-1 starts from an export of Phoenix-1, makes a redelegation of its own and votes the upgrade. The candidate has to carry both records across, keep the redelegation lock, and complete them when they mature.
 
 ```sh
 scripts/rehearsal/check-alliance-upgrade ../pledge-baseline/build/terrad build/terrad
 ```
 
-Chains already running `v2.23` use the `v2.23.2` upgrade to switch binaries at the same height. The new binary lets contracts [read the xLUNA pool](#read-the-rate-from-a-contract) and accepts code built for CosmWasm 2.0, 2.1 and 2.2. A chain moving from `v2.22.1` directly to this binary uses the `v2.23` upgrade alone.
+Chains already running `v2.23` use the `v2.23.3` upgrade to switch binaries at the same height. The new binary lets contracts [read the xLUNA pool](#read-the-rate-from-a-contract) and accepts code built for CosmWasm 2.0, 2.1 and 2.2. A chain moving from `v2.22.2` directly to this binary uses the `v2.23` upgrade alone.
 
-The `v2.23.2` handler runs no migrations. Before scheduling it, check that every module registered by the binary has a matching on-chain version entry, including `07-tendermint` at version 0. A missing or mismatched entry stops the upgrade. The SDK can retain entries for retired modules, which the handler preserves.
+The `v2.23.3` handler runs no migrations. Before scheduling it, check that every module registered by the binary has a matching on-chain version entry, including `07-tendermint` at version 0. A missing or mismatched entry stops the upgrade. The SDK can retain entries for retired modules, which the handler preserves.
 
 ## Exercise xLUNA
 
@@ -66,9 +68,18 @@ pledged q liquidstaking arrivals "$VALOPER" --node "$RPC"  # stake the module ad
 
 ### Read the rate from a contract
 
-Send an empty `QueryPoolRequest` to `/phoenix.liquidstaking.v1.Query/Pool`, the only path allowed through the Stargate and gRPC query plugins. Both return `backing` and `supply` in base units. The rate is `backing / supply` when supply is positive and zero when the pool is empty. Backing sums each delegation's value rounded down and excludes pending rewards. Deposits settle rewards before pricing, so the next deposit can use a different rate.
+Send an empty `QueryPoolRequest` to `/phoenix.liquidstaking.v1.Query/Pool` through the Stargate or gRPC query plugin. Both return `backing` and `supply` in base units. The rate is `backing / supply` when supply is positive and zero when the pool is empty. Backing sums each delegation's value rounded down and excludes pending rewards. Deposits settle rewards before pricing, so the next deposit can use a different rate.
 
 `QueryRequest::Stargate` returns Protobuf JSON with a decimal string such as `"1.100000000000000000"`. `QueryRequest::Grpc` (CosmWasm 2.0) returns binary Protobuf with the same rate scaled by 10^18 and encoded as the string `"1100000000000000000"`. If the open redemption batch cannot be read, both queries fail.
+
+### Preview a deposit from a contract
+
+Both plugins also accept these [protobuf queries](proto/phoenix/liquidstaking/v1/query.proto).
+
+* `/phoenix.liquidstaking.v1.Query/WasmSnapshot` takes an empty request. It reports the pool, deposit controls, rewards held and epoch allowance at the current block. `b_safe` is the smaller of reported backing and the floor of the exact sum. An empty `pool_cap` means the pool share limit is 100%.
+* `/phoenix.liquidstaking.v1.Query/DepositPreview` takes the depositor address and a decimal amount in bond units. It returns the initial snapshot and simulates a funded deposit in a discarded cache. On success, `requested` counts all shares minted, including any locked at bootstrap. `b_hat` and `s_hat` give the resulting safe backing and supply. `rate_ceil_bps` rounds the exact post-compounding price up in basis points. The initial 1:1 price is 10000.
+
+A refusal returns `ok=false`, the liquid staking error code and empty post-deposit fields. Epoch refusal 8 includes the requested mint. A quote spends query gas and reserves no capacity. Set a minimum share count on the actual transaction.
 
 ### Validator eligibility and deposits
 
