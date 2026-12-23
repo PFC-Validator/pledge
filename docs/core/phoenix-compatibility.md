@@ -54,3 +54,43 @@ Persist the signed bytes, their transaction hash, sender, sequence and timeout b
 `scripts/rehearsal/inventory-ibc REST HEIGHT OUTPUT_DIRECTORY` pins every page. Use a fresh directory for each chain and endpoint. The cache permits resuming a scan. At Phoenix height 24332348 there were 395 open channels (176 transfer, 175 Wasm, 42 ICA host, 2 ICA controller), 20 closed, 39 init and 179 try-open. All upgrade sequences were zero. The 442 clients comprised 441 Tendermint and one localhost. There were 92 outstanding outgoing commitments across 35 channels. A commitment may await an acknowledgement or timeout. Check the counterparties as well. Refresh this snapshot immediately before scheduling.
 
 Pause channel upgrades and coordinate with counterparties before crossing the boundary. The v11 service drops the old channel upgrade handshake, UpdateChannelParams and PruneAcknowledgements. Finish or cancel pending upgrades using supported tooling before switching. Verify ordinary packet relay, acknowledgements, timeout refunds, client updates, balances, payees and fees separately. A successful transfer alone says nothing about channel maintenance support.
+
+### Existing wallets and CosmJS receipt decoding (#71)
+
+CosmJS 0.36.2 and 0.37.0 pick Tendermint34Client when the node reports
+0.39.0. That client tries to read plain text event attributes as base64.
+A successful payment can then look like a failure. A decode error is an
+unknown outcome. Look up the signed hash before considering a replacement.
+
+Prefer an explicit Comet38Client when the app controls client creation.
+For automatic detection, the proposed compatibility mode is **off by
+default**. Only on a dedicated wallet-facing RPC process set
+`PLEDGE_WALLET_RPC_CHAIN_ID` to the exact consensus chain ID, then restart
+that process. The deployment's nickname may differ from its chain ID.
+Keep the variable unset for operators, validators, indexers and relayers.
+Use isolated endpoints even when separate test networks share a chain ID.
+
+The Comet status route checks both the network and the native version.
+For the selected network with native status 0.39.0 it returns
+`0.38.0+pledge.rpc.comet.0.40.1` in the response copy. The prefix selects
+a decoder. Do not infer the installed software version from this endpoint.
+Internal status calls, P2P handshakes, consensus versions, transactions
+and event bytes remain unchanged. The shared route covers GET, JSON-RPC,
+batch and WebSocket status. Clear the variable and restart to roll back.
+Reconnect clients after switching endpoints because detection occurs at
+connection time. Check all backends before allowing failover.
+
+After review, test both native and compatibility endpoints. Use a successful
+indexed transaction with events and the installed tendermint-rpc package
+directories. On the native endpoint, older clients should reproduce the
+failure. Use the explicit decoder or a compatible endpoint to check its hash.
+
+```sh
+node scripts/rehearsal/check-wallet-rpc.mjs "$WALLET_RPC" "$CHAIN_ID" \
+  0.38.0+pledge.rpc.comet.0.40.1 "$TX_HASH" "$RPC_036" "$RPC_037" "$RPC_038" "$RPC_039"
+```
+
+The smoke test uses Node 22.4+ and checks the status transports, transaction
+hash, execution code, search and ordered event attributes. It sends no
+transactions. Run the Comet TestWalletStatus regression against the prepared
+dependency during the approved build phase. It also waits up to 30 seconds for a NewBlock subscription event.

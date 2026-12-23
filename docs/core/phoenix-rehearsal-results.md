@@ -40,7 +40,9 @@ On a disposable chain upgraded at height 46, each fresh account signed a bank se
 | CosmJS 0.38.1 | Fresh ID 18 | Amino | Passed |
 | CosmJS 0.39.0 | Fresh ID 19 | Direct | Passed |
 | CosmJS 0.39.0 | Fresh | Amino | Untested, Wasm Amino package absent from this installation |
-| Station, Terra.js, Feather.js, Pledge Wallet, Keplr, Leap, hardware and custody | Legacy and fresh | Supported modes | Untested |
+| Feather.js 1.0.0-beta.4 | Fresh IDs 13 and 14 on a separate development fixture | Direct and Amino | Passed with a local broadcaster |
+| Pledge Wallet signing code 6ffb01c | Fresh ID 15 on that fixture | Direct secp256k1 | Passed with a local broadcaster |
+| Station and Pledge Wallet UIs, Terra.js, Keplr, Leap, hardware and custody | Legacy and fresh | Supported modes | Untested |
 
 See the [compatibility guide](phoenix-compatibility.md) for reproduction, routing, writer readiness and replay. Use decimal strings or bigint for full uint64 values. The small IDs in the table do not prove lossless high-ID signing. Offline Direct and Amino round trips with 0.39.0 preserved 0, 2^53−1, 2^53+1 and 2^64−1. With 0.38.1 the last two values lost precision as JavaScript numbers. Reject unsafe conversions before invoking a signer.
 
@@ -51,3 +53,40 @@ In a combined run with fee sponsorship the validator returned the correct accoun
 A second run using the merged changes at 7c5176b and this readiness check upgraded at height 60. The existing ID remained 9, new CLI accounts received 15–17 and the three signing combinations in the matrix received 18–20. All nine CosmJS transactions committed. The migrated grant succeeded before expiry and the expired grant was denied without consuming sequence. The second sponsor succeeded. Both decoders returned 13 events each at heights 80 and 82.
 
 In the first fee sponsorship run, both CosmJS versions decoded 13 finalization events on Phoenix at heights 13 and 15 using the modern decoder. At heights 81 and 84 on the upgraded daemon, the modern and legacy decoders both returned 13 events and identical transaction event arrays.
+
+## Pre-build review of #71
+
+The earlier development binary was reused. The new Go status handler has
+only been patch-checked and formatted. No binary with this handler has been
+built. Its behavior still needs verification after review. The source for
+the earlier rehearsals was carried over onto Pledge v2.23 while preserving
+the release workflows, CI tools and container packaging from Pledge.
+
+Both Station lockfiles inspected pin Feather.js 1.0.0-beta.4. On a fresh
+loopback chain each of the three added signing paths above signed two
+1 uluna sends around a Wasm enqueue of 7. After three fees of 1 uluna the
+starting 10,000 uluna was 9,995 and the sequence was 3. The contract sum
+advanced from 0 to 7, 14 and 21. A separate Stargate broadcaster using an
+explicit Comet38Client handled the signed bytes. This test does not exercise
+Station's account fetch, browser prompts or wallet receipt logic.
+
+CosmJS 0.36.2 and 0.37.0 reproduced the base64 receipt error on native
+0.39.0. Explicit Comet38Client and a local status-only proxy each passed
+two sends and a Wasm execution using 0.36.2. The proxy smoke test passed
+GET, JSON-RPC, batch, WebSocket status and NewBlock, plus receipt, search
+and block result checks with 0.36.2, 0.37.0, 0.38.0 and 0.39.0.
+Run [the smoke test](phoenix-compatibility.md) against the compiled
+handler and each failover backend before enabling it for users.
+
+Hermes 1.13.2+5e78a4249 warned that native 0.39.0 was unrecognized and
+defaulted to 0.37. It accepted an explicit chain setting
+`compat_mode = '0.38'`. The keyless bank transaction event lookup and
+client inventory returned empty lists as expected on a fresh fixture.
+These checks establish connectivity only. The packet rehearsal used rly,
+so Hermes packet delivery and production alerts remain open.
+
+Ping.pub's block page currently falls back to finalization events when
+begin events are empty, then reads end events separately. Check end-only
+blocks for double display before rollout. Count finalization events once
+when present, otherwise use the two legacy arrays. The deployed dashboard
+and historical backfill have not been verified.
