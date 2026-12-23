@@ -1,0 +1,51 @@
+# Phoenix upgrade compatibility
+
+Use a direct Phoenix v2.22.2 upgrade. A database with the former RC7 account allocator has a different history and is outside this rehearsal. Keep unsigned transaction account numbers in decimal strings or uint64 throughout. Never renumber existing accounts. Require a client that preserves the full value for high IDs. Test wallets with temporary accounts only.
+
+## Reproduce the local checks
+
+Run from the prepared source tree. Use one trusted node_modules directory per installed CosmJS version. The Wasm Amino leg requires @cosmjs/cosmwasm-stargate in that installation. An omitted leg has no result.
+
+```sh
+scripts/rehearsal/check-core-upgrade "$PHOENIX" build/terrad \
+  --events "$OUTPUT" --cosmjs "$MODULES_038" --cosmjs "$MODULES_039"
+for file in "$OUTPUT"/candidate-*.json; do
+  node scripts/rehearsal/check-block-events.cjs "$file" \
+    "$MODULES_038/@cosmjs/tendermint-rpc" "$MODULES_039/@cosmjs/tendermint-rpc"
+done
+go test -count=1 ./app/keepers ./app/upgrades/v2.23 ./app/custom_queriers ./x/liquidstaking/...
+python3 scripts/rehearsal/test_writer.py
+```
+
+### REST and protobuf
+
+The transfer service accepts DenomTrace and DenomTraces alongside Denom and Denoms. Reconstruct the old path from ordered hops and keep every slash in the base denomination. Use the returned pagination key unchanged. Both escrow URLs route to the same query.
+
+- Legacy `/ibc/apps/transfer/v1/denoms/{denom}/total_escrow`
+- Current `/ibc/apps/transfer/v1/total_escrow/{denom}`
+
+For deterministic Wasm deployment, both `/cosmwasm/wasm/v1/contract/build_address` and `/cosmwasm/wasm/v1/build_address` accept the same query string. Use a hex code hash, Terra creator address and hex salt. When fix_msg is true, include the exact base64 init bytes with URL escaping. Otherwise omit init_args.
+
+```sh
+curl -fsSG "$REST/cosmwasm/wasm/v1/contract/build_address" \
+  --data-urlencode "code_hash=$HASH" --data-urlencode "creator_address=$CREATOR" \
+  --data-urlencode 'salt=01' --data-urlencode 'init_args=e30='
+```
+
+### Replaying events
+
+Use finalize_block_events when present. Otherwise concatenate begin_block_events and end_block_events. Reading all three doubles events. Read txs_results separately. The fallback maps unmarked pre-block events to the beginning of the block. Pin the endpoint, chain ID and block hash during replay. Key rows by chain, block hash, block or transaction scope, transaction index and event ordinal. Upsert by that key and checkpoint only after committing the entire block. Verify against raw types and ordered attributes before advancing. Reconcile any index built with the 0.37 decoder against raw finalization events from the first affected height.
+
+Split proposal_messages on commas, discard empty strings and preserve both order and repeated URLs. The old and restored encodings start with a comma for nonempty proposals. Compare the result to the on-chain message list. Rebuild derived alerts without sending historical notifications.
+
+### Writer admission and ambiguous submissions
+
+Run `scripts/rehearsal/check-writer CHAIN_ID DIRECT_RPC REFERENCE_RPC` for each backend. The reference must be an independent trusted node. The default requires a stable node ID, a progressing height over 15 seconds, both nodes caught up and a difference of at most two blocks. Tune to the network. Remove failed backends from the writer pool. Require repeated successful checks after a restart. A status probe can race with a restart. Keep the Comet broadcast guard enabled.
+
+Persist the signed bytes, their transaction hash, sender, sequence and timeout before sending. A catching-up rejection before admission permits retrying those same bytes through a ready endpoint. After a disconnect, timeout or ambiguous result, first query the original hash on a healthy indexing endpoint and check the committed sender sequence. CheckTx success alone does not prove execution. A missing index record alone does not prove absence. If the sequence changed, reconcile block history before taking any further action. Keep a single pending payment record until inclusion or conclusive expiry. Never automatically sign another payment on an uncertain result.
+
+### IBC preflight
+
+`scripts/rehearsal/inventory-ibc REST HEIGHT OUTPUT_DIRECTORY` pins every page. Use a fresh directory for each chain and endpoint. The cache permits resuming a scan. At Phoenix height 24332348 there were 395 open channels (176 transfer, 175 Wasm, 42 ICA host, 2 ICA controller), 20 closed, 39 init and 179 try-open. All upgrade sequences were zero. The 442 clients comprised 441 Tendermint and one localhost. There were 92 outstanding outgoing commitments across 35 channels. A commitment may await an acknowledgement or timeout. Check the counterparties as well. Refresh this snapshot immediately before scheduling.
+
+Pause channel upgrades and coordinate with counterparties before crossing the boundary. The v11 service drops the old channel upgrade handshake, UpdateChannelParams and PruneAcknowledgements. Finish or cancel pending upgrades using supported tooling before switching. Verify ordinary packet relay, acknowledgements, timeout refunds, client updates, balances, payees and fees separately. A successful transfer alone says nothing about channel maintenance support.

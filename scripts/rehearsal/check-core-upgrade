@@ -14,9 +14,12 @@ import time
 from urllib.request import urlopen
 
 args = argparse.ArgumentParser(description=__doc__)
+args.add_argument("--events", type=Path, help="save raw proposal block results for CosmJS replay")
 args.add_argument("baseline", type=Path)
 args.add_argument("candidate", type=Path)
 args.add_argument("--contract", type=Path, help="wasmd queue.wasm fixture (defaults to the candidate source tree)")
+args.add_argument("--cosmjs", type=Path, action="append", default=[],
+                  help="trusted node_modules path for disposable Direct and optional Wasm Amino tests")
 options = args.parse_args()
 old, new = options.baseline.resolve(), options.candidate.resolve()
 chain = "pledgeway-m1-scheduled-fixture"
@@ -131,6 +134,20 @@ def broadcast(binary, wait, module, *argv, expected_error=None, signer="v"):
         assert failure and expected_error in failure, (expected_error, failure)
     elif failure:
         raise ValueError(failure)
+    if not failure and module == "gov" and argv[0] == "submit-proposal":
+        urls = [m["@type"] for m in json.loads(argv[1].read_text())["messages"]]
+        values = [a["value"] for event in tx["tx_result"]["events"]
+                  for a in event["attributes"] if a["key"] == "proposal_messages"]
+        assert values == ["," + ",".join(urls)], (values, urls)
+        assert list(filter(None, values[0].split(","))) == urls
+        block = request("block_results?height=" + tx["height"])
+        if binary == new:
+            events = (block.get("begin_block_events") or []) + (block.get("end_block_events") or [])
+            assert events == (block["finalize_block_events"] or [])
+        if options.events:
+            options.events.mkdir(parents=True, exist_ok=True)
+            label = "baseline" if binary == old else "candidate"
+            (options.events / f"{label}-{len(urls)}.json").write_text(json.dumps({"result": block}))
     return r["txhash"]
 
 
@@ -168,6 +185,10 @@ with tempfile.TemporaryDirectory() as tmp:
         cli(old, "keys", "add", name, "--keyring-backend", "test", "--output", "json")
         wallets[name] = cli(old, "keys", "show", name, "-a", "--keyring-backend", "test")
     cli(old, "genesis", "add-genesis-account", account, "300000000uluna")
+    cli(old, "keys", "add", "donor", "--keyring-backend", "test", "--output", "json")
+    donor = cli(old, "keys", "show", "donor", "-a", "--keyring-backend", "test")
+    cli(old, "genesis", "add-genesis-account", donor, "3000uluna",
+        "--vesting-amount", "1000uluna", "--vesting-end-time", "4102444800")
     cli(
         old,
         "genesis",
@@ -206,6 +227,8 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     with node(old) as wait:
         wait(lambda: request("block?height=1"))
+        spendable = query(old, "bank", "spendable-balance", donor, "uluna")["balance"]
+        assert spendable == {"denom": "uluna", "amount": "2000"}
         broadcast(old, wait, "bank", "send", "v", wallets["legacy"], "100000uluna")
         broadcast(old, wait, "bank", "send", "legacy", account, "1uluna", signer="legacy")
         legacy_id, seq = account_identity(old, wallets["legacy"])
@@ -243,6 +266,12 @@ with tempfile.TemporaryDirectory() as tmp:
         file.write_text(json.dumps(proposal))
         broadcast(old, wait, "gov", "submit-proposal", file)
         broadcast(old, wait, "gov", "vote", "1", "yes")
+        # An unvoted proposal exercises duplicate URLs without executing either spend.
+        spend = {"@type": "/cosmos.distribution.v1beta1.MsgCommunityPoolSpend",
+                 "authority": msg["authority"], "recipient": account,
+                 "amount": [{"denom": "uluna", "amount": "1"}]}
+        file.write_text(json.dumps(dict(proposal, messages=[spend, spend])))
+        broadcast(old, wait, "gov", "submit-proposal", file)
         before_upgrade = account_identity(old, account)
         wait(lambda: (home / "data/upgrade-info.json").exists())
     with node(new) as wait:
@@ -263,6 +292,12 @@ with tempfile.TemporaryDirectory() as tmp:
             fees and query(new, "ibc-fee", "channels")["fee_enabled_channels"] == fees
         )
         assert query(new, "interchainquery", "params") == icq
+        assert query(new, "bank", "spendable-balance", donor, "uluna")["balance"] == spendable
+        broadcast(new, wait, "bank", "send", donor, account, "500uluna", signer="donor")
+        assert query(new, "bank", "balance", donor, "uluna")["balance"]["amount"] == "2500"
+        broadcast(new, wait, "vesting", "donate-all-vesting-tokens", signer="donor")
+        assert query(new, "bank", "balance", donor, "uluna")["balance"]["amount"] == "1500"
+        assert query(new, "bank", "spendable-balance", donor, "uluna")["balance"]["amount"] == "1500"
         assert query(new, "wasm", "contract-state", "smart", address, '{"sum":{}}')["data"] == {"sum": 7}
         assert query(new, "bank", "balance", address, denom)["balance"]["amount"] == "100000000"
         broadcast(new, wait, "tokenfactory", "mint", f"123{denom}")
@@ -298,7 +333,13 @@ with tempfile.TemporaryDirectory() as tmp:
                         title="Schedule the rehearsal policy", summary="Target the fixture validator")
         file.write_text(json.dumps(proposal))
         broadcast(new, wait, "gov", "submit-proposal", file)
-        broadcast(new, wait, "gov", "vote", "2", "yes")
+        broadcast(new, wait, "gov", "vote", "3", "yes")
+        # An unvoted proposal exercises duplicate URLs without executing either spend.
+        spend = {"@type": "/cosmos.distribution.v1beta1.MsgCommunityPoolSpend",
+                 "authority": msg["authority"], "recipient": account,
+                 "amount": [{"denom": "uluna", "amount": "1"}]}
+        file.write_text(json.dumps(dict(proposal, messages=[spend, spend])))
+        broadcast(new, wait, "gov", "submit-proposal", file)
         wait(lambda: query(new, "liquidstaking", "policy").get("scheduled"))
         wait(lambda: (query(new, "liquidstaking", "policy").get("active") or {}).get("version") == "1")
 
@@ -351,9 +392,33 @@ with tempfile.TemporaryDirectory() as tmp:
         assert query(new, "bank", "balance", claims, "uluna")["balance"]["amount"] == "0"
         pool = query(new, "liquidstaking", "pool")
         assert int(pool["backing"]) >= int(pool["supply"]) == 1500000
+        signatures = []
+        for modules in options.cosmjs:
+            version = json.loads((modules / "@cosmjs/stargate/package.json").read_text())["version"]
+            modes = ["direct"]
+            if (modules / "@cosmjs/cosmwasm-stargate").is_dir():
+                modes.append("amino")
+            for mode in modes:
+                command = ["node", Path(__file__).with_name("check-cosmjs.cjs"), modules,
+                           rpc.replace("tcp:", "http:"), account, address, mode]
+                with subprocess.Popen(command, text=True, stdin=subprocess.PIPE, stdout=subprocess.PIPE) as client:
+                    try:
+                        wallet = client.stdout.readline().strip()
+                        assert wallet.startswith("terra1"), (version, mode, wallet)
+                        broadcast(new, wait, "bank", "send", "v", wallet, "100000uluna")
+                        output, _ = client.communicate("funded\n", timeout=120)
+                        assert client.returncode == 0, (version, mode)
+                        record = json.loads(output)
+                        assert account_identity(new, wallet) == (int(record["account"]), 3)
+                        signatures.append(dict(record, version=version))
+                    finally:
+                        if client.poll() is None:
+                            client.kill()
+        assert query(new, "wasm", "contract-state", "smart", address, '{"sum":{}}')["data"] == {"sum": 12 + len(signatures)}
         print(
             json.dumps(
                 {
+                    "cosmjs_signatures": signatures,
                     "baseline_version": baseline_version,
                     "legacy_account_id": legacy_id,
                     "fresh_account_ids": [first_id, first_id + 1, third_id],

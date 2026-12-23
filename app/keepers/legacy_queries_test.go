@@ -1,6 +1,7 @@
 package keepers_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"net/http/httptest"
@@ -95,5 +96,14 @@ func TestLegacyQueries(t *testing.T) {
 		expected, err := wasm.BuildAddressPredictable(&wasmtypes.QueryBuildAddressRequest{CodeHash: hash, CreatorAddress: creator, Salt: "01", InitArgs: init})
 		require.NoError(t, err)
 		require.Equal(t, expected.Address, res.Address)
+		gen := wasm.PredictableAddressGenerator(sdk.AccAddress([]byte("01234567890123456789")), []byte{1}, []byte("{}"), arg != "")
+		require.Equal(t, gen(ctx, 1, bytes.Repeat([]byte{0xaa}, 32)).String(), res.Address)
+	}
+
+	for _, path := range []string{"/cosmwasm/wasm/v1/build_address", "/cosmwasm/wasm/v1/contract/build_address"} {
+		creator := sdk.AccAddress([]byte("01234567890123456789")).String()
+		base := "?creator_address=" + creator + "&code_hash="
+		get(path+base+"aa&salt=01", 400)
+		get(path+base+strings.Repeat("aa", 32)+"&salt="+strings.Repeat("01", 65), 400)
 	}
 }

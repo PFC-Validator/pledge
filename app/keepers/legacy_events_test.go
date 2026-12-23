@@ -21,7 +21,7 @@ func TestLegacyBlockEvents(t *testing.T) {
 	begin, end = ctypes.LegacyBlockEvents(events)
 	require.Equal(t, events[:2], begin)
 	require.Equal(t, events[2:], end)
-	original := ctypes.ResultBlockResults{Height: 9, BeginBlockEvents: begin, EndBlockEvents: end, FinalizeBlockEvents: events, TxsResults: []*abci.ExecTxResult{{Events: []abci.Event{{Type: "tx"}}}}}
+	original := ctypes.ResultBlockResults{Height: 9, BeginBlockEvents: begin, EndBlockEvents: end, FinalizeBlockEvents: events, TxsResults: []*abci.ExecTxResult{{Events: []abci.Event{{Type: "tx", Attributes: []abci.EventAttribute{{Key: "id", Value: "7"}}}}}}}
 	raw, err := cmtjson.Marshal(original)
 	require.NoError(t, err)
 	var result ctypes.ResultBlockResults
