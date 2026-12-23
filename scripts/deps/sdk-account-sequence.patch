@@ -35,7 +35,7 @@ diff --git a/x/auth/keeper/genesis.go b/x/auth/keeper/genesis.go
 index 96f7852..c2c18fc 100644
 --- a/x/auth/keeper/genesis.go
 +++ b/x/auth/keeper/genesis.go
-@@ -20,10 +20,22 @@ func (ak AccountKeeper) InitGenesis(ctx sdk.Context, data types.GenesisState) {
+@@ -20,10 +20,24 @@ func (ak AccountKeeper) InitGenesis(ctx sdk.Context, data types.GenesisState) {
  	}
  	accounts = types.SanitizeGenesisAccounts(accounts)
  
@@ -50,7 +50,9 @@ index 96f7852..c2c18fc 100644
 +		next = max(next, acc.GetAccountNumber()+1)
  		ak.SetAccount(ctx, acc)
  	}
-+	if next > maxTerraAccountNumber {
++	// The final allocation exports max+1, even if that account is deleted.
++	// Preserve this exhausted counter without accepting it as an account ID.
++	if next > maxTerraAccountNumber+1 {
 +		panic("invalid next Terra genesis account number")
 +	}
 +	if err := ak.AccountNumber.Set(ctx, next); err != nil {
@@ -59,7 +61,7 @@ index 96f7852..c2c18fc 100644
  
  	ak.GetModuleAccount(ctx, types.FeeCollectorName)
  }
-@@ -39,5 +51,11 @@ func (ak AccountKeeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
+@@ -39,5 +53,11 @@ func (ak AccountKeeper) ExportGenesis(ctx sdk.Context) *types.GenesisState {
  		return false
  	})
  

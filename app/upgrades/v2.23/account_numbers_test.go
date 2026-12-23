@@ -142,3 +142,47 @@ func TestAccountCreationGas(t *testing.T) {
 	old, next := cost(true), cost(false)
 	t.Logf("new account and index write: RC7 %d, sequential %d, delta %+d SDK gas", old, next, int64(next)-int64(old))
 }
+
+func TestPhoenixExhaustedCounterRoundTrip(t *testing.T) {
+	const last uint64 = 1<<53 - 1
+	app := testutil.Setup(t)
+	ak := app.AccountKeeper
+	empty := func() sdk.Context {
+		return sdktest.DefaultContext(app.Keepers.GetKVStoreKey()[auth.StoreKey], storetypes.NewTransientStoreKey("transient"))
+	}
+	ctx := empty()
+	ak.InitGenesis(ctx, *auth.DefaultGenesisState())
+	require.NoError(t, ak.AccountNumber.Set(ctx, last))
+	addr := sdk.AccAddress(bytes.Repeat([]byte{0x54}, 20))
+	final := ak.NewAccountWithAddress(ctx, addr)
+	require.Equal(t, last, final.GetAccountNumber())
+	ak.SetAccount(ctx, final)
+
+	for _, deleted := range []bool{false, true} {
+		if deleted {
+			ak.RemoveAccount(ctx, final)
+		}
+		raw := app.AppCodec().MustMarshalJSON(ak.ExportGenesis(ctx))
+		var state auth.GenesisState
+		app.AppCodec().MustUnmarshalJSON(raw, &state)
+		require.Equal(t, last+1, state.NextAccountNumber)
+		restarted := empty()
+		ak.InitGenesis(restarted, state)
+		if deleted {
+			require.Nil(t, ak.GetAccount(restarted, addr))
+		} else {
+			assertAccount(t, restarted, ak, addr, last, 0)
+		}
+		require.PanicsWithValue(t, "Terra account number space exhausted", func() {
+			ak.NewAccountWithAddress(restarted, bytes.Repeat([]byte{0x55}, 20))
+		})
+		state.NextAccountNumber = last + 2
+		require.PanicsWithValue(t, "invalid next Terra genesis account number", func() {
+			ak.InitGenesis(empty(), state)
+		})
+	}
+	invalid := auth.NewGenesisState(auth.DefaultParams(), auth.GenesisAccounts{auth.NewBaseAccount(addr, nil, last+1, 0)})
+	require.PanicsWithValue(t, "invalid Terra genesis account number", func() {
+		ak.InitGenesis(empty(), *invalid)
+	})
+}
