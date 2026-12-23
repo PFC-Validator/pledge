@@ -100,7 +100,7 @@ def node(binary):
             proc.wait(30)
 
 
-def broadcast(binary, wait, module, *argv, expected_error=None):
+def broadcast(binary, wait, module, *argv, expected_error=None, signer="v"):
     r = json.loads(
         cli(
             binary,
@@ -108,7 +108,7 @@ def broadcast(binary, wait, module, *argv, expected_error=None):
             module,
             *argv,
             "--from",
-            "v",
+            signer,
             "--keyring-backend",
             "test",
             "--node",
@@ -134,6 +134,15 @@ def broadcast(binary, wait, module, *argv, expected_error=None):
     return r["txhash"]
 
 
+def account_identity(binary, address):
+    info = query(binary, "auth", "account-info", address)["info"]
+    number = int(info.get("account_number", 0))
+    assert 0 <= number < 2**53, number
+    reverse = query(binary, "auth", "address-by-acc-num", str(number))
+    assert reverse["account_address"] == address, reverse
+    return number, int(info.get("sequence", 0))
+
+
 with tempfile.TemporaryDirectory() as tmp:
     home = Path(tmp) / "fixture"
     baseline_version = cli(old, "version")
@@ -152,6 +161,12 @@ with tempfile.TemporaryDirectory() as tmp:
     cli(old, "init", "fixture", "--chain-id", chain)
     cli(old, "keys", "add", "v", "--keyring-backend", "test", "--output", "json")
     account = cli(old, "keys", "show", "v", "-a", "--keyring-backend", "test")
+    # The keys predate the upgrade, but these addresses first receive funds
+    # on either side of it. Only creation of the account allocates its ID.
+    wallets = {}
+    for name in ("legacy", "fresh1", "fresh2", "fresh3"):
+        cli(old, "keys", "add", name, "--keyring-backend", "test", "--output", "json")
+        wallets[name] = cli(old, "keys", "show", name, "-a", "--keyring-backend", "test")
     cli(old, "genesis", "add-genesis-account", account, "300000000uluna")
     cli(
         old,
@@ -191,6 +206,10 @@ with tempfile.TemporaryDirectory() as tmp:
     )
     with node(old) as wait:
         wait(lambda: request("block?height=1"))
+        broadcast(old, wait, "bank", "send", "v", wallets["legacy"], "100000uluna")
+        broadcast(old, wait, "bank", "send", "legacy", account, "1uluna", signer="legacy")
+        legacy_id, seq = account_identity(old, wallets["legacy"])
+        assert seq == 1
         denom = f"factory/{account}/upgrade-test"
         broadcast(old, wait, "tokenfactory", "create-denom", "upgrade-test")
         broadcast(old, wait, "tokenfactory", "mint", f"1000000000{denom}")
@@ -224,10 +243,22 @@ with tempfile.TemporaryDirectory() as tmp:
         file.write_text(json.dumps(proposal))
         broadcast(old, wait, "gov", "submit-proposal", file)
         broadcast(old, wait, "gov", "vote", "1", "yes")
+        before_upgrade = account_identity(old, account)
         wait(lambda: (home / "data/upgrade-info.json").exists())
     with node(new) as wait:
         result = wait(lambda: request(f"block?height={height + 1}"))
         assert int(query(new, "upgrade", "applied", "v2.23")["height"]) == height
+        assert account_identity(new, account) == before_upgrade
+        assert account_identity(new, wallets["legacy"]) == (legacy_id, 1)
+        broadcast(new, wait, "bank", "send", "legacy", account, "1uluna", signer="legacy")
+        assert account_identity(new, wallets["legacy"]) == (legacy_id, 2)
+        for name in ("fresh1", "fresh2"):
+            broadcast(new, wait, "bank", "send", "v", wallets[name], "100000uluna")
+        first_id, seq = account_identity(new, wallets["fresh1"])
+        assert first_id > legacy_id and seq == 0
+        assert account_identity(new, wallets["fresh2"]) == (first_id + 1, 0)
+        broadcast(new, wait, "bank", "send", "fresh1", account, "1uluna", signer="fresh1")
+        assert account_identity(new, wallets["fresh1"]) == (first_id, 1)
         assert (
             fees and query(new, "ibc-fee", "channels")["fee_enabled_channels"] == fees
         )
@@ -239,7 +270,8 @@ with tempfile.TemporaryDirectory() as tmp:
         assert supply == {"amount": "1000000123", "denom": denom}
         stored = query(new, "wasm", "code-info", "1")
         assert stored["checksum"].lower() == code_checksum
-        broadcast(new, wait, "wasm", "execute", address, '{"enqueue":{"value":5}}')
+        broadcast(new, wait, "wasm", "execute", address, '{"enqueue":{"value":5}}', signer="fresh1")
+        assert account_identity(new, wallets["fresh1"]) == (first_id, 2)
         assert query(new, "wasm", "contract-state", "smart", address, '{"sum":{}}')["data"] == {"sum": 12}
         broadcast(new, wait, "wasm", "store", contract)
         assert query(new, "wasm", "code-info", "2")["checksum"].lower() == code_checksum
@@ -300,6 +332,11 @@ with tempfile.TemporaryDirectory() as tmp:
         assert [s["step"] for s in steps] == ["settle", "retarget", "close", "plan"] and all(s.get("ok") for s in steps), steps
     with node(new) as wait:
         wait(lambda: request("status"))
+        assert account_identity(new, wallets["fresh1"]) == (first_id, 2)
+        broadcast(new, wait, "bank", "send", "fresh1", wallets["fresh3"], "1uluna", signer="fresh1")
+        assert account_identity(new, wallets["fresh1"]) == (first_id, 3)
+        third_id, seq = account_identity(new, wallets["fresh3"])
+        assert third_id > first_id + 1 and seq == 0
         # The restarted node still holds the batch. Its entry matures and the claim pays the proceeds.
         assert query(new, "bank", "balance", account, "uxluna")["balance"] == {"denom": "uxluna", "amount": "1499000"}
         matured = wait(lambda: (lambda b: b["status"] == "BATCH_STATUS_CLAIMABLE" and b)(
@@ -318,6 +355,9 @@ with tempfile.TemporaryDirectory() as tmp:
             json.dumps(
                 {
                     "baseline_version": baseline_version,
+                    "legacy_account_id": legacy_id,
+                    "fresh_account_ids": [first_id, first_id + 1, third_id],
+                    "fresh_signer_final_sequence": 3,
                     "target_dependencies": expected,
                     "wasm_code_sha256": code_checksum,
                     "wasmvm_version": vm_version,

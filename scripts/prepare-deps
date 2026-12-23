@@ -77,6 +77,7 @@ def prepare(stage):
     # redelegation and bills it in Slash for stake it moved away.
     patch(sdk, "terra-sdk55-legacy", "sdk-v0.55.2-module-stake")
     patch(sdk, "sdk-vesting-donation", "sdk-legacy-events")
+    patch(sdk, "sdk-account-sequence")
     subprocess.run(["go", "mod", "edit", "-replace=cosmossdk.io/api=./terra-api"],
                    cwd=sdk, env=ENV, check=True)
 
