@@ -63,10 +63,17 @@ index eaa0254..77abbf9 100644
  }
  
 diff --git a/x/auth/vesting/msg_server.go b/x/auth/vesting/msg_server.go
-index afb549a..f0f19ec 100644
 --- a/x/auth/vesting/msg_server.go
 +++ b/x/auth/vesting/msg_server.go
-@@ -26,7 +26,11 @@ type msgServer struct {
+@@ -2,7 +2,6 @@
+ 
+ import (
+ 	"context"
+-	"math"
+ 
+ 	"github.com/hashicorp/go-metrics"
+ 
+@@ -26,7 +25,11 @@
  
  // NewMsgServerImpl returns an implementation of the vesting MsgServer interface,
  // wrapping the corresponding AccountKeeper and BankKeeper.
@@ -79,7 +86,7 @@ index afb549a..f0f19ec 100644
  	return &msgServer{AccountKeeper: k, BankKeeper: bk, DistrKeeper: dk, StakingKeeper: sk}
  }
  
-@@ -243,7 +247,12 @@ func validateAmount(amount sdk.Coins) error {
+@@ -243,7 +246,12 @@
  }
  
  func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgDonateAllVestingTokens) (*types.MsgDonateAllVestingTokensResponse, error) {
@@ -93,36 +100,112 @@ index afb549a..f0f19ec 100644
  
  	ak := s.AccountKeeper
  	dk := s.DistrKeeper
-@@ -269,12 +278,9 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
- 		if err != nil {
- 			return nil, err
- 		}
+@@ -259,51 +267,6 @@
+ 		return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s not exists", msg.FromAddress)
+ 	}
+ 
+-	// get all delegations of an account and undust those that have less than 1 uluna
+-	delegations, err := sk.GetDelegatorDelegations(ctx, acc.GetAddress(), math.MaxUint16)
+-	if err != nil {
+-		return nil, err
+-	}
+-	for _, delegation := range delegations {
+-		validatorAddr, err := sdk.ValAddressFromBech32(delegation.ValidatorAddress)
+-		if err != nil {
+-			return nil, err
+-		}
 -		validator, err := sk.GetValidator(ctx, validatorAddr)
 -		if err != nil {
 -			return nil, err
 -		}
 -		// Try to delete the dust delegation
 -		_, removedTokens, err := sk.RemoveValidatorTokensAndShares(ctx, validator, delegation.Shares)
-+		// Use Unbond so the staking hooks run. Deleting the delegation directly
-+		// would leave its x/distribution starting info and reference behind.
-+		removedTokens, err := sk.Unbond(ctx, from, validatorAddr, delegation.Shares)
- 		if err != nil {
- 			return nil, err
- 		}
-@@ -282,12 +288,6 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
- 		if !removedTokens.IsZero() {
- 			return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has a non-zero staking entry", msg.FromAddress)
- 		}
+-		if err != nil {
+-			return nil, err
+-		}
+-		// If the delegation is not dust, return an error and stop the donation flow
+-		if !removedTokens.IsZero() {
+-			return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has a non-zero staking entry", msg.FromAddress)
+-		}
 -
 -		// Remove the dust delegation shares from the validator
 -		err = sk.RemoveDelegation(ctx, delegation)
 -		if err != nil {
 -			return nil, err
 -		}
+-	}
+-
+-	// check whether an account has any other type of staking entries
+-	unbondingDelegations, err := sk.GetUnbondingDelegations(ctx, acc.GetAddress(), math.MaxUint16)
+-	if err != nil {
+-		return nil, err
+-	}
+-	redelegations, err := sk.GetRedelegations(ctx, acc.GetAddress(), math.MaxUint16)
+-	if err != nil {
+-		return nil, err
+-	}
+-	if len(unbondingDelegations) != 0 ||
+-		len(redelegations) != 0 {
+-		return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has staking entry", msg.FromAddress)
+-	}
+-
+ 	vestingAcc, ok := acc.(exported.VestingAccount)
+ 	if !ok {
+ 		return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s is not a vesting account", msg.FromAddress)
+@@ -312,6 +275,52 @@
+ 	vestingCoins := vestingAcc.GetVestingCoins(ctx.BlockTime())
+ 	if vestingCoins.IsZero() {
+ 		return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has no vesting tokens", msg.FromAddress)
++	}
++
++	// Only existence matters here. The SDK preallocates maxRetrieve entries.
++	unbondings, err := sk.GetUnbondingDelegations(ctx, from, 1)
++	if err != nil {
++		return nil, err
++	}
++	if len(unbondings) != 0 {
++		return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has staking entry", msg.FromAddress)
++	}
++	redelegations, err := sk.GetRedelegations(ctx, from, 1)
++	if err != nil {
++		return nil, err
++	}
++	if len(redelegations) != 0 {
++		return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has staking entry", msg.FromAddress)
++	}
++
++	// Unbond removes each full delegation from the cache, so each batch
++	// starts at the first remaining key after the prior iterator closes.
++	const batchSize = 16
++	for {
++		delegations, err := sk.GetDelegatorDelegations(ctx, from, batchSize)
++		if err != nil {
++			return nil, err
++		}
++		for _, delegation := range delegations {
++			validatorAddr, err := sdk.ValAddressFromBech32(delegation.ValidatorAddress)
++			if err != nil {
++				return nil, err
++			}
++			// Use Unbond so the staking hooks run. Deleting the delegation directly
++			// would leave its x/distribution starting info and reference behind.
++			removedTokens, err := sk.Unbond(ctx, from, validatorAddr, delegation.Shares)
++			if err != nil {
++				return nil, err
++			}
++			// If the delegation is not dust, return an error and stop the donation flow
++			if !removedTokens.IsZero() {
++				return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has a non-zero staking entry", msg.FromAddress)
++			}
++		}
++
++		if len(delegations) < batchSize {
++			break
++		}
  	}
  
- 	// check whether an account has any other type of staking entries
-@@ -328,5 +328,6 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
+ 	// Change the account as normal account
+@@ -328,5 +337,6 @@
  		return nil, err
  	}
  
