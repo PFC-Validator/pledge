@@ -1,0 +1,39 @@
+#!/usr/bin/env python3
+"""Read-only admission check. Pass direct backend URLs, never a pooled endpoint."""
+import argparse
+import json
+import time
+from urllib.request import urlopen
+
+
+def status(endpoint, chain):
+    with urlopen(endpoint.rstrip("/") + "/status", timeout=4) as response:
+        result = json.load(response)["result"]
+    if result["node_info"]["network"] != chain or result["sync_info"]["catching_up"] is not False:
+        raise ValueError("wrong network or syncing")
+    return result["node_info"]["id"], int(result["sync_info"]["latest_block_height"])
+
+
+def check(args):
+    node, before = status(args.backend, args.chain)
+    time.sleep(args.interval)
+    current, after = status(args.backend, args.chain)
+    reference, tip = status(args.reference, args.chain)
+    if node != current or node == reference:
+        raise ValueError("need stable backend and independent reference")
+    if before < 1 or after <= before or abs(tip - after) > args.lag:
+        raise ValueError(f"height check failed {before} -> {after}, reference {tip}")
+    print(json.dumps(dict(node=node, height=after, reference=tip)))
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("chain")
+    parser.add_argument("backend")
+    parser.add_argument("reference")
+    parser.add_argument("--interval", type=float, default=15)
+    parser.add_argument("--lag", type=int, default=2)
+    try:
+        check(parser.parse_args())
+    except (OSError, ValueError, KeyError, TypeError) as exc:
+        raise SystemExit(str(exc))
