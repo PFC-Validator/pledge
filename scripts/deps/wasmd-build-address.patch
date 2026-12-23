@@ -44,3 +44,25 @@
  	}
  	return &types.QueryBuildAddressResponse{
  		Address: BuildContractAddressPredictable(codeHash, creator, salt, initMsg).String(),
+diff --git a/x/wasm/keeper/querier_test.go b/x/wasm/keeper/querier_test.go
+index 134576e..9ef232e 100644
+--- a/x/wasm/keeper/querier_test.go
++++ b/x/wasm/keeper/querier_test.go
+@@ -1167,7 +1167,7 @@ func TestQueryBuildAddress(t *testing.T) {
+ 				Salt:           "61",
+ 				InitArgs:       nil,
+ 			},
+-			expErr: fmt.Errorf("invalid code hash"),
++			expErr: fmt.Errorf("expected 32-byte hex code hash"),
+ 		},
+ 		"invalid creator address": {
+ 			src: &types.QueryBuildAddressRequest{
+@@ -1194,7 +1194,7 @@ func TestQueryBuildAddress(t *testing.T) {
+ 				Salt:           "",
+ 				InitArgs:       nil,
+ 			},
+-			expErr: status.Error(codes.InvalidArgument, "empty salt"),
++			expErr: status.Error(codes.InvalidArgument, "invalid salt length"),
+ 		},
+ 		"invalid init args": {
+ 			src: &types.QueryBuildAddressRequest{
