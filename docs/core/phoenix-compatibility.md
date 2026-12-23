@@ -94,3 +94,32 @@ The smoke test uses Node 22.4+ and checks the status transports, transaction
 hash, execution code, search and ordered event attributes. It sends no
 transactions. Run the Comet TestWalletStatus regression against the prepared
 dependency during the approved build phase. It also waits up to 30 seconds for a NewBlock subscription event.
+
+### Recovery at the upgrade boundary
+
+Before the halt, record the source chain, genesis identity, plan and height,
+a trusted block hash and corresponding application hash, software digests
+and each validator's last signed height, round and step. Preserve a verified
+pre-upgrade snapshot and recovery source separately from the working store.
+Never copy live signer material into rehearsal nodes.
+
+If migration or post-upgrade validation fails, remove affected writers,
+isolate the affected signer and preserve the store, WAL, logs and durable
+signing state. Determine the last canonical commit with independent peers.
+Do not run the old binary on a migrated database or rewind signing state.
+
+* Before any candidate block has been finalized, operators must agree on
+  the canonical boundary and the active on-chain plan. Reproduce recovery
+  on an isolated, unsigned copy from the verified pre-upgrade state. A
+  scheduled upgrade can halt the old binary again. A corrected upgrade
+  binary or a coordinated chain decision may be required.
+* Once candidate blocks are finalized, recover forward from a compatible
+  snapshot or replay the canonical transition with the approved binaries.
+  Never revert finalized history locally.
+
+Before enabling a signer, verify the original signer is fenced and reconcile
+its durable height, round and step with the restored node. If the signer
+is ahead, keep signing disabled and investigate WAL recovery and canonical
+catch-up. Restore writer admission only after peers agree on block history,
+the node progresses and the transaction and balance checks pass. Reconcile
+pending submissions by their original hashes before accepting replacements.

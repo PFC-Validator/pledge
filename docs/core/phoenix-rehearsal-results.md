@@ -90,3 +90,90 @@ begin events are empty, then reads end events separately. Check end-only
 blocks for double display before rollout. Count finalization events once
 when present, otherwise use the two legacy arrays. The deployed dashboard
 and historical backfill have not been verified.
+
+## Follow-up to the security handoff
+
+The reviewed PR head was `8227a472a63fd18d9eed6d1bf995edc3a0c37b24`.
+The writer fix and tests below are at `5894a18faa4356471285cd7cd71db63af0c2ed7e`.
+These were isolated checks on 23 December 2026. The existing Go 1.27.5
+development daemon reported VCS revision
+`bc580168fb37af64309029689279ae31e4cea898` with a clean source tree.
+Its SHA-256 was `309e30817698ca9a4c6e20370754109d809c23ab594aca70ed0f7498ee909fec`.
+It predates the wallet RPC override. No candidate was built here.
+
+### Writer selection and payment recovery
+
+The reviewed check-writer lines 17–26 accepted two independent loopback
+histories with chain ID writer-check-1. Each had its own validator and
+genesis. The tips both reached 7, although their block 2 hashes differed.
+The probe returned success. This is a routing correctness defect of moderate
+operational impact when a stale environment with a reused network ID is
+still available. A writer could submit to the wrong history. No production
+misrouting or consensus defect was observed.
+
+The corrected probe rejected the same setup at height 7. It compares the
+block hash at the lower observed tip with an independent trusted reference.
+If multiple environments share IDs, operators must still identify the
+correct reference out of band. The probe cannot protect against two
+misconfigured endpoints following the same wrong history.
+
+Run from the repository root with an existing test daemon and the installed
+0.36.2 tendermint-rpc package directory. The fixture signs one transfer
+using disposable keys. It binds only loopback ports.
+
+```sh
+python3 scripts/rehearsal/test_writer.py
+scripts/rehearsal/check-payment-recovery "$DAEMON" --legacy-rpc "$RPC_036"
+```
+
+All five admission tests passed. On the two-node fixture the writer and
+reference agreed at 15. One 13 uluna transfer passed CheckTx and committed
+at 17. The relay closed the connection without returning the response.
+The stopped writer was excluded. A direct query of the validator found
+the original hash
+`DD01F9C5EA97CC8B80F4AF5558BF3AD0D741AA86B8F15C0F28E097D549A7A0A5`.
+CosmJS 0.36.2 automatic selection reproduced the receipt decoding error
+for that committed transaction. After restart both nodes agreed at 30.
+The sender's sequence had advanced once, the recipient held 13 uluna,
+and the restarted writer returned the same successful hash. No replacement
+was signed. This exercises a reference recovery flow. The wallet and
+backend routing owners still need to demonstrate the same behavior in
+their actual clients and load balancers.
+
+### End-only events
+
+The recorded rotation block 8 had 14 events, including one end-block
+apply_cons_pubkey_rotation. A synthetic case kept only that event in
+both end_block_events and finalize_block_events and omitted begin_block_events.
+The check-block-events.cjs decoder comparison passed the original and
+synthetic cases with CosmJS 0.36.2, 0.37.0, 0.38.0 and 0.39.0.
+The original fixture SHA-256 was
+`6898e7d77755f6e750cae8a40df3867fe1cd35daafaee6f1c88a6e97ffed2679`.
+
+The separate Ping.pub source at `e0af7a805b68557ee3ef248fbe55c00cf3042186`,
+`src/modules/[chain]/block/[height].vue` lines 124–126 and 315–321,
+falls back to the finalization array when the begin array is empty and
+also renders the end array. Replaying those selection expressions on
+the synthetic case produced two entries for one event. This is a low
+impact display risk. It does not establish duplicate payments, duplicate
+alerts or a deployed UI failure. The explorer owner should select either
+the combined view or the two phase views, including end-only blocks.
+Production replay must still verify ordered identity and suppression of
+historical notifications.
+
+### Outstanding release checks
+
+- Run TestCommittedRateRecoversOnFollowingBlock after build approval. It
+  injects a failed refresh and checks both preservation of the previous
+  observation and resumption on the next block. Consumers must specify
+  their accepted age in blocks, reject absent or future observations and
+  reject quotes beyond that age. Verify actual alert delivery. No common
+  maximum age is assumed for unrelated consumers.
+- Record the final commit, toolchain, lockfile and patch hashes and native
+  artifact digest. Use an isolated checkout with freshly prepared overlays.
+  Run the Go suites, Comet status tests and transport checks on both native
+  and compatibility endpoints. Include rollback, reconnection and failover.
+- At cutover, refresh governance and IBC inventories and compare old and
+  new accounts, parameters, balances, escrow and signer heights on a fresh
+  Phoenix snapshot. Require operator agreement on load and latency limits.
+  Current dependency advisory reachability remains unassessed.
