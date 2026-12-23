@@ -4,6 +4,15 @@ Local observations on 23 December 2026. Upstream #39 at b759d14 is the developme
 
 ## Local verification
 
+The integrated application sweep passed all ten packages containing tests
+under `go test -p 3 -mod=readonly -count=1 ./app/...`. The separate
+liquid staking suite also passed. The four-chain TestPMF run on the
+same development image passed all nine subtests in 379.53 seconds.
+This covered multi-hop receipt, governance changes, both quota directions,
+destination error rollback, terminal timeout rollback and successful
+delivery after removal of limits. It ran on four development nodes.
+Only the two-chain test crossed the version boundary.
+
 | Issue | Observation | Remaining coverage |
 | --- | --- | --- |
 | #54 | Two migrations produced identical auth exports. Old numbers and sequences survived. Fresh IDs were 14, 15 and 16 in the combined fixture with a vesting donor. The deleted high-water mark survived export/import. Creation and indexing increased from 10,713 to 13,740 SDK gas. | Repeat against the final Phoenix snapshot. |
@@ -16,7 +25,7 @@ Local observations on 23 December 2026. Upstream #39 at b759d14 is the developme
 | #61 | The disposable validator scheduled rotation at 6 and switched at 8. Votes continued, misses stayed at zero, fee and cooldown applied, restart and guarded export/import passed. | Verify actual monitoring, explorer history and alerts. See [rotation](validator-rotation.md). |
 | #63–65 | Migrated sponsorship survived and expired. Authorization cleanup covered 401 simultaneous expirations. Signed height equality changed from success to code 30 at CheckTx and ReCheckTx. Timestamp equality gave code 42. | Live mempool and replacement clients. See [grant and timeout checks](../../scripts/rehearsal/grants-and-timeouts.md). |
 | #66 | All three Comet broadcast methods reject before mempool admission during sync. Local admission tests covered lag, stall and identity mismatch. | Rolling restart, state sync, backend failover and ambiguous submission reconciliation through actual clients. |
-| #67 | Pinned inventory and [two-chain upgrade](../../interchaintest/UPGRADE.md) passed. Delivery, refund, relayer restart, reverse transfer and escrow reconciled at the height 108 upgrade. | Deployed middleware, counterparties and relay matrix. |
+| #67 | Pinned inventory and [two-chain upgrade](../../interchaintest/UPGRADE.md) passed. Delivery, refund, relayer restart, reverse transfer and escrow reconciled at the height 108 upgrade. | Hooks, ICA, Wasm channels, live fee/payee data, counterparties and relay matrix. |
 | #69 | Candidate and reopened candidate matched all 62 hashes with 3,308 transactions each. Under concurrent development load the saturated candidate p95 was 418 ms, versus 389 ms for the control with refresh disabled. | These are in-process timings. Require matched network testing, production settings, IBC, disk restart and inclusion latency. See [benchmark](../../app/capacity/README.md). |
 
 ## Signing matrix
