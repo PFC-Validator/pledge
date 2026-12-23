@@ -85,6 +85,11 @@ def prepare(stage):
     for module, path, patches in modules:
         overlay(sources[module], stage / path)
         patch(stage / path, *patches)
+    # v11 retains the original trace protobuf only for migration. Expose the
+    # same generated type at its declared public path without registering it twice.
+    transfer = stage / "ibc11/modules/apps/transfer"
+    (transfer / "internal/types/denomtrace.pb.go").rename(transfer / "types/denomtrace.pb.go")
+    patch(stage / "ibc11", "ibc-v11-legacy-traces")
     fee = Path("modules/apps/29-fee")
     overlay(sources["github.com/cosmos/ibc-go/v8@v8.8.0"] / fee, stage / "ibc11" / fee)
     patch(stage / "ibc11" / fee, "ibc-fee-v8-sdk55")
