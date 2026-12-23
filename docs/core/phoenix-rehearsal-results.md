@@ -1,0 +1,44 @@
+# Phoenix v2.22.2 upgrade rehearsal results
+
+Local observations on 23 December 2026. Upstream #39 at b759d14 is the development base. The source baseline for the old daemon is Phoenix f139910. This is a pre-release record. Keep the public RC8 build on hold until the unresolved checks in [tracker #70](https://github.com/PFC-Validator/pledge/issues/70) have evidence.
+
+## Local verification
+
+| Issue | Observation | Remaining coverage |
+| --- | --- | --- |
+| #54 | Two migrations produced identical auth exports. Old numbers and sequences survived. Fresh IDs were 14, 15 and 16 in the combined fixture with a vesting donor. The deleted high-water mark survived export/import. Creation and indexing increased from 10,713 to 13,740 SDK gas. | Repeat against the final Phoenix snapshot. |
+| #55 | Fresh wallets signed three committed transactions each. See the matrix below. | Additional wallet, device, multisig, offline and custody combinations. |
+| #56 | A 3,000 uluna account carried 1,000 locked through upgrade, sent 500 and donated its locked amount. The remaining 1,500 was spendable. | External wallet and historical transaction rendering. |
+| #57 | Both contract query formats passed. At 32 delegations a live rate read cost 90,774 SDK gas, a committed read 1,075 and a refresh 94,524. | Check production contract gas budgets and acceptable age. |
+| #58, #68 | Keeper and gateway checks cover old and current paths, ordered hops, factory denoms, pagination, escrow, fixed and omitted init messages and malformed input. | Cold Station and Ping.pub clients, real route selection and deployment pipelines. |
+| #59, #62 | Both decoders matched transaction events and 13 block events at each of heights 67 and 70 in the first combined run. A recorded Pledge-2 block at 24327011 recovered 25 of 25 finalization events in the projected response. Single and duplicate proposal type URLs matched submitted order before and after upgrade. | Production dashboards, replay and backfill assessment. |
+| #60 | At Phoenix height 24332313 none of the four active or deposit proposals contained affected payloads. Legacy auth and staking updates failed execution, mint succeeded with omitted cap. Current full templates passed. | Refresh the pending queue and use the [updated templates](governance-params.md). |
+| #61 | The disposable validator scheduled rotation at 6 and switched at 8. Votes continued, misses stayed at zero, fee and cooldown applied, restart and guarded export/import passed. | Verify actual monitoring, explorer history and alerts. See [rotation](validator-rotation.md). |
+| #63–65 | Migrated sponsorship survived and expired. Authorization cleanup covered 401 simultaneous expirations. Signed height equality changed from success to code 30 at CheckTx and ReCheckTx. Timestamp equality gave code 42. | Live mempool and replacement clients. See [grant and timeout checks](../../scripts/rehearsal/grants-and-timeouts.md). |
+| #66 | All three Comet broadcast methods reject before mempool admission during sync. Local admission tests covered lag, stall and identity mismatch. | Rolling restart, state sync, backend failover and ambiguous submission reconciliation through actual clients. |
+| #67 | Pinned channel and packet inventory completed. | [Two-chain upgrade](../../interchaintest/UPGRADE.md), deployed middleware and relay matrix. |
+| #69 | Candidate and reopened candidate matched all 62 hashes with 3,308 transactions each. Under concurrent development load the saturated candidate p95 was 418 ms, versus 389 ms for the control with refresh disabled. | These are in-process timings. Require matched network testing, production settings, IBC, disk restart and inclusion latency. See [benchmark](../../app/capacity/README.md). |
+
+## Signing matrix
+
+On a disposable chain upgraded at height 46, each fresh account signed a bank send, a Wasm execution and a second bank send. The daemon independently verified account number and final sequence 3. The patch validating malformed BuildAddress requests was added after this first signing run.
+
+| Client | Account | Mode | Result |
+| --- | --- | --- | --- |
+| terrad | Legacy ID 9 | CLI default | Passed before and after upgrade |
+| terrad | Fresh ID 14 | CLI default | Passed including restart |
+| CosmJS 0.38.1 | Fresh ID 17 | Direct | Passed |
+| CosmJS 0.38.1 | Fresh ID 18 | Amino | Passed |
+| CosmJS 0.39.0 | Fresh ID 19 | Direct | Passed |
+| CosmJS 0.39.0 | Fresh | Amino | Untested, Wasm Amino package absent from this installation |
+| Station, Terra.js, Feather.js, Pledge Wallet, Keplr, Leap, hardware and custody | Legacy and fresh | Supported modes | Untested |
+
+See the [compatibility guide](phoenix-compatibility.md) for reproduction, routing, writer readiness and replay. Use decimal strings or bigint for full uint64 values. The small IDs in the table do not prove lossless high-ID signing. Offline Direct and Amino round trips with 0.39.0 preserved 0, 2^53−1, 2^53+1 and 2^64−1. With 0.38.1 the last two values lost precision as JavaScript numbers. Reject unsafe conversions before invoking a signer.
+
+## Restart admission
+
+In a combined run with fee sponsorship the validator returned the correct account number and sequence through auth queries immediately after restart. A subsequent bank send failed signature verification with account number 0. SDK BaseApp initializes CheckTx with an empty header and the signature decorator uses account number zero at height zero. Commit installs the new header. Require the node to leave sync and advance a block before admitting writes. This operational guard belongs in backend selection. A direct RPC client can still encounter this window.
+
+A second run using the merged changes at 7c5176b and this readiness check upgraded at height 60. The existing ID remained 9, new CLI accounts received 15–17 and the three signing combinations in the matrix received 18–20. All nine CosmJS transactions committed. The migrated grant succeeded before expiry and the expired grant was denied without consuming sequence. The second sponsor succeeded. Both decoders returned 13 events each at heights 80 and 82.
+
+In the first fee sponsorship run, both CosmJS versions decoded 13 finalization events on Phoenix at heights 13 and 15 using the modern decoder. At heights 81 and 84 on the upgraded daemon, the modern and legacy decoders both returned 13 events and identical transaction event arrays.

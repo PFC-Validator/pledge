@@ -8,7 +8,12 @@ Run from the prepared source tree. Use one trusted node_modules directory per in
 
 ```sh
 scripts/rehearsal/check-core-upgrade "$PHOENIX" build/terrad \
-  --events "$OUTPUT" --cosmjs "$MODULES_038" --cosmjs "$MODULES_039"
+  --grants --events "$OUTPUT" --cosmjs "$MODULES_038" --cosmjs "$MODULES_039"
+node scripts/rehearsal/check-account-encoding.cjs "$MODULES_038" "$MODULES_039"
+for file in "$OUTPUT"/baseline-*.json; do
+  node scripts/rehearsal/check-block-events.cjs --phoenix "$file" \
+    "$MODULES_038/@cosmjs/tendermint-rpc" "$MODULES_039/@cosmjs/tendermint-rpc"
+done
 for file in "$OUTPUT"/candidate-*.json; do
   node scripts/rehearsal/check-block-events.cjs "$file" \
     "$MODULES_038/@cosmjs/tendermint-rpc" "$MODULES_039/@cosmjs/tendermint-rpc"

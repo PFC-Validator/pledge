@@ -387,7 +387,13 @@ with tempfile.TemporaryDirectory() as tmp:
         steps = query(new, "liquidstaking", "epoch")["last_report"]["steps"]
         assert [s["step"] for s in steps] == ["settle", "retarget", "close", "plan"] and all(s.get("ok") for s in steps), steps
     with node(new) as wait:
-        wait(lambda: request("status"))
+        # BaseApp initializes CheckTx with an empty header on restart.
+        # Verify writer readiness before sending, even if reads already work.
+        initial = int(wait(lambda: request("status"))["sync_info"]["latest_block_height"])
+        def ready():
+            sync = request("status")["sync_info"]
+            return not sync["catching_up"] and int(sync["latest_block_height"]) > initial
+        wait(ready)
         assert account_identity(new, wallets["fresh1"]) == (first_id, 2)
         broadcast(new, wait, "bank", "send", "fresh1", wallets["fresh3"], "1uluna", signer="fresh1")
         assert account_identity(new, wallets["fresh1"]) == (first_id, 3)
