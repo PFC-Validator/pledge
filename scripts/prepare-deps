@@ -57,6 +57,13 @@ def prepare(stage):
     terra50 = sources["github.com/phoenix-directive/cosmos-sdk@v0.50.15-terra.0"]
     api53 = sources["cosmossdk.io/api@v0.9.2"]
     overlay(sources["github.com/cosmos/cosmos-sdk@v0.55.2"], sdk)
+    # Terra's pinned v0.53 fork carries Phoenix's donation wire types and
+    # handler. Keep upstream 0.55 account creation, CLI and service wiring
+    # except for the additions in sdk-vesting-donation.patch.
+    for subpath in ("proto/cosmos/vesting/v1beta1/tx.proto",
+                    "x/auth/vesting/types/tx.pb.go", "x/auth/vesting/types/msgs.go",
+                    "x/auth/vesting/types/expected_keepers.go", "x/auth/vesting/msg_server.go"):
+        overlay(terra53 / subpath, sdk / subpath)
     for subpath in ("x/params", "x/crisis", "baseapp/params_legacy.go"):
         overlay(terra53 / subpath, sdk / subpath)
     for module in ("bank", "distribution", "gov", "staking"):
@@ -69,6 +76,7 @@ def prepare(stage):
     # The second patch gives x/liquidstaking's delegator account instant
     # redelegation and bills it in Slash for stake it moved away.
     patch(sdk, "terra-sdk55-legacy", "sdk-v0.55.2-module-stake")
+    patch(sdk, "sdk-vesting-donation")
     subprocess.run(["go", "mod", "edit", "-replace=cosmossdk.io/api=./terra-api"],
                    cwd=sdk, env=ENV, check=True)
 

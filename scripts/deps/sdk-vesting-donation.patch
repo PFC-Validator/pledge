@@ -1,0 +1,114 @@
+diff --git a/x/auth/vesting/client/cli/tx.go b/x/auth/vesting/client/cli/tx.go
+index 37166fd..6921583 100644
+--- a/x/auth/vesting/client/cli/tx.go
++++ b/x/auth/vesting/client/cli/tx.go
+@@ -34,6 +34,7 @@ func GetTxCmd(ac address.Codec) *cobra.Command {
+ 	}
+ 
+ 	txCmd.AddCommand(
++		NewMsgDonateAllVestingTokensCmd(),
+ 		NewMsgCreateVestingAccountCmd(ac),
+ 		NewMsgCreatePermanentLockedAccountCmd(ac),
+ 		NewMsgCreatePeriodicVestingAccountCmd(ac),
+@@ -213,3 +214,23 @@ func NewMsgCreatePeriodicVestingAccountCmd(ac address.Codec) *cobra.Command {
+ 
+ 	return cmd
+ }
++
++// NewMsgDonateAllVestingTokensCmd donates the signer's remaining vesting coins.
++func NewMsgDonateAllVestingTokensCmd() *cobra.Command {
++	cmd := &cobra.Command{
++		Use:   "donate-all-vesting-tokens",
++		Short: "Donate all remaining vesting tokens to the community pool",
++		Long:  "Donate all unvested coins and convert the signer to a base account. Nonzero delegations, unbondings and redelegations must be cleared first.",
++		Args:  cobra.NoArgs,
++		RunE: func(cmd *cobra.Command, _ []string) error {
++			clientCtx, err := client.GetClientTxContext(cmd)
++			if err != nil {
++				return err
++			}
++			msg := types.NewMsgDonateAllVestingTokens(clientCtx.GetFromAddress())
++			return tx.GenerateOrBroadcastTxCLI(clientCtx, cmd.Flags(), msg)
++		},
++	}
++	flags.AddTxFlagsToCmd(cmd)
++	return cmd
++}
+diff --git a/x/auth/vesting/module.go b/x/auth/vesting/module.go
+index eaa0254..77abbf9 100644
+--- a/x/auth/vesting/module.go
++++ b/x/auth/vesting/module.go
+@@ -79,6 +79,14 @@ type AppModule struct {
+ 
+ 	accountKeeper keeper.AccountKeeper
+ 	bankKeeper    types.BankKeeper
++	distrKeeper   types.DistrKeeper
++	stakingKeeper types.StakingKeeper
++}
++
++// WithDonationKeepers supplies the keepers used by Terra's vesting donation.
++func (am AppModule) WithDonationKeepers(dk types.DistrKeeper, sk types.StakingKeeper) AppModule {
++	am.distrKeeper, am.stakingKeeper = dk, sk
++	return am
+ }
+ 
+ func NewAppModule(ak keeper.AccountKeeper, bk types.BankKeeper) AppModule {
+@@ -97,7 +105,7 @@ func (am AppModule) IsAppModule() {}
+ 
+ // RegisterServices registers module services.
+ func (am AppModule) RegisterServices(registrar grpc.ServiceRegistrar) error {
+-	types.RegisterMsgServer(registrar, NewMsgServerImpl(am.accountKeeper, am.bankKeeper))
++	types.RegisterMsgServer(registrar, newMsgServer(am.accountKeeper, am.bankKeeper, am.distrKeeper, am.stakingKeeper))
+ 	return nil
+ }
+ 
+diff --git a/x/auth/vesting/msg_server.go b/x/auth/vesting/msg_server.go
+index afb549a..e7988c6 100644
+--- a/x/auth/vesting/msg_server.go
++++ b/x/auth/vesting/msg_server.go
+@@ -26,7 +26,11 @@ type msgServer struct {
+ 
+ // NewMsgServerImpl returns an implementation of the vesting MsgServer interface,
+ // wrapping the corresponding AccountKeeper and BankKeeper.
+-func NewMsgServerImpl(k keeper.AccountKeeper, bk types.BankKeeper, dk types.DistrKeeper, sk types.StakingKeeper) types.MsgServer {
++func NewMsgServerImpl(k keeper.AccountKeeper, bk types.BankKeeper) types.MsgServer {
++	return newMsgServer(k, bk, nil, nil)
++}
++
++func newMsgServer(k keeper.AccountKeeper, bk types.BankKeeper, dk types.DistrKeeper, sk types.StakingKeeper) types.MsgServer {
+ 	return &msgServer{AccountKeeper: k, BankKeeper: bk, DistrKeeper: dk, StakingKeeper: sk}
+ }
+ 
+@@ -243,7 +247,12 @@ func validateAmount(amount sdk.Coins) error {
+ }
+ 
+ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgDonateAllVestingTokens) (*types.MsgDonateAllVestingTokensResponse, error) {
+-	ctx := sdk.UnwrapSDKContext(goCtx)
++	if s.DistrKeeper == nil || s.StakingKeeper == nil {
++		return nil, sdkerrors.ErrNotSupported.Wrap("vesting donation is not configured")
++	}
++	// Discard dust cleanup and account conversion if any later check or
++	// community-pool transfer fails, including in nested message handlers.
++	ctx, commit := sdk.UnwrapSDKContext(goCtx).CacheContext()
+ 
+ 	ak := s.AccountKeeper
+ 	dk := s.DistrKeeper
+@@ -328,5 +337,6 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
+ 		return nil, err
+ 	}
+ 
++	commit()
+ 	return &types.MsgDonateAllVestingTokensResponse{}, nil
+ }
+diff --git a/x/auth/vesting/types/codec.go b/x/auth/vesting/types/codec.go
+index e90f2a1..72cf96b 100644
+--- a/x/auth/vesting/types/codec.go
++++ b/x/auth/vesting/types/codec.go
+@@ -19,6 +19,7 @@ func RegisterLegacyAminoCodec(cdc *codec.LegacyAmino) {
+ 	cdc.RegisterConcrete(&DelayedVestingAccount{}, "cosmos-sdk/DelayedVestingAccount", nil)
+ 	cdc.RegisterConcrete(&PeriodicVestingAccount{}, "cosmos-sdk/PeriodicVestingAccount", nil)
+ 	cdc.RegisterConcrete(&PermanentLockedAccount{}, "cosmos-sdk/PermanentLockedAccount", nil)
++	legacy.RegisterAminoMsg(cdc, &MsgDonateAllVestingTokens{}, "cosmos-sdk/MsgDonateAllVestingTokens")
+ 	legacy.RegisterAminoMsg(cdc, &MsgCreateVestingAccount{}, "cosmos-sdk/MsgCreateVestingAccount")
+ 	legacy.RegisterAminoMsg(cdc, &MsgCreatePermanentLockedAccount{}, "cosmos-sdk/MsgCreatePermLockedAccount")
+ 	legacy.RegisterAminoMsg(cdc, &MsgCreatePeriodicVestingAccount{}, "cosmos-sdk/MsgCreatePeriodVestAccount")
