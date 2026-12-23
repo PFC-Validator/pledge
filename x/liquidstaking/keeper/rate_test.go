@@ -50,6 +50,37 @@ func (f *fixture) rateReader(code []byte, pin bool) func(sdk.Context, string, bo
 	}
 }
 
+func TestCommittedRateRecoversOnFollowingBlock(t *testing.T) {
+	f := newFixture(t, 1, 10*luna, nil)
+	f.activate(1)
+	q := keeper.NewQueryServerImpl(f.k)
+	read := func() *types.QueryCommittedExchangeRateResponse {
+		t.Helper()
+		r, err := q.CommittedExchangeRate(f.ctx, &types.QueryCommittedExchangeRateRequest{})
+		require.NoError(t, err)
+		return r
+	}
+	f.k.RefreshCommittedExchangeRate(f.ctx)
+	before := read()
+	f.endBlock(time.Minute)
+	f.mustDeposit(f.users[0], 10*luna)
+	failedHeight := f.ctx.BlockHeight()
+	f.k.RefreshCommittedExchangeRate(f.ctx.WithGasMeter(storetypes.NewGasMeter(1)))
+	require.Less(t, before.Height, failedHeight)
+	require.Equal(t, before, read())
+
+	// No second attempt in the failed block. Simulate the next app end block.
+	f.endBlock(time.Minute)
+	require.Equal(t, before, read())
+	f.k.RefreshCommittedExchangeRate(f.ctx)
+	recovered := read()
+	require.Equal(t, failedHeight+1, recovered.Height)
+	live, err := q.ExchangeRate(f.ctx, &types.QueryExchangeRateRequest{})
+	require.NoError(t, err)
+	require.NotEqual(t, before.Rate, recovered.Rate)
+	require.Equal(t, live.Rate, recovered.Rate)
+}
+
 func TestExchangeRateLifecycle(t *testing.T) {
 	f := newFixture(t, 1, 10*luna, nil)
 	q := keeper.NewQueryServerImpl(f.k)
