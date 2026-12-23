@@ -37,7 +37,8 @@ func TestIBCUpgrade(t *testing.T) {
 	spec := func(id string) *ict.ChainSpec {
 		cfg := config
 		cfg.ChainID = id
-		cfg.Images = []ibc.DockerImage{{Repository: "ghcr.io/pfc-developer/heighliner/terra", Version: "v2.22.2", UIDGID: "1000:1000"}}
+		// interchaintest reserves the tag "local" to skip registry pulls.
+		cfg.Images = []ibc.DockerImage{{Repository: "pledge-phoenix-ibc-fixture", Version: "local", UIDGID: "1000:1000"}}
 		params := append([]cosmos.GenesisKV{}, defaultGenesisKV...)
 		params = append(params, cosmos.GenesisKV{Key: "app_state.gov.params.voting_period", Value: "40s"}, cosmos.GenesisKV{Key: "app_state.gov.params.expedited_voting_period", Value: "5s"})
 		cfg.ModifyGenesis = cosmos.ModifyGenesis(params)
