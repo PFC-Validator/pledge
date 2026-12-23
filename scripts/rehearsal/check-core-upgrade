@@ -20,10 +20,11 @@ args.add_argument("candidate", type=Path)
 args.add_argument("--contract", type=Path, help="wasmd queue.wasm fixture (defaults to the candidate source tree)")
 args.add_argument("--cosmjs", type=Path, action="append", default=[],
                   help="trusted node_modules path for disposable Direct and optional Wasm Amino tests")
+args.add_argument("--grants", action="store_true", help="exercise migrated fee sponsorship through expiry after restart")
 options = args.parse_args()
 old, new = options.baseline.resolve(), options.candidate.resolve()
 chain = "pledgeway-m1-scheduled-fixture"
-height = 46
+height = 60 if options.grants else 46
 contract = options.contract or Path(__file__).resolve().parents[2] / ".deps/wasmd/x/wasm/keeper/testdata/queue.wasm"
 code_checksum = hashlib.sha256(contract.read_bytes()).hexdigest()
 
@@ -184,6 +185,9 @@ with tempfile.TemporaryDirectory() as tmp:
     for name in ("legacy", "fresh1", "fresh2", "fresh3"):
         cli(old, "keys", "add", name, "--keyring-backend", "test", "--output", "json")
         wallets[name] = cli(old, "keys", "show", name, "-a", "--keyring-backend", "test")
+    if options.grants:
+        cli(old, "keys", "add", "sponsor", "--keyring-backend", "test", "--output", "json")
+        sponsor = cli(old, "keys", "show", "sponsor", "-a", "--keyring-backend", "test")
     cli(old, "genesis", "add-genesis-account", account, "300000000uluna")
     cli(old, "keys", "add", "donor", "--keyring-backend", "test", "--output", "json")
     donor = cli(old, "keys", "show", "donor", "-a", "--keyring-backend", "test")
@@ -233,6 +237,12 @@ with tempfile.TemporaryDirectory() as tmp:
         broadcast(old, wait, "bank", "send", "legacy", account, "1uluna", signer="legacy")
         legacy_id, seq = account_identity(old, wallets["legacy"])
         assert seq == 1
+        if options.grants:
+            broadcast(old, wait, "bank", "send", "v", sponsor, "100000uluna")
+            expires = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(time.time() + 155))
+            for recipient in (wallets["legacy"], sponsor):
+                broadcast(old, wait, "feegrant", "grant", "v", recipient, "--expiration", expires)
+            broadcast(old, wait, "feegrant", "grant", "sponsor", wallets["legacy"], signer="sponsor")
         denom = f"factory/{account}/upgrade-test"
         broadcast(old, wait, "tokenfactory", "create-denom", "upgrade-test")
         broadcast(old, wait, "tokenfactory", "mint", f"1000000000{denom}")
@@ -279,7 +289,12 @@ with tempfile.TemporaryDirectory() as tmp:
         assert int(query(new, "upgrade", "applied", "v2.23")["height"]) == height
         assert account_identity(new, account) == before_upgrade
         assert account_identity(new, wallets["legacy"]) == (legacy_id, 1)
-        broadcast(new, wait, "bank", "send", "legacy", account, "1uluna", signer="legacy")
+        sponsor_flags = ()
+        if options.grants:
+            module_versions = query(new, "upgrade", "module-versions", "feegrant")["module_versions"]
+            assert len(module_versions) == 1 and int(module_versions[0]["version"]) == 3, module_versions
+            sponsor_flags = ("--fees", "3uluna", "--fee-granter", account)
+        broadcast(new, wait, "bank", "send", "legacy", account, "1uluna", *sponsor_flags, signer="legacy")
         assert account_identity(new, wallets["legacy"]) == (legacy_id, 2)
         for name in ("fresh1", "fresh2"):
             broadcast(new, wait, "bank", "send", "v", wallets[name], "100000uluna")
@@ -415,11 +430,21 @@ with tempfile.TemporaryDirectory() as tmp:
                         if client.poll() is None:
                             client.kill()
         assert query(new, "wasm", "contract-state", "smart", address, '{"sum":{}}')["data"] == {"sum": 12 + len(signatures)}
+        if options.grants:
+            # Expiry is processed by EndBlock. Both grants share a deadline.
+            wait(lambda: not query(new, "feegrant", "grants-by-granter", account).get("allowances"))
+            broadcast(new, wait, "bank", "send", "legacy", account, "1uluna", *sponsor_flags,
+                      signer="legacy", expected_error="does not allow to pay fees")
+            assert account_identity(new, wallets["legacy"]) == (legacy_id, 2)
+            broadcast(new, wait, "bank", "send", "legacy", account, "1uluna",
+                      "--fees", "3uluna", "--fee-granter", sponsor, signer="legacy")
+            assert account_identity(new, wallets["legacy"]) == (legacy_id, 3)
         print(
             json.dumps(
                 {
                     "cosmjs_signatures": signatures,
                     "baseline_version": baseline_version,
+                    "feegrant_v3_expiry_checked": options.grants,
                     "legacy_account_id": legacy_id,
                     "fresh_account_ids": [first_id, first_id + 1, third_id],
                     "fresh_signer_final_sequence": 3,
