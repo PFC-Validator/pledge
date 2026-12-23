@@ -53,7 +53,10 @@ func checkVestingDonation(t *testing.T, chain *app.TerraApp, parent sdk.Context,
 			case "insufficient funds":
 				original = 30_000
 			case "staked":
-				require.NoError(t, sk.SetDelegation(ctx, stakingtypes.NewDelegation(donor.String(), val.String(), math.LegacyOneDec())))
+				v, err := sk.GetValidator(ctx, val)
+				require.NoError(t, err)
+				_, err = sk.Delegate(ctx, donor, math.NewInt(100), stakingtypes.Unbonded, v, true)
+				require.NoError(t, err)
 			case "unbonding":
 				require.NoError(t, sk.SetUnbondingDelegation(ctx, stakingtypes.UnbondingDelegation{DelegatorAddress: donor.String(), ValidatorAddress: val.String()}))
 			case "redelegating":

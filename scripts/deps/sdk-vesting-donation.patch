@@ -63,7 +63,7 @@ index eaa0254..77abbf9 100644
  }
  
 diff --git a/x/auth/vesting/msg_server.go b/x/auth/vesting/msg_server.go
-index afb549a..e7988c6 100644
+index afb549a..f0f19ec 100644
 --- a/x/auth/vesting/msg_server.go
 +++ b/x/auth/vesting/msg_server.go
 @@ -26,7 +26,11 @@ type msgServer struct {
@@ -93,7 +93,36 @@ index afb549a..e7988c6 100644
  
  	ak := s.AccountKeeper
  	dk := s.DistrKeeper
-@@ -328,5 +337,6 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
+@@ -269,12 +278,9 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
+ 		if err != nil {
+ 			return nil, err
+ 		}
+-		validator, err := sk.GetValidator(ctx, validatorAddr)
+-		if err != nil {
+-			return nil, err
+-		}
+-		// Try to delete the dust delegation
+-		_, removedTokens, err := sk.RemoveValidatorTokensAndShares(ctx, validator, delegation.Shares)
++		// Use Unbond so the staking hooks run. Deleting the delegation directly
++		// would leave its x/distribution starting info and reference behind.
++		removedTokens, err := sk.Unbond(ctx, from, validatorAddr, delegation.Shares)
+ 		if err != nil {
+ 			return nil, err
+ 		}
+@@ -282,12 +288,6 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
+ 		if !removedTokens.IsZero() {
+ 			return nil, sdkerrors.ErrInvalidRequest.Wrapf("account %s has a non-zero staking entry", msg.FromAddress)
+ 		}
+-
+-		// Remove the dust delegation shares from the validator
+-		err = sk.RemoveDelegation(ctx, delegation)
+-		if err != nil {
+-			return nil, err
+-		}
+ 	}
+ 
+ 	// check whether an account has any other type of staking entries
+@@ -328,5 +328,6 @@ func (s msgServer) DonateAllVestingTokens(goCtx context.Context, msg *types.MsgD
  		return nil, err
  	}
  
@@ -112,3 +141,16 @@ index e90f2a1..72cf96b 100644
  	legacy.RegisterAminoMsg(cdc, &MsgCreateVestingAccount{}, "cosmos-sdk/MsgCreateVestingAccount")
  	legacy.RegisterAminoMsg(cdc, &MsgCreatePermanentLockedAccount{}, "cosmos-sdk/MsgCreatePermLockedAccount")
  	legacy.RegisterAminoMsg(cdc, &MsgCreatePeriodicVestingAccount{}, "cosmos-sdk/MsgCreatePeriodVestAccount")
+diff --git a/x/auth/vesting/types/expected_keepers.go b/x/auth/vesting/types/expected_keepers.go
+index 261d9a9..3dcd310 100644
+--- a/x/auth/vesting/types/expected_keepers.go
++++ b/x/auth/vesting/types/expected_keepers.go
+@@ -30,7 +30,5 @@ type StakingKeeper interface {
+ 	GetUnbondingDelegations(ctx context.Context, delegator sdk.AccAddress, maxRetrieve uint16) (unbondingDelegations []stakingtypes.UnbondingDelegation, err error)
+ 	GetRedelegations(ctx context.Context, delegator sdk.AccAddress, maxRetrieve uint16) (redelegations []stakingtypes.Redelegation, err error)
+ 
+-	RemoveValidatorTokensAndShares(ctx context.Context, validator stakingtypes.Validator, sharesToRemove math.LegacyDec) (valOut stakingtypes.Validator, removedTokens math.Int, err error)
+-	GetValidator(ctx context.Context, addr sdk.ValAddress) (validator stakingtypes.Validator, err error)
+-	RemoveDelegation(ctx context.Context, delegation stakingtypes.Delegation) error
++	Unbond(ctx context.Context, delAddr sdk.AccAddress, valAddr sdk.ValAddress, shares math.LegacyDec) (amount math.Int, err error)
+ }
