@@ -663,14 +663,19 @@ class Rehearsal:
         self.caught_up([self.client])
         killed, resumed = found["restart"]["killed_at_height"], found["restart"]["resumed_at_height"]
         paid = next(s["height"] for s in found["steps"] if s["tx_hash"] == found["restart"]["unread_tx"])
-        missed = []
+        # The others either make a block without its vote, or it was to propose
+        # the next one, and they give that round up and begin another.
+        missed, given_up = [], []
         for height in range(killed, resumed + 1):
-            commit = self.first.call("commit", height=height)["signed_header"]["commit"]["signatures"]
-            if not any(s["validator_address"] == self.client.address and s["block_id_flag"] == 2 for s in commit):
+            commit = self.first.call("commit", height=height)["signed_header"]["commit"]
+            if not any(s["validator_address"] == self.client.address and s["block_id_flag"] == 2 for s in commit["signatures"]):
                 missed.append(height)
-        check("The others made blocks while it was down", len(missed) > 0)
+            if commit["round"] > 0:
+                given_up.append(height)
+        check("The others went on without it while it was down", len(missed + given_up) > 0)
         evidence["faults"].append(dict(fault=f"{self.client.name} killed after the advance was sent and before its result was read", power=self.client.power,
-                                       payment_height=paid, killed_at_height=killed, resumed_at_height=resumed, blocks_without_its_vote=missed))
+                                       payment_height=paid, killed_at_height=killed, resumed_at_height=resumed, blocks_without_its_vote=missed,
+                                       heights_with_a_second_round=given_up))
 
     def open_desk(self):
         """A vault that pays nobody whom the wallet list names."""
