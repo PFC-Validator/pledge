@@ -1,0 +1,154 @@
+syntax = "proto3";
+package pledge.topics.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/topics/v1/topics.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/topics/types";
+
+// Msg is the topics transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateTopic opens a log.
+  rpc CreateTopic(MsgCreateTopic) returns (MsgCreateTopicResponse);
+  // UpdateTopic replaces a topic's access rules and retention.
+  rpc UpdateTopic(MsgUpdateTopic) returns (MsgUpdateTopicResponse);
+  // PublishEvent adds a fact.
+  rpc PublishEvent(MsgPublishEvent) returns (MsgPublishEventResponse);
+  // Enqueue adds a command.
+  rpc Enqueue(MsgEnqueue) returns (MsgEnqueueResponse);
+  // Execute runs a pending command.
+  rpc Execute(MsgExecute) returns (MsgExecuteResponse);
+  // CancelCommand ends a pending command.
+  rpc CancelCommand(MsgCancelCommand) returns (MsgCancelCommandResponse);
+  // ExpireCommand ends a command past its deadline. Anyone may.
+  rpc ExpireCommand(MsgExpireCommand) returns (MsgExpireCommandResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateTopic is signed by the namespace owner.
+message MsgCreateTopic {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "topics/MsgCreateTopic";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // topic carries the settings. Owner, sequences and version are assigned.
+  Topic topic = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgCreateTopicResponse is the response to MsgCreateTopic.
+message MsgCreateTopicResponse {}
+
+// MsgUpdateTopic is signed by the topic owner. Visibility cannot change.
+message MsgUpdateTopic {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "topics/MsgUpdateTopic";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Topic topic = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateTopicResponse is the response to MsgUpdateTopic.
+message MsgUpdateTopicResponse {
+  uint64 policy_version = 1;
+}
+
+// MsgPublishEvent is signed by a publisher.
+message MsgPublishEvent {
+  option (cosmos.msg.v1.signer) = "publisher";
+  option (amino.name) = "topics/MsgPublishEvent";
+
+  string publisher = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string topic = 3;
+  string schema = 4;
+  bytes payload = 5;
+  // commitment is required on a restricted topic, where payload is empty.
+  bytes commitment = 6;
+}
+
+// MsgPublishEventResponse is the response to MsgPublishEvent.
+message MsgPublishEventResponse {
+  uint64 sequence = 1;
+}
+
+// MsgEnqueue is signed by a publisher. The command ID is also its operation
+// ID. A command's body is public on every topic, because the chain runs it.
+message MsgEnqueue {
+  option (cosmos.msg.v1.signer) = "publisher";
+  option (amino.name) = "topics/MsgEnqueue";
+
+  string publisher = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string topic = 2;
+  string command_id = 3;
+  string handler = 4;
+  uint32 handler_version = 5;
+  bytes body = 6;
+  pledge.common.v1.Deadline deadline = 7 [(gogoproto.nullable) = false];
+}
+
+// MsgEnqueueResponse is the response to MsgEnqueue.
+message MsgEnqueueResponse {
+  uint64 sequence = 1;
+  bool existing = 2;
+}
+
+// MsgExecute is signed by an executor. The transaction succeeds even when the
+// command is rejected or stays pending: read the returned command.
+message MsgExecute {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "topics/MsgExecute";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string topic = 2;
+  string command_id = 3;
+}
+
+// MsgExecuteResponse is the response to MsgExecute.
+message MsgExecuteResponse {
+  Command command = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgCancelCommand is signed by the command's publisher or the topic owner.
+message MsgCancelCommand {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "topics/MsgCancelCommand";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string topic = 2;
+  string command_id = 3;
+}
+
+// MsgCancelCommandResponse is the response to MsgCancelCommand.
+message MsgCancelCommandResponse {}
+
+// MsgExpireCommand ends an expired command.
+message MsgExpireCommand {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "topics/MsgExpireCommand";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string topic = 2;
+  string command_id = 3;
+}
+
+// MsgExpireCommandResponse is the response to MsgExpireCommand.
+message MsgExpireCommandResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "topics/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

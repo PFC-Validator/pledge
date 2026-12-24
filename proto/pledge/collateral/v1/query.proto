@@ -1,0 +1,121 @@
+syntax = "proto3";
+package pledge.collateral.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/collateral/v1/collateral.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/collateral/types";
+
+// Query is the collateral query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/params";
+  }
+  // Vault answers from committed state.
+  rpc Vault(QueryVaultRequest) returns (QueryVaultResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/vault";
+  }
+  // Available answers from committed state.
+  rpc Available(QueryAvailableRequest) returns (QueryAvailableResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/available";
+  }
+  // Reservation answers from committed state.
+  rpc Reservation(QueryReservationRequest) returns (QueryReservationResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/reservation";
+  }
+  // Reservations answers from committed state.
+  rpc Reservations(QueryReservationsRequest) returns (QueryReservationsResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/reservations";
+  }
+  // Unmatched answers from committed state.
+  rpc Unmatched(QueryUnmatchedRequest) returns (QueryUnmatchedResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/unmatched";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryVaultRequest is the request of Query/Vault.
+message QueryVaultRequest {
+  string id = 1;
+}
+
+// QueryVaultResponse is the response of Query/Vault.
+message QueryVaultResponse {
+  Vault vault = 1 [(gogoproto.nullable) = false];
+  repeated Ledger ledgers = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryAvailableRequest is the request of Query/Available.
+message QueryAvailableRequest {
+  string vault = 1;
+  string denom = 2;
+}
+
+// QueryAvailableResponse is the response of Query/Available.
+message QueryAvailableResponse {
+  string available = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string credited = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserved = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QueryReservationRequest is the request of Query/Reservation.
+message QueryReservationRequest {
+  string id = 1;
+}
+
+// QueryReservationResponse is the response of Query/Reservation.
+message QueryReservationResponse {
+  Reservation reservation = 1 [(gogoproto.nullable) = false];
+  repeated Claim claims = 2 [(gogoproto.nullable) = false];
+  repeated ConsumeReceipt receipts = 3 [(gogoproto.nullable) = false];
+}
+
+// QueryReservationsRequest is the request of Query/Reservations.
+message QueryReservationsRequest {
+  string vault = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReservationsResponse is the response of Query/Reservations.
+message QueryReservationsResponse {
+  repeated Reservation reservations = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryUnmatchedRequest is the request of Query/Unmatched.
+message QueryUnmatchedRequest {
+  string denom = 1;
+}
+
+// QueryUnmatchedResponse is the response of Query/Unmatched.
+message QueryUnmatchedResponse {
+  string unmatched = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}

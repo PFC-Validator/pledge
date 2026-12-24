@@ -1,0 +1,143 @@
+syntax = "proto3";
+package pledge.collateral.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/collateral/types";
+
+// Backend tells where a vault's funds are held.
+enum Backend {
+  BACKEND_UNSPECIFIED = 0;
+  // BACKEND_ESCROW keeps funds in the module account.
+  BACKEND_ESCROW = 1;
+  // BACKEND_HOLD leaves funds in the owner's account under a hold.
+  BACKEND_HOLD = 2;
+}
+
+// Vault is a controlled inventory of approved assets.
+message Vault {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // funders may deposit. The owner always may.
+  repeated string funders = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // handlers may consume reservations, such as "obligations.fund".
+  repeated string handlers = 4;
+  repeated string denoms = 5;
+  Backend backend = 6;
+  int64 created_height = 7;
+}
+
+// Ledger is one asset of one vault. Available is credited minus reserved.
+message Ledger {
+  string vault = 1;
+  string denom = 2;
+  string credited = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserved = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// ReservationState is the state of a reservation.
+enum ReservationState {
+  RESERVATION_STATE_UNSPECIFIED = 0;
+  RESERVATION_STATE_ACTIVE = 1;
+  RESERVATION_STATE_CONSUMED = 2;
+  RESERVATION_STATE_RELEASED = 3;
+  RESERVATION_STATE_EXPIRED = 4;
+  // RESERVATION_STATE_REPLACED means another reservation took it over.
+  RESERVATION_STATE_REPLACED = 5;
+}
+
+// Reservation sets funds aside for one beneficiary and one purpose. Its
+// terms never change.
+message Reservation {
+  // id is "namespace/name", in the vault's namespace.
+  string id = 1;
+  string vault = 2;
+  string denom = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string remaining = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string beneficiary = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // purpose is the obligation or guarantee the funds are for.
+  string purpose = 7;
+  // handler is the only code that may consume the reservation.
+  string handler = 8;
+  pledge.common.v1.Deadline expires = 9 [(gogoproto.nullable) = false];
+  bool allow_partial = 10;
+  ReservationState state = 11;
+  int64 created_height = 12;
+  int64 closed_height = 13;
+  string replaced_by = 14;
+}
+
+// ClaimState is the state of a guarantee claim.
+enum ClaimState {
+  CLAIM_STATE_UNSPECIFIED = 0;
+  // CLAIM_STATE_OPEN blocks release and expiry of the reservation.
+  CLAIM_STATE_OPEN = 1;
+  CLAIM_STATE_PAID = 2;
+  CLAIM_STATE_WITHDRAWN = 3;
+  CLAIM_STATE_REJECTED = 4;
+}
+
+// Claim is a beneficiary's call on a guarantee reservation, one whose handler
+// is "collateral.guarantee".
+message Claim {
+  string reservation = 1;
+  string claim_id = 2;
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  ClaimState state = 4;
+  int64 opened_height = 5;
+  int64 closed_height = 6;
+  string reason = 7;
+}
+
+// ConsumeReceipt is the kept result of one consumption.
+message ConsumeReceipt {
+  string reservation = 1;
+  string operation = 2;
+  string recipient = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string denom = 5;
+  pledge.common.v1.EffectRef effect = 6 [(gogoproto.nullable) = false];
+}
+
+// GuaranteePayload is the intent payload for handler "collateral.guarantee".
+// The vault owner is the principal and pays an open claim.
+message GuaranteePayload {
+  string reservation = 1;
+  string claim_id = 2;
+  string beneficiary = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// Params bound the module's storage.
+message Params {
+  uint32 max_list_length = 1;
+  uint32 max_id_length = 2;
+  uint32 max_page_size = 3;
+}

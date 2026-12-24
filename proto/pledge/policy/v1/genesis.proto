@@ -1,0 +1,24 @@
+syntax = "proto3";
+package pledge.policy.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/policy/v1/policy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/policy/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Namespace namespaces = 2 [(gogoproto.nullable) = false];
+  // rules holds every scope's current and past versions.
+  repeated Rules rules = 3 [(gogoproto.nullable) = false];
+  repeated Pause pauses = 4 [(gogoproto.nullable) = false];
+  repeated BlockedWallet blocked_wallets = 5 [(gogoproto.nullable) = false];
+  repeated Beneficiary beneficiaries = 6 [(gogoproto.nullable) = false];
+  repeated PendingChange changes = 7 [(gogoproto.nullable) = false];
+  uint64 next_change_id = 8;
+  repeated Feed feeds = 9 [(gogoproto.nullable) = false];
+  repeated FeedEntry feed_entries = 10 [(gogoproto.nullable) = false];
+  repeated BudgetState budgets = 11 [(gogoproto.nullable) = false];
+  repeated BudgetHold budget_holds = 12 [(gogoproto.nullable) = false];
+}

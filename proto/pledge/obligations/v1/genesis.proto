@@ -1,0 +1,40 @@
+syntax = "proto3";
+package pledge.obligations.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/obligations/v1/obligations.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/obligations/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Obligation obligations = 2 [(gogoproto.nullable) = false];
+  repeated TierPayment tier_payments = 3 [(gogoproto.nullable) = false];
+  repeated JournalEntry entries = 4 [(gogoproto.nullable) = false];
+  repeated SourceUse source_uses = 5 [(gogoproto.nullable) = false];
+  repeated Transfer transfers = 6 [(gogoproto.nullable) = false];
+  repeated Exception exceptions = 7 [(gogoproto.nullable) = false];
+  uint64 next_exception_id = 8;
+  repeated pledge.common.v1.OperationRecord operations = 9 [(gogoproto.nullable) = false];
+  repeated OpenFunding open_fundings = 10 [(gogoproto.nullable) = false];
+}
+
+// TierPayment is what one tier of one obligation has been paid.
+message TierPayment {
+  string obligation = 1;
+  uint32 tier = 2;
+  string paid = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// OpenFunding is a live funding intent that keeps a reservation in place.
+message OpenFunding {
+  string reservation = 1;
+  string intent_id = 2;
+}

@@ -1,0 +1,219 @@
+syntax = "proto3";
+package pledge.collateral.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/collateral/v1/collateral.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/collateral/types";
+
+// Msg is the collateral transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateVault opens an empty vault.
+  rpc CreateVault(MsgCreateVault) returns (MsgCreateVaultResponse);
+  // Deposit moves funds into a vault.
+  rpc Deposit(MsgDeposit) returns (MsgDepositResponse);
+  // Withdraw takes available funds out.
+  rpc Withdraw(MsgWithdraw) returns (MsgWithdrawResponse);
+  // Reserve sets available funds aside for a beneficiary.
+  rpc Reserve(MsgReserve) returns (MsgReserveResponse);
+  // Release returns a reservation's remainder to the vault.
+  rpc Release(MsgRelease) returns (MsgReleaseResponse);
+  // Expire does the same after the deadline. Anyone may.
+  rpc Expire(MsgExpire) returns (MsgExpireResponse);
+  // ReplaceReservation swaps one reservation for another at once.
+  rpc ReplaceReservation(MsgReplaceReservation) returns (MsgReplaceReservationResponse);
+  // OpenClaim calls on a guarantee.
+  rpc OpenClaim(MsgOpenClaim) returns (MsgOpenClaimResponse);
+  // CloseClaim withdraws or rejects an open claim.
+  rpc CloseClaim(MsgCloseClaim) returns (MsgCloseClaimResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateVault is signed by the vault owner, who also owns the namespace.
+message MsgCreateVault {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "collateral/MsgCreateVault";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  repeated string funders = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  repeated string handlers = 4;
+  repeated string denoms = 5;
+  Backend backend = 6;
+}
+
+// MsgCreateVaultResponse is the response to MsgCreateVault.
+message MsgCreateVaultResponse {}
+
+// MsgDeposit is signed by the owner or a funder.
+message MsgDeposit {
+  option (cosmos.msg.v1.signer) = "depositor";
+  option (amino.name) = "collateral/MsgDeposit";
+
+  string depositor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string vault = 3;
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgDepositResponse is the response to MsgDeposit.
+message MsgDepositResponse {
+  string available = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdraw is signed by the owner, or by a principal the vault's policy
+// grants "collateral.withdraw".
+message MsgWithdraw {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "collateral/MsgWithdraw";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string vault = 3;
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+  string recipient = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgWithdrawResponse is the response to MsgWithdraw.
+message MsgWithdrawResponse {
+  string available = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgReserve is signed by the owner, or by a principal the vault's policy
+// grants "collateral.reserve".
+message MsgReserve {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "collateral/MsgReserve";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string vault = 3;
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+  string beneficiary = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string purpose = 6;
+  string handler = 7;
+  pledge.common.v1.Deadline expires = 8 [(gogoproto.nullable) = false];
+  bool allow_partial = 9;
+}
+
+// MsgReserveResponse is the response to MsgReserve.
+message MsgReserveResponse {}
+
+// MsgRelease is signed by the vault owner.
+message MsgRelease {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "collateral/MsgRelease";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string reservation = 2;
+}
+
+// MsgReleaseResponse is the response to MsgRelease.
+message MsgReleaseResponse {
+  string released = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgExpire closes a reservation past its deadline.
+message MsgExpire {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "collateral/MsgExpire";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string reservation = 2;
+}
+
+// MsgExpireResponse is the response to MsgExpire.
+message MsgExpireResponse {
+  string released = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgReplaceReservation is signed by the vault owner.
+message MsgReplaceReservation {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "collateral/MsgReplaceReservation";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string reservation = 2;
+  string new_id = 3;
+  string beneficiary = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string purpose = 5;
+  pledge.common.v1.Deadline expires = 6 [(gogoproto.nullable) = false];
+  // amount is the new amount. It cannot fall below what open claims need.
+  string amount = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgReplaceReservationResponse is the response to MsgReplaceReservation.
+message MsgReplaceReservationResponse {}
+
+// MsgOpenClaim is signed by the reservation's beneficiary.
+message MsgOpenClaim {
+  option (cosmos.msg.v1.signer) = "beneficiary";
+  option (amino.name) = "collateral/MsgOpenClaim";
+
+  string beneficiary = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string reservation = 2;
+  string claim_id = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgOpenClaimResponse is the response to MsgOpenClaim.
+message MsgOpenClaimResponse {}
+
+// MsgCloseClaim is signed by the beneficiary to withdraw, or by the namespace
+// owner to reject.
+message MsgCloseClaim {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "collateral/MsgCloseClaim";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string reservation = 2;
+  string claim_id = 3;
+  string reason = 4;
+}
+
+// MsgCloseClaimResponse is the response to MsgCloseClaim.
+message MsgCloseClaimResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "collateral/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

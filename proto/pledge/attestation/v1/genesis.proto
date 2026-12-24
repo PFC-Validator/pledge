@@ -1,0 +1,15 @@
+syntax = "proto3";
+package pledge.attestation.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/attestation/v1/attestation.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/attestation/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Issuer issuers = 2 [(gogoproto.nullable) = false];
+  repeated IssuerKey keys = 3 [(gogoproto.nullable) = false];
+  repeated Attestation attestations = 4 [(gogoproto.nullable) = false];
+}

@@ -1,0 +1,119 @@
+syntax = "proto3";
+package pledge.attestation.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/attestation/v1/attestation.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/attestation/types";
+
+// Query is the attestation query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/params";
+  }
+  // Issuer answers from committed state.
+  rpc Issuer(QueryIssuerRequest) returns (QueryIssuerResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/issuer";
+  }
+  // Attestation answers from committed state.
+  rpc Attestation(QueryAttestationRequest) returns (QueryAttestationResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/attestation";
+  }
+  // AttestationBySource answers from committed state.
+  rpc AttestationBySource(QueryAttestationBySourceRequest) returns (QueryAttestationBySourceResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/attestation_by_source";
+  }
+  // VerifyAt answers from committed state.
+  rpc VerifyAt(QueryVerifyAtRequest) returns (QueryVerifyAtResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/verify_at";
+  }
+  // AttestationsBySubject answers from committed state.
+  rpc AttestationsBySubject(QueryAttestationsBySubjectRequest) returns (QueryAttestationsBySubjectResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/attestations_by_subject";
+  }
+  // SigningBytes answers from committed state.
+  rpc SigningBytes(QuerySigningBytesRequest) returns (QuerySigningBytesResponse) {
+    option (google.api.http).get = "/pledge/attestation/v1/signing_bytes";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryIssuerRequest is the request of Query/Issuer.
+message QueryIssuerRequest {
+  string id = 1;
+}
+
+// QueryIssuerResponse is the response of Query/Issuer.
+message QueryIssuerResponse {
+  Issuer issuer = 1 [(gogoproto.nullable) = false];
+  repeated IssuerKey keys = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryAttestationRequest is the request of Query/Attestation.
+message QueryAttestationRequest {
+  string id = 1;
+}
+
+// QueryAttestationResponse is the response of Query/Attestation.
+message QueryAttestationResponse {
+  Attestation attestation = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryAttestationBySourceRequest is the request of Query/AttestationBySource.
+message QueryAttestationBySourceRequest {
+  string issuer = 1;
+  string family = 2;
+  string source_record_id = 3;
+}
+
+// QueryAttestationBySourceResponse is the response of Query/AttestationBySource.
+message QueryAttestationBySourceResponse {
+  Attestation attestation = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryVerifyAtRequest is the request of Query/VerifyAt.
+message QueryVerifyAtRequest {
+  string id = 1;
+  int64 height = 2;
+}
+
+// QueryVerifyAtResponse is the response of Query/VerifyAt.
+message QueryVerifyAtResponse {
+  Attestation attestation = 1 [(gogoproto.nullable) = false];
+  Verification verification = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryAttestationsBySubjectRequest is the request of Query/AttestationsBySubject.
+message QueryAttestationsBySubjectRequest {
+  string audience = 1;
+  string subject = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryAttestationsBySubjectResponse is the response of Query/AttestationsBySubject.
+message QueryAttestationsBySubjectResponse {
+  repeated Attestation attestations = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QuerySigningBytesRequest is the request of Query/SigningBytes.
+message QuerySigningBytesRequest {
+  Statement statement = 1 [(gogoproto.nullable) = false];
+}
+
+// QuerySigningBytesResponse is the response of Query/SigningBytes.
+message QuerySigningBytesResponse {
+  bytes signing_bytes = 1;
+  string id = 2;
+}

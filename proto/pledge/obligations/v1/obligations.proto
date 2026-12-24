@@ -1,0 +1,318 @@
+syntax = "proto3";
+package pledge.obligations.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/obligations/types";
+
+// Tier is one step of a waterfall. Tiers are paid in order.
+message Tier {
+  string recipient = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // bps is a share of the cleared amount. At most one of bps and fixed is
+  // set. The last tier sets neither and takes the rest.
+  uint32 bps = 2;
+  string fixed = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string label = 4;
+}
+
+// Terms are what the buyer approves and nobody can change afterwards.
+message Terms {
+  string supplier = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string funder = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string servicer = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // resolver decides disputes and adjustments.
+  string resolver = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // buyer_issuer and servicer_issuer are x/attestation issuer IDs.
+  string buyer_issuer = 5;
+  string servicer_issuer = 6;
+  // currency and face describe the claim, such as "USD" in millionths.
+  string currency = 7;
+  string face = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // settlement_denom and advance are the on-chain asset and the payout.
+  string settlement_denom = 9;
+  string advance = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 due_unix_time = 11;
+  // terms_hash is the SHA-256 of the private agreement.
+  bytes terms_hash = 12;
+  uint32 waterfall_version = 13;
+  repeated Tier waterfall = 14 [(gogoproto.nullable) = false];
+  // same_unit says one unit of currency settles as one base unit of the
+  // denom. Otherwise each collection needs a conversion attestation.
+  bool same_unit = 15;
+}
+
+// ObligationState is the state of an obligation.
+enum ObligationState {
+  OBLIGATION_STATE_UNSPECIFIED = 0;
+  OBLIGATION_STATE_PROPOSED = 1;
+  OBLIGATION_STATE_APPROVED = 2;
+  OBLIGATION_STATE_FUNDED = 3;
+  OBLIGATION_STATE_CLOSED = 4;
+  OBLIGATION_STATE_CANCELLED = 5;
+}
+
+// Obligation is one claim with its running totals.
+message Obligation {
+  // id is "namespace/name".
+  string id = 1;
+  string opened_by = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // commitment is the SHA-256 of the canonical terms.
+  bytes commitment = 4;
+  ObligationState state = 5;
+  string approval = 6;
+  // funding is the committed supplier payment.
+  pledge.common.v1.EffectRef funding = 7;
+  // cleared is in currency units. The next two are in the settlement denom.
+  string cleared = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string collected = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string remitted = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // adjusted lowers, or raises when negative, the face still to collect.
+  string adjusted = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 open_exceptions = 12;
+  uint64 next_entry = 13;
+  int64 opened_height = 14;
+  int64 closed_height = 15;
+}
+
+// TierBalance is what one tier is owed and has been paid.
+message TierBalance {
+  uint32 tier = 1;
+  string recipient = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string due = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string paid = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// EntryKind is what a journal entry records.
+enum EntryKind {
+  ENTRY_KIND_UNSPECIFIED = 0;
+  ENTRY_KIND_OPENED = 1;
+  ENTRY_KIND_APPROVED = 2;
+  ENTRY_KIND_FUNDED = 3;
+  ENTRY_KIND_COLLECTED = 4;
+  ENTRY_KIND_REMITTED = 5;
+  ENTRY_KIND_EXCEPTION = 6;
+  ENTRY_KIND_RESOLVED = 7;
+  ENTRY_KIND_ADJUSTED = 8;
+  ENTRY_KIND_CLOSED = 9;
+  ENTRY_KIND_CANCELLED = 10;
+  // ENTRY_KIND_REVERSED compensates an earlier entry, which stays.
+  ENTRY_KIND_REVERSED = 11;
+}
+
+// JournalEntry is one posting. Entries are only ever added.
+message JournalEntry {
+  string obligation = 1;
+  uint64 sequence = 2;
+  EntryKind kind = 3;
+  // unit is a currency or a denom. amount may be negative for reversals.
+  string unit = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // party is the economic recipient, when there is one.
+  string party = 6;
+  // reference is the attestation, transfer, exception or entry behind it.
+  string reference = 7;
+  pledge.common.v1.EffectRef effect = 8;
+  string note = 9;
+  int64 height = 10;
+}
+
+// Allocation assigns part of a receipt or transfer to an obligation.
+message Allocation {
+  string obligation = 1;
+  // amount is in the source's own unit.
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // settlement_amount is in the settlement denom. It is set only for a
+  // collection whose obligation needs a conversion.
+  string settlement_amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // conversion is the attestation of the conversion, when one is needed.
+  string conversion = 4;
+  // tier is the waterfall tier a transfer pays. Unused for collections.
+  uint32 tier = 5;
+}
+
+// SourceUse is how much of a receipt or transfer has been allocated.
+message SourceUse {
+  // source is an attestation ID or a transfer ID.
+  string source = 1;
+  string unit = 2;
+  string total = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string allocated = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated Allocation allocations = 5 [(gogoproto.nullable) = false];
+  // superseded marks a receipt that was revoked or corrected.
+  bool superseded = 6;
+}
+
+// Transfer is a payment this module's keeper made and can vouch for.
+message Transfer {
+  string id = 1;
+  string payer = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string beneficiary = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+  pledge.common.v1.EffectRef effect = 5 [(gogoproto.nullable) = false];
+}
+
+// ExceptionState is the state of an exception.
+enum ExceptionState {
+  EXCEPTION_STATE_UNSPECIFIED = 0;
+  EXCEPTION_STATE_OPEN = 1;
+  EXCEPTION_STATE_RESOLVED = 2;
+}
+
+// Exception blocks closure until the resolver settles it.
+message Exception {
+  uint64 id = 1;
+  string obligation = 2;
+  // kind is one of: approval_revoked, receipt_revoked, receipt_corrected,
+  // dispute.
+  string kind = 3;
+  string reference = 4;
+  string opened_by = 5;
+  string reason = 6;
+  ExceptionState state = 7;
+  int64 opened_height = 8;
+  int64 resolved_height = 9;
+  string resolution = 10;
+}
+
+// BuyerApproval is the claim of schema "pledge.buyer_approval/1". The
+// statement's subject is the obligation ID.
+message BuyerApproval {
+  string obligation = 1;
+  // commitment is the obligation's commitment, which covers every term.
+  bytes commitment = 2;
+  string supplier = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string settlement_denom = 4;
+  string face = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string advance = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// ClearedReceipt is the claim of schema "pledge.cleared_receipt/1". The
+// statement's source_record_id is the bank's or servicer's own receipt ID.
+message ClearedReceipt {
+  string currency = 1;
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// ConversionRecord is the claim of schema "pledge.conversion/1".
+message ConversionRecord {
+  string currency = 1;
+  string currency_amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string denom = 3;
+  // denom_amount is after fees.
+  string denom_amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// FundPayload is the intent payload for handler "obligations.fund". The
+// principal is the obligation's funder.
+message FundPayload {
+  string obligation = 1;
+  string vault = 2;
+  string reservation = 3;
+  string supplier = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string denom = 5;
+  string amount = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // approval is the attestation ID of the buyer's approval.
+  string approval = 7;
+}
+
+// Params bound storage and set the servicing fee.
+message Params {
+  uint32 max_waterfall_tiers = 1;
+  uint32 max_allocations = 2;
+  uint32 max_id_length = 3;
+  uint32 max_note_length = 4;
+  uint32 max_page_size = 5;
+  // servicing_fee_bps is the share of cleared funds that a new obligation's
+  // waterfall must pay servicing_fee_recipient first. Zero turns it off.
+  uint32 servicing_fee_bps = 6;
+  string servicing_fee_recipient = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}

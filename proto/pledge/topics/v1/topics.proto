@@ -1,0 +1,128 @@
+syntax = "proto3";
+package pledge.topics.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/topics/types";
+
+// Visibility tells what a topic puts on the chain.
+enum Visibility {
+  VISIBILITY_UNSPECIFIED = 0;
+  // VISIBILITY_PUBLIC stores payloads in clear.
+  VISIBILITY_PUBLIC = 1;
+  // VISIBILITY_RESTRICTED stores only a commitment. Participants, timing and
+  // sizes stay visible.
+  VISIBILITY_RESTRICTED = 2;
+}
+
+// Topic is an ordered log with its own access rules. A denied account is
+// refused even when it is also allowed.
+message Topic {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Visibility visibility = 3;
+  repeated string publishers = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  repeated string executors = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  repeated string denied = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // schemas lists what may be published, as "name/version".
+  repeated string schemas = 7;
+  // handlers lists the command handlers the topic may call.
+  repeated string handlers = 8;
+  // archive tells a consumer where pruned entries can be read.
+  string archive = 9;
+  // retain_entries keeps at least the latest entries. Zero keeps them all.
+  uint64 retain_entries = 10;
+  uint64 next_sequence = 11;
+  // first_sequence is the earliest entry still stored.
+  uint64 first_sequence = 12;
+  uint64 policy_version = 13;
+}
+
+// EntryKind is what an entry is.
+enum EntryKind {
+  ENTRY_KIND_UNSPECIFIED = 0;
+  ENTRY_KIND_EVENT = 1;
+  ENTRY_KIND_COMMAND = 2;
+  // ENTRY_KIND_RESULT reports a command's final result.
+  ENTRY_KIND_RESULT = 3;
+}
+
+// Entry is one committed record. Sequences start at 1 and have no holes.
+message Entry {
+  string topic = 1;
+  uint64 sequence = 2;
+  EntryKind kind = 3;
+  string publisher = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string schema = 5;
+  // payload is empty on a restricted topic.
+  bytes payload = 6;
+  // commitment is the SHA-256 of the payload, or on a restricted topic of a
+  // 32-byte secret salt followed by the payload.
+  bytes commitment = 7;
+  string command_id = 8;
+  int64 height = 9;
+  int64 unix_time = 10;
+}
+
+// CommandState is the state of a command.
+enum CommandState {
+  COMMAND_STATE_UNSPECIFIED = 0;
+  COMMAND_STATE_PENDING = 1;
+  COMMAND_STATE_SUCCEEDED = 2;
+  // COMMAND_STATE_REJECTED means the handler refused for good.
+  COMMAND_STATE_REJECTED = 3;
+  COMMAND_STATE_CANCELLED = 4;
+  COMMAND_STATE_EXPIRED = 5;
+}
+
+// Attempt is one try that left a command pending.
+message Attempt {
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 2;
+  string reason = 3;
+}
+
+// Command is requested work and its durable result.
+message Command {
+  string topic = 1;
+  // command_id is chosen by the publisher and is unique in the topic.
+  string command_id = 2;
+  string publisher = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // digest is the SHA-256 of the canonical enqueue request.
+  bytes digest = 4;
+  string handler = 5;
+  uint32 handler_version = 6;
+  bytes body = 7;
+  pledge.common.v1.Deadline deadline = 8 [(gogoproto.nullable) = false];
+  uint64 sequence = 9;
+  CommandState state = 10;
+  repeated pledge.common.v1.EffectRef effects = 11 [(gogoproto.nullable) = false];
+  // reason explains a rejection.
+  string reason = 12;
+  uint32 attempts = 13;
+  // last_attempt is the latest try that left the command pending.
+  Attempt last_attempt = 14;
+  int64 resolved_height = 15;
+  uint64 result_sequence = 16;
+}
+
+// TestCommand is the body for handler "topics.test", which only counts. It is
+// registered on test networks and moves no money.
+message TestCommand {
+  string key = 1;
+  // outcome is one of: succeed, reject, retry.
+  string outcome = 2;
+}
+
+// Params bound the module's storage.
+message Params {
+  uint32 max_payload_bytes = 1;
+  uint32 max_id_length = 2;
+  uint32 max_list_length = 3;
+  uint32 max_page_size = 4;
+  // prune_per_block bounds how many old entries a block removes.
+  uint32 prune_per_block = 5;
+}

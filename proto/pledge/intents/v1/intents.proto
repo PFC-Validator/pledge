@@ -1,0 +1,129 @@
+syntax = "proto3";
+package pledge.intents.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/intents/types";
+
+// FillRule tells how an intent's quantity may be used.
+enum FillRule {
+  FILL_RULE_UNSPECIFIED = 0;
+  // FILL_RULE_EXACT allows one fill of the whole quantity.
+  FILL_RULE_EXACT = 1;
+  // FILL_RULE_PARTIAL allows fills until the quantity is used up.
+  FILL_RULE_PARTIAL = 2;
+}
+
+// IntentType is one immutable version of an intent a namespace publishes.
+message IntentType {
+  // name is "namespace/name".
+  string name = 1;
+  uint32 version = 2;
+  // schema is the payload's published definition, such as a proto file.
+  string schema = 3;
+  // schema_hash is the SHA-256 of schema. It is assigned.
+  bytes schema_hash = 4;
+  // handler names the registered code that judges and performs a fill.
+  string handler = 5;
+  FillRule fill_rule = 6;
+  string publisher = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 registered_height = 8;
+  // deprecated stops new intents. Existing ones keep their handler.
+  bool deprecated = 9;
+}
+
+// IntentDoc is what a principal signs. See the signing rules in x/pledgeway:
+// domain "pledge.intents.v1.IntentDoc".
+message IntentDoc {
+  string chain_id = 1;
+  string type = 2;
+  uint32 type_version = 3;
+  // schema_hash pins the published schema.
+  bytes schema_hash = 4;
+  string principal = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // nonce is unique for the principal.
+  string nonce = 6;
+  // not_before_unix_time is the first time a fill may run. Zero means now.
+  int64 not_before_unix_time = 7;
+  pledge.common.v1.Deadline deadline = 8 [(gogoproto.nullable) = false];
+  string denom = 9;
+  // quantity is the most the principal authorizes, in base units.
+  string quantity = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // payload is the typed payload the schema defines.
+  bytes payload = 11;
+  // executors may fill the intent. Empty lets anyone.
+  repeated string executors = 12 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// IntentState is the state of an intent.
+enum IntentState {
+  INTENT_STATE_UNSPECIFIED = 0;
+  INTENT_STATE_OPEN = 1;
+  INTENT_STATE_PARTIALLY_FILLED = 2;
+  INTENT_STATE_FILLED = 3;
+  INTENT_STATE_CANCELLED = 4;
+  INTENT_STATE_EXPIRED = 5;
+}
+
+// Intent is an accepted instruction and what is left of it.
+message Intent {
+  // id is the lower-case hex SHA-256 of the signing bytes.
+  string id = 1;
+  IntentDoc doc = 2 [(gogoproto.nullable) = false];
+  string remaining = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  IntentState state = 4;
+  int64 opened_height = 5;
+  int64 closed_height = 6;
+}
+
+// Fill is one committed use of an intent.
+message Fill {
+  string intent_id = 1;
+  // fill_id is chosen by the executor and is unique for the intent.
+  string fill_id = 2;
+  string executor = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string quantity = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated pledge.common.v1.EffectRef effects = 5 [(gogoproto.nullable) = false];
+  int64 height = 6;
+}
+
+// FillCommand is the body of an x/topics command for handler "intents.fill".
+message FillCommand {
+  string intent_id = 1;
+  string fill_id = 2;
+  string quantity = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// NoncePair records a used nonce.
+message UsedNonce {
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string nonce = 2;
+  string intent_id = 3;
+}
+
+// Params bound the module's storage.
+message Params {
+  uint32 max_payload_bytes = 1;
+  uint32 max_schema_bytes = 2;
+  uint32 max_id_length = 3;
+  uint32 max_list_length = 4;
+  uint32 max_page_size = 5;
+}

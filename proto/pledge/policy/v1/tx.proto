@@ -1,0 +1,228 @@
+syntax = "proto3";
+package pledge.policy.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/policy/v1/policy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/policy/types";
+
+// Msg is the policy transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateNamespace takes an unused name.
+  rpc CreateNamespace(MsgCreateNamespace) returns (MsgCreateNamespaceResponse);
+  // TransferNamespace gives a namespace to another owner.
+  rpc TransferNamespace(MsgTransferNamespace) returns (MsgTransferNamespaceResponse);
+  // SetRules creates a scope's first rules or tightens existing ones.
+  rpc SetRules(MsgSetRules) returns (MsgSetRulesResponse);
+  // Pause stops outbound actions at once.
+  rpc Pause(MsgPause) returns (MsgPauseResponse);
+  // BlockWallet freezes a source or blocks a destination at once.
+  rpc BlockWallet(MsgBlockWallet) returns (MsgBlockWalletResponse);
+  // AddBeneficiary starts a beneficiary's cooldown.
+  rpc AddBeneficiary(MsgAddBeneficiary) returns (MsgAddBeneficiaryResponse);
+  // RemoveBeneficiary removes a beneficiary at once.
+  rpc RemoveBeneficiary(MsgRemoveBeneficiary) returns (MsgRemoveBeneficiaryResponse);
+  // RequestRelaxation asks to loosen rules, resume or unblock.
+  rpc RequestRelaxation(MsgRequestRelaxation) returns (MsgRequestRelaxationResponse);
+  // ApproveRelaxation adds a recovery member's approval and applies the
+  // change once the quorum and the delay are both met.
+  rpc ApproveRelaxation(MsgApproveRelaxation) returns (MsgApproveRelaxationResponse);
+  // CancelPendingChange drops a requested relaxation.
+  rpc CancelPendingChange(MsgCancelPendingChange) returns (MsgCancelPendingChangeResponse);
+  // CreateFeed registers a wallet feed.
+  rpc CreateFeed(MsgCreateFeed) returns (MsgCreateFeedResponse);
+  // PublishFeed updates a wallet feed and refreshes it.
+  rpc PublishFeed(MsgPublishFeed) returns (MsgPublishFeedResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateNamespace takes an unused name.
+message MsgCreateNamespace {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "policy/MsgCreateNamespace";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string name = 2;
+}
+
+// MsgCreateNamespaceResponse is the response to MsgCreateNamespace.
+message MsgCreateNamespaceResponse {}
+
+// MsgTransferNamespace gives a namespace to another owner.
+message MsgTransferNamespace {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "policy/MsgTransferNamespace";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string name = 2;
+  string new_owner = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgTransferNamespaceResponse is the response to MsgTransferNamespace.
+message MsgTransferNamespaceResponse {}
+
+// MsgSetRules creates or tightens rules. For a new scope the signer must own
+// the namespace, or be governance for "*". Later it must be the scope's admin.
+message MsgSetRules {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgSetRules";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // rules carries the complete new rules. Version and height are assigned.
+  Rules rules = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgSetRulesResponse is the response to MsgSetRules.
+message MsgSetRulesResponse {
+  uint64 version = 1;
+}
+
+// MsgPause stops an action. The signer is the scope's guardian or admin.
+message MsgPause {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgPause";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  string action = 3;
+  string reason = 4;
+}
+
+// MsgPauseResponse is the response to MsgPause.
+message MsgPauseResponse {}
+
+// MsgBlockWallet blocks a wallet. The signer is the guardian or admin.
+message MsgBlockWallet {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgBlockWallet";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  string address = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Direction direction = 4;
+  string reason = 5;
+  int64 review_unix_time = 6;
+}
+
+// MsgBlockWalletResponse is the response to MsgBlockWallet.
+message MsgBlockWalletResponse {}
+
+// MsgAddBeneficiary starts a cooldown. The signer is the scope's admin.
+message MsgAddBeneficiary {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgAddBeneficiary";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  string address = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgAddBeneficiaryResponse is the response to MsgAddBeneficiary.
+message MsgAddBeneficiaryResponse {
+  int64 eligible_height = 1;
+}
+
+// MsgRemoveBeneficiary removes a beneficiary. Admin or guardian.
+message MsgRemoveBeneficiary {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgRemoveBeneficiary";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  string address = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgRemoveBeneficiaryResponse is the response to MsgRemoveBeneficiary.
+message MsgRemoveBeneficiaryResponse {}
+
+// MsgRequestRelaxation is signed by the admin or a recovery member.
+message MsgRequestRelaxation {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgRequestRelaxation";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  Relaxation relaxation = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgRequestRelaxationResponse is the response to MsgRequestRelaxation.
+message MsgRequestRelaxationResponse {
+  uint64 change_id = 1;
+  int64 eligible_height = 2;
+}
+
+// MsgApproveRelaxation is signed by a recovery member. Sent again after the
+// delay, it applies a change that already has its quorum.
+message MsgApproveRelaxation {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgApproveRelaxation";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 change_id = 2;
+}
+
+// MsgApproveRelaxationResponse is the response to MsgApproveRelaxation.
+message MsgApproveRelaxationResponse {
+  bool applied = 1;
+}
+
+// MsgCancelPendingChange is signed by the admin, guardian or a recovery
+// member.
+message MsgCancelPendingChange {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgCancelPendingChange";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 change_id = 2;
+}
+
+// MsgCancelPendingChangeResponse is the response to MsgCancelPendingChange.
+message MsgCancelPendingChangeResponse {}
+
+// MsgCreateFeed registers a feed. The signer owns the feed's namespace.
+message MsgCreateFeed {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "policy/MsgCreateFeed";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string publisher = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 stale_after_blocks = 4;
+}
+
+// MsgCreateFeedResponse is the response to MsgCreateFeed.
+message MsgCreateFeedResponse {}
+
+// MsgPublishFeed changes entries. An empty update only refreshes the feed.
+message MsgPublishFeed {
+  option (cosmos.msg.v1.signer) = "publisher";
+  option (amino.name) = "policy/MsgPublishFeed";
+
+  string publisher = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  // sequence must be one more than the feed's current sequence.
+  uint64 sequence = 3;
+  repeated FeedEntry upserts = 4 [(gogoproto.nullable) = false];
+  repeated string removals = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgPublishFeedResponse is the response to MsgPublishFeed.
+message MsgPublishFeedResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "policy/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}
