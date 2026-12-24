@@ -33,6 +33,10 @@ func (g GenesisState) Validate() error {
 		if m.CreatedHeight < 0 || m.LastBatchHeight < 0 || (m.LastBatch == 0) != (m.LastPrice == 0) || m.LastPrice > MaxPrice {
 			return invalid("market %s is not in a possible state", m.Id)
 		}
+		if m.SequenceHeight < 0 || m.PriorSequence > m.LastSequence || m.LastSequence > 0 && m.PriorSequence == m.LastSequence ||
+			m.RunSequence > m.LastSequence || m.RunSequence > 0 && m.LastBatch == 0 {
+			return invalid("the sequences of market %s do not fit together", m.Id)
+		}
 		markets[m.Id] = m
 	}
 	orders := make(map[string]*Order, len(g.Orders))
@@ -96,6 +100,7 @@ func (o Order) validate(m Market) error {
 		o.Sequence == 0 || o.Sequence > m.LastSequence || o.Filled > o.Terms.Lots || o.Revision == 0 ||
 		(o.State == OrderState_ORDER_STATE_FILLED) != (o.Left() == 0) || o.IsOpen() != (o.ClosedHeight == 0) ||
 		(o.State == OrderState_ORDER_STATE_SUSPENDED) != (o.Reason != "") || len(o.Reason) > 64 || o.OpenedHeight < 0 ||
+		o.OpenedHeight > m.SequenceHeight || (o.OpenedHeight == m.SequenceHeight) != (o.Sequence > m.PriorSequence) ||
 		!o.Fee.Equal(Share(o.Spent, o.Terms.Fee.Bps)) {
 		return invalid("order %s is not in a possible state", o.Id)
 	}

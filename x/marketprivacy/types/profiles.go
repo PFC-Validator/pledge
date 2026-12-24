@@ -22,6 +22,7 @@ func Profiles() []Profile {
 			Unprotected: []string{
 				"A trader can see the reveals of others and then not reveal, cancel, or take the funds away. Nothing is charged for it.",
 				"Validators can leave a commitment or a reveal out of blocks until its phase is over. They cannot read a sealed order or change one.",
+				"An order can fail after a round's price was found with it, for example when its vault's policy refuses the payment. The others then trade at that price or not at all.",
 				"Whoever has an order and its salt can reveal it in the reveal phase.",
 				"A reservation that is made before the reveal shows the denom and at least the size of the order.",
 				"The number of sealed orders is public, and it proves nothing about how many traders there are.",

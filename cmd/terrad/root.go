@@ -292,6 +292,19 @@ func (a appCreator) newApp(logger log.Logger, db dbm.DB, appOpts servertypes.App
 	)
 }
 
+// offlineOptions hides the settings that only a running validator needs. An
+// export signs and observes nothing. It is not told the chain ID either, and
+// secret shares are refused without the right one.
+type offlineOptions struct{ servertypes.AppOptions }
+
+func (o offlineOptions) Get(key string) any {
+	switch key {
+	case "randomness.keys", "observations.sidecar":
+		return nil
+	}
+	return o.AppOptions.Get(key)
+}
+
 func (a appCreator) appExport(
 	logger log.Logger,
 	db dbm.DB,
@@ -309,6 +322,8 @@ func (a appCreator) appExport(
 	if !ok || homePath == "" {
 		return servertypes.ExportedApp{}, errors.New("application home not set")
 	}
+
+	appOpts = offlineOptions{appOpts}
 
 	var terraApp *terraapp.TerraApp
 	if height != -1 {

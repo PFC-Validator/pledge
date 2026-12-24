@@ -29,6 +29,10 @@ const (
 	// ReadFactor times the orders that a batch may have is how many of each side
 	// it reads to find them.
 	ReadFactor = 5
+	// MaxBlockBatches is how many batches of a run one block takes. An order
+	// that crosses waits for one block per MaxBlockBatches times MaxBatchOrders
+	// orders that were in front of it when the run began, and for no others.
+	MaxBlockBatches = 10
 	// QuoteFillID names the one fill of a quote or an acceptance.
 	QuoteFillID = "trade"
 	// QuoteMarket is the market that the fee schedule sees for quoted trades.

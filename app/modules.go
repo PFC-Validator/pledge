@@ -84,6 +84,8 @@ import (
 
 	"github.com/terra-money/core/v2/x/agents"
 	agentstypes "github.com/terra-money/core/v2/x/agents/types"
+	"github.com/terra-money/core/v2/x/alliancelp"
+	alliancelptypes "github.com/terra-money/core/v2/x/alliancelp/types"
 	"github.com/terra-money/core/v2/x/attestation"
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	"github.com/terra-money/core/v2/x/collateral"
@@ -92,10 +94,16 @@ import (
 	dispatchtypes "github.com/terra-money/core/v2/x/dispatch/types"
 	"github.com/terra-money/core/v2/x/fees"
 	feestypes "github.com/terra-money/core/v2/x/fees/types"
+	"github.com/terra-money/core/v2/x/incentives"
+	incentivestypes "github.com/terra-money/core/v2/x/incentives/types"
 	"github.com/terra-money/core/v2/x/intents"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
 	"github.com/terra-money/core/v2/x/jobs"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
+	"github.com/terra-money/core/v2/x/liquidationqueue"
+	liquidationqueuetypes "github.com/terra-money/core/v2/x/liquidationqueue/types"
+	"github.com/terra-money/core/v2/x/liquidity"
+	liquiditytypes "github.com/terra-money/core/v2/x/liquidity/types"
 	"github.com/terra-money/core/v2/x/listoracle"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	"github.com/terra-money/core/v2/x/marketapps"
@@ -106,14 +114,20 @@ import (
 	marketexecutiontypes "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/marketprivacy"
 	marketprivacytypes "github.com/terra-money/core/v2/x/marketprivacy/types"
+	"github.com/terra-money/core/v2/x/marketrisk"
+	marketrisktypes "github.com/terra-money/core/v2/x/marketrisk/types"
 	"github.com/terra-money/core/v2/x/obligations"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	"github.com/terra-money/core/v2/x/operationalrisk"
 	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
 	"github.com/terra-money/core/v2/x/payments"
 	paymentstypes "github.com/terra-money/core/v2/x/payments/types"
+	"github.com/terra-money/core/v2/x/perpetuals"
+	perpetualstypes "github.com/terra-money/core/v2/x/perpetuals/types"
 	"github.com/terra-money/core/v2/x/policy"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	"github.com/terra-money/core/v2/x/poolguard"
+	poolguardtypes "github.com/terra-money/core/v2/x/poolguard/types"
 	"github.com/terra-money/core/v2/x/priceoracle"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
 	"github.com/terra-money/core/v2/x/randomness"
@@ -178,6 +192,13 @@ var ModuleBasics = module.NewBasicManager(
 	marketexecution.AppModuleBasic{},
 	marketapps.AppModuleBasic{},
 	marketprivacy.AppModuleBasic{},
+	alliancelp.AppModuleBasic{},
+	incentives.AppModuleBasic{},
+	liquidity.AppModuleBasic{},
+	liquidationqueue.AppModuleBasic{},
+	marketrisk.AppModuleBasic{},
+	poolguard.AppModuleBasic{},
+	perpetuals.AppModuleBasic{},
 	policy.AppModuleBasic{},
 	randomness.AppModuleBasic{},
 	operationalrisk.AppModuleBasic{},
@@ -243,6 +264,13 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		marketexecution.NewAppModule(app.Keepers.MarketExecutionKeeper),
 		marketapps.NewAppModule(app.Keepers.MarketAppsKeeper),
 		marketprivacy.NewAppModule(app.Keepers.MarketPrivacyKeeper),
+		alliancelp.NewAppModule(app.Keepers.AllianceLPKeeper),
+		incentives.NewAppModule(app.Keepers.IncentivesKeeper),
+		liquidity.NewAppModule(app.Keepers.LiquidityKeeper),
+		liquidationqueue.NewAppModule(app.Keepers.LiquidationQueueKeeper),
+		marketrisk.NewAppModule(app.Keepers.MarketRiskKeeper),
+		poolguard.NewAppModule(app.Keepers.PoolGuardKeeper),
+		perpetuals.NewAppModule(app.Keepers.PerpetualsKeeper),
 		policy.NewAppModule(app.Keepers.PolicyKeeper),
 		randomness.NewAppModule(app.Keepers.RandomnessKeeper),
 		operationalrisk.NewAppModule(app.Keepers.OperationalRiskKeeper),
@@ -281,6 +309,10 @@ var initGenesisOrder = []string{
 	// so x/bank comes first. It comes before x/crisis, which checks every
 	// registered invariant in its own genesis.
 	collateraltypes.ModuleName,
+	// The same holds for the next two. The manager reads the LP book.
+	alliancelptypes.ModuleName,
+	incentivestypes.ModuleName,
+	liquiditytypes.ModuleName,
 	crisistypes.ModuleName,
 	genutiltypes.ModuleName,
 	evidencetypes.ModuleName,
@@ -327,6 +359,12 @@ var initGenesisOrder = []string{
 	marketexecutiontypes.ModuleName,
 	marketprivacytypes.ModuleName,
 	marketappstypes.ModuleName,
+	// Each compares its custody with the bank. Loans follow the queue that
+	// sells their collateral, and perpetual orders their intents.
+	liquidationqueuetypes.ModuleName,
+	marketrisktypes.ModuleName,
+	poolguardtypes.ModuleName,
+	perpetualstypes.ModuleName,
 	// It compares its open packets with x/ibc.
 	routestypes.ModuleName,
 	consensusparamtypes.ModuleName,
@@ -373,8 +411,13 @@ var beginBlockersOrder = []string{
 	// It writes down the first height of each month.
 	randomnesstypes.ModuleName,
 	// It records trips, so it must come before any module that pays out of a
-	// registered scope in its begin or end block. None does yet.
+	// registered scope in its begin or end block.
 	operationalrisktypes.ModuleName,
+	// They apply what became due, each within its own bounds.
+	liquidationqueuetypes.ModuleName,
+	marketrisktypes.ModuleName,
+	poolguardtypes.ModuleName,
+	perpetualstypes.ModuleName,
 }
 
 var endBlockerOrder = []string{

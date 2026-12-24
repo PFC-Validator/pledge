@@ -470,8 +470,9 @@ type QueryPositionResponse struct {
 	Position Position `protobuf:"bytes,1,opt,name=position,proto3" json:"position"`
 	// outstanding_funding is what the stored position still had to pay.
 	OutstandingFunding cosmossdk_io_math.Int `protobuf:"bytes,2,opt,name=outstanding_funding,json=outstandingFunding,proto3,customtype=cosmossdk.io/math.Int" json:"outstanding_funding"`
-	// priced says whether a mark could be used. Without one the rest is zero,
-	// except that everything is withdrawable without a position.
+	// priced says whether an index could be used. Without one the rest is zero,
+	// except that everything is withdrawable without a position. The amounts are
+	// at the index.
 	Priced            bool                  `protobuf:"varint,3,opt,name=priced,proto3" json:"priced,omitempty"`
 	Mark              uint64                `protobuf:"varint,4,opt,name=mark,proto3" json:"mark,omitempty"`
 	Value             cosmossdk_io_math.Int `protobuf:"bytes,5,opt,name=value,proto3,customtype=cosmossdk.io/math.Int" json:"value"`
@@ -480,7 +481,8 @@ type QueryPositionResponse struct {
 	InitialMargin     cosmossdk_io_math.Int `protobuf:"bytes,8,opt,name=initial_margin,json=initialMargin,proto3,customtype=cosmossdk.io/math.Int" json:"initial_margin"`
 	MaintenanceMargin cosmossdk_io_math.Int `protobuf:"bytes,9,opt,name=maintenance_margin,json=maintenanceMargin,proto3,customtype=cosmossdk.io/math.Int" json:"maintenance_margin"`
 	Withdrawable      cosmossdk_io_math.Int `protobuf:"bytes,10,opt,name=withdrawable,proto3,customtype=cosmossdk.io/math.Int" json:"withdrawable"`
-	Liquidatable      bool                  `protobuf:"varint,11,opt,name=liquidatable,proto3" json:"liquidatable,omitempty"`
+	// liquidatable is whether it lacks margin at the index and at the mark.
+	Liquidatable bool `protobuf:"varint,11,opt,name=liquidatable,proto3" json:"liquidatable,omitempty"`
 }
 
 func (m *QueryPositionResponse) Reset()         { *m = QueryPositionResponse{} }

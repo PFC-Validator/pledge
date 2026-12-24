@@ -1,0 +1,846 @@
+#!/usr/bin/env python3
+"""Rehearse the upgrade and a day of Pledgeway-1 on seven local validators.
+
+  rehearsal OLD_TERRAD NEW_TERRAD [--out FILE]
+
+Seven validators with unequal power start on v2.23 and vote themselves up to
+v2.24. Votes turn on PFC's servicing fee, the price feed, the wallet list and
+the randomness key. An invoice, checked payments, a delegate's payments, a
+draw and a paid service call follow. Then validators and their sidecars fail.
+
+Everything runs on loopback. The keys and the money are made for the run. All
+prices and wallet lists are fixtures. The evidence goes to a JSON file, also
+when the rehearsal fails.
+"""
+import argparse
+import base64
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from datetime import datetime, timezone
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import tempfile
+import time
+from urllib.error import HTTPError
+from urllib.parse import urlencode
+from urllib.request import Request, urlopen
+
+here = Path(__file__).resolve().parent
+root = here.parents[1]
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("old", type=Path)
+parser.add_argument("new", type=Path)
+parser.add_argument("--out", type=Path, default=root / "build/pledgeway-rehearsal.json", help="evidence file")
+parser.add_argument("--port-offset", type=int, default=600, help="add this to every port")
+parser.add_argument("--keep", action="store_true", help="keep the nodes' homes and logs")
+options = parser.parse_args()
+old, new = options.old.resolve(), options.new.resolve()
+
+chain, dollar, gas = "Pledgeway-1", "utestusd", "uluna"
+network = f"cosmos:{chain}"
+governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
+price_feed, wallet_list, desk = "luna-usd", "demo/list", "desk/services"
+# Out of 100. No validator alone can stop the chain, and the first three can.
+powers = [20, 18, 16, 14, 12, 11, 9]
+threshold = 5
+schema = "pledge.payments.v1.SettlePayload"  # the one that x402-local requires
+million = 1_000_000
+# Test dollars at genesis. The first ten accounts are those of the demo.
+dollars = dict(buyer=0, funder=95_000, supplier=0, servicer=0, collection=100_000, resolver=0, guardian=0, recovery=0,
+               relay=0, pfc=0, payer=1_000, clean=0, listed=0, delegate=0, service=0, facilitator=0)
+trading = ["alliancelp", "incentives", "liquidationqueue", "liquidity", "marketapps", "marketdata", "marketexecution",
+           "marketprivacy", "marketrisk", "ordergateway", "perpetuals", "poolguard", "vaults"]
+
+evidence = dict(passed=False, started=datetime.now(timezone.utc).isoformat(), chain_id=chain,
+                simulated=["prices", "wallet list", "test dollars", "one operator runs every validator and key holder"],
+                stages=[], checks=[], transactions=[], faults=[], not_shown=[])
+
+
+class Failed(Exception):
+    pass
+
+
+def check(name, actual, expected=True):
+    passed = actual == expected
+    evidence["checks"].append(dict(name=name, expected=expected, actual=actual, passed=passed))
+    print(f"       {name}: {'ok' if passed else f'FAILED, expected {expected!r}, got {actual!r}'}", flush=True)
+
+
+def run(*argv, **more):
+    call = subprocess.run([str(a) for a in argv], capture_output=True, text=True, **more)
+    if call.returncode:
+        raise Failed(f"{Path(argv[0]).name} {argv[1]} failed: {(call.stderr or call.stdout)[-2000:]}")
+    return call.stdout.strip()
+
+
+def wait(what, test, seconds=90):
+    end = time.monotonic() + seconds
+    while time.monotonic() < end:
+        result = test()
+        if result:
+            return result
+        time.sleep(0.2)
+    raise Failed(f"gave up waiting until {what}")
+
+
+def each(function, items):
+    """Do the same with every item at once, and fail if one fails."""
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        return list(pool.map(function, items))
+
+
+def write(path, document):
+    """Replace a file in one step, because its reader may look at any time."""
+    draft = path.with_suffix(".draft")
+    draft.write_text(document if isinstance(document, str) else json.dumps(document, indent=1))
+    draft.replace(path)
+    return path
+
+
+def encode(*fields):
+    """Protobuf with these values as fields 1, 2 and so on. None is left out."""
+    def varint(n):
+        out = bytearray()
+        while n > 127:
+            out.append(n & 127 | 128)
+            n >>= 7
+        return bytes(out + bytes([n]))
+    out = b""
+    for number, value in enumerate(fields, 1):
+        if isinstance(value, int):
+            out += varint(number << 3) + varint(value)
+        elif value is not None:
+            value = value.encode() if isinstance(value, str) else value
+            out += varint(number << 3 | 2) + varint(len(value)) + value
+    return out
+
+
+def b64(value):
+    return base64.b64encode(value).decode()
+
+
+class Validator:
+    def __init__(self, number, work):
+        self.number, self.power, self.name = number, powers[number - 1], f"validator-{number}"
+        self.home, self.observations = work / self.name, work / f"observer-{number}"
+        self.sidecar = None
+        offset = options.port_offset + 10 * number
+        self.rpc, self.rest = f"http://127.0.0.1:{26657 + offset}", f"http://127.0.0.1:{1317 + offset}"
+        self.grpc, self.p2p = f"127.0.0.1:{9090 + offset}", f"127.0.0.1:{26656 + offset}"
+
+    def localnet(self, command, *argv):
+        return run(here / "localnet", command, "--home", self.home, *argv)
+
+    def call(self, method, **parameters):
+        with urlopen(f"{self.rpc}/{method}?{urlencode(parameters)}", timeout=10) as response:
+            return json.load(response)["result"]
+
+    def get(self, path, height=None, **parameters):
+        request = Request(f"{self.rest}{path}?{urlencode(parameters)}",
+                          headers={"x-cosmos-block-height": str(height)} if height else {})
+        with urlopen(request, timeout=10) as response:
+            return json.load(response)
+
+    def height(self):
+        return int(self.call("status")["sync_info"]["latest_block_height"])
+
+    def block(self, height):
+        """The block's hash, and the hash of the state it was built on."""
+        block = self.call("block", height=height)
+        return block["block_id"]["hash"], block["block"]["header"]["app_hash"]
+
+    def wallets(self, publication, *listed):
+        write(self.observations / "list.json", dict(publication=publication, count=len(listed), records=[
+            dict(network=network, address=address, id=f"record-{address[-6:]}", category="sanctioned") for address in listed]))
+
+    def price(self, price):
+        write(self.observations / "prices.json", dict(quotes=[dict(base="LUNA", quote="USD", price=price, observed_at="now")]))
+
+    def observe(self, tools):
+        self.sidecar = subprocess.Popen([tools / "observerd", "-config", self.observations / "config.json"],
+                                        stdin=subprocess.DEVNULL, stderr=(self.observations / "log").open("a"))
+
+    def silence(self):
+        if self.sidecar:
+            self.sidecar.terminate()
+            self.sidecar.wait()
+            self.sidecar = None
+
+
+class Rehearsal:
+    def __init__(self, work):
+        self.work, self.tools = work, work / "tools"
+        self.validators = [Validator(n, work) for n in range(1, len(powers) + 1)]
+        self.first, self.client = self.validators[0], self.validators[2]
+        self.binary, self.addresses, self.services = old, {}, []
+        self.owed = {name: amount * million for name, amount in dollars.items()}
+        self.proposals, self.charges = 0, 0
+
+    @contextmanager
+    def stage(self, name):
+        print("==", name, flush=True)
+        entry, start = dict(name=name), time.monotonic()
+        evidence["stages"].append(entry)
+        entry["first_height"] = self.top()
+        try:
+            yield entry
+        finally:
+            entry["seconds"], entry["last_height"] = round(time.monotonic() - start, 1), self.top()
+
+    def top(self):
+        try:
+            return self.first.height()
+        except (OSError, KeyError, ValueError):
+            return None
+
+    def blocks(self, count, seconds=90):
+        goal = self.first.height() + count
+        wait(f"height {goal}", lambda: self.first.height() >= goal, seconds)
+
+    def ahead(self, seconds):
+        """A height that is about so many seconds away, at the recent pace."""
+        # The first block has the time of the genesis file, not its own.
+        metas = [m for m in self.first.call("blockchain")["block_metas"] if m["header"]["height"] != "1"]
+        span = datetime.fromisoformat(metas[0]["header"]["time"]) - datetime.fromisoformat(metas[-1]["header"]["time"])
+        pace = (len(metas) - 1) / max(span.total_seconds(), 0.1)
+        return int(metas[0]["header"]["height"]) + max(60, round(seconds * pace))
+
+    # Transactions
+
+    def broadcast(self, title, signer, *messages):
+        rpc = self.first.rpc.replace("http:", "tcp:")
+        path = self.work / f"tx-{signer}.json"
+        write(path, dict(
+            body=dict(messages=list(messages), memo="", timeout_height="0", extension_options=[], non_critical_extension_options=[]),
+            auth_info=dict(signer_infos=[], fee=dict(amount=[dict(denom=gas, amount="60000")], gas_limit="4000000", payer="", granter="")),
+            signatures=[]))
+        write(path, run(self.binary, "tx", "sign", path, "--from", signer, "--home", self.client.home, "--keyring-backend", "test",
+                        "--chain-id", chain, "--node", rpc, "--output", "json"))
+        sent = json.loads(run(self.binary, "tx", "broadcast", path, "--node", rpc, "--output", "json"))
+        if sent["code"]:
+            raise Failed(f"{title}: {sent['raw_log']}")
+        return sent["txhash"]
+
+    def result(self, title, signer, txhash):
+        def found():
+            try:
+                return self.first.get(f"/cosmos/tx/v1beta1/txs/{txhash}")["tx_response"]
+            except HTTPError as error:
+                error.close()
+        tx = wait(f"{title} is in a block", found)
+        evidence["transactions"].append(dict(title=title, signer=signer, hash=txhash, height=int(tx["height"]), code=tx["code"],
+                                             gas_used=int(tx["gas_used"]), **({"refused": tx["raw_log"]} if tx["code"] else {})))
+        print(f"{tx['height']:>6} {txhash[:12]} {title}", flush=True)
+        return tx
+
+    def send(self, title, signer, *messages):
+        tx = self.result(title, signer, self.broadcast(title, signer, *messages))
+        if tx["code"]:
+            raise Failed(f"{title}: {tx['raw_log']}")
+        return tx
+
+    def refuse(self, title, signer, reason, *messages):
+        tx = self.result(title, signer, self.broadcast(title, signer, *messages))
+        check(title, reason if tx["code"] and reason in tx["raw_log"] else tx["raw_log"] or "accepted", reason)
+
+    def govern(self, *proposals):
+        """Propose, have all seven vote yes, and wait until everything passed."""
+        numbers = range(self.proposals + 1, self.proposals + len(proposals) + 1)
+        self.proposals = numbers[-1]
+        proposer = self.first.name
+        self.send("Propose: " + "; ".join(title for title, _ in proposals), proposer, *[
+            {"@type": "/cosmos.gov.v1.MsgSubmitProposal", "messages": messages, "metadata": "", "title": title, "summary": title,
+             "initial_deposit": [dict(denom=gas, amount="10000000")], "proposer": self.addresses[proposer], "expedited": False}
+            for title, messages in proposals])
+        each(lambda v: self.send(f"{v.name} votes yes", v.name, *[
+            {"@type": "/cosmos.gov.v1.MsgVote", "proposal_id": str(n), "voter": self.addresses[v.name],
+             "option": "VOTE_OPTION_YES", "metadata": ""} for n in numbers]), self.validators)
+        for number, (title, _) in zip(numbers, proposals):
+            def closed():
+                found = self.first.get(f"/cosmos/gov/v1/proposals/{number}")["proposal"]
+                return found if found["status"] != "PROPOSAL_STATUS_VOTING_PERIOD" else None
+            done = wait(f"proposal {number} closes", closed)
+            if done["status"] != "PROPOSAL_STATUS_PASSED":
+                raise Failed(f"proposal {number}, {title}: {done['status']} {done.get('failed_reason', '')}")
+            check(f"All voting power approved: {title}", int(done["final_tally_result"]["yes_count"]), sum(powers) * million)
+
+    # Payments
+
+    def balance(self, name, height=None):
+        return int(self.first.get(f"/cosmos/bank/v1beta1/balances/{self.addresses[name]}/by_denom", height, denom=dollar)["balance"]["amount"])
+
+    def paid(self, name, amount):
+        """Book a payment out of the desk's vault and compare the chain with it."""
+        self.owed[name] += amount * million
+        check(f"{name} has {self.owed[name] // million} test dollars", self.balance(name), self.owed[name])
+
+    def intent(self, payee, amount, nonce=None):
+        """The payer's instruction to pay a new charge from the desk's vault."""
+        self.charges += 1
+        expires, charge = int(time.time()) + 3600, f"charge-{self.charges}"
+        terms = encode(chain, self.addresses[payee], charge, "exact", dollar, str(amount * million),
+                       hashlib.sha256(charge.encode()).digest(), encode(None, expires))
+        return dict(chain_id=chain, type="desk/settle", type_version=1, schema_hash=b64(hashlib.sha256(schema.encode()).digest()),
+                    principal=self.addresses["payer"], nonce=nonce or charge, deadline=dict(unix_time=str(expires)), denom=dollar,
+                    quantity=str(amount * million), payload=b64(encode(terms, desk, f"desk/{payee}")), executors=[])
+
+    def settle(self, signer, doc):
+        return {"@type": "/pledge.payments.v1.MsgSettlePayment", "submitter": self.addresses[signer], "doc": doc}
+
+    def pay(self, title, payee, amount):
+        self.send(title, "payer", self.settle("payer", self.intent(payee, amount)))
+        self.paid(payee, amount)
+
+    # The run
+
+    def build(self):
+        """Build the tools before there is a chain that compiling could slow."""
+        self.tools.mkdir()
+        run("go", "build", "-o", str(self.tools) + "/", "./cmd/observerd", "./cmd/beacon-dkg", "./cmd/draw-verify",
+            "./cmd/x402-local", "./scripts/pledgeway/demo", cwd=root)
+
+    def genesis(self):
+        def cli(node, *argv):
+            return run(old, *argv, "--home", node.home)
+        keyring = "--keyring-backend", "test", "--keyring-dir", self.client.home
+        each(lambda v: cli(v, "init", v.name, "--chain-id", chain), self.validators)
+        names = [v.name for v in self.validators] + list(dollars)
+        each(lambda name: cli(self.client, "keys", "add", name, "--output", "json", *keyring), names)
+        self.addresses = {key["name"]: key["address"] for key in json.loads(cli(self.client, "keys", "list", "--output", "json", *keyring))}
+        path = self.first.home / "config/genesis.json"
+        cli(self.first, "genesis", "bulk-add-genesis-account", write(self.work / "accounts.json", [
+            dict(address=self.addresses[name], coins=[dict(denom=gas, amount=str(1000 * million))] + (
+                [dict(denom=dollar, amount=str(dollars[name] * million))] if dollars.get(name) else [])) for name in names]))
+        genesis = json.loads(path.read_text())
+        genesis["app_state"]["bank"]["denom_metadata"].append(dict(
+            description="Test dollars of Pledgeway-1. Worth nothing.", base=dollar, display="testusd", name="Test dollar", symbol="TESTUSD",
+            denom_units=[dict(denom=dollar, exponent=0), dict(denom="testusd", exponent=6)]))
+        genesis["app_state"]["gov"]["params"].update(voting_period="15s", expedited_voting_period="5s")
+        write(path, genesis)
+        collected = self.first.home / "config/gentx"
+        collected.mkdir()
+
+        def join(v):
+            if v is not self.first:
+                shutil.copyfile(path, v.home / "config/genesis.json")
+            cli(v, "genesis", "gentx", v.name, f"{v.power * million}{gas}", "--chain-id", chain, "--moniker", v.name, *keyring,
+                "--output-document", collected / f"{v.name}.json")
+            v.id = cli(v, "comet", "show-node-id")
+            v.consensus = cli(v, "comet", "show-address")
+            v.address = json.loads((v.home / "config/priv_validator_key.json").read_text())["address"]
+        each(join, self.validators)
+        cli(self.first, "genesis", "collect-gentxs")
+        cli(self.first, "genesis", "validate-genesis")
+
+        digest = hashlib.sha256(path.read_bytes()).hexdigest()
+        for v in self.validators:
+            if v is not self.first:
+                shutil.copyfile(path, v.home / "config/genesis.json")
+            config = (v.home / "config/config.toml").read_text()
+            for key, value in dict(timeout_commit='"300ms"', timeout_propose='"1s"', pprof_laddr='""', addr_book_strict="false",
+                                   allow_duplicate_ip="true", persistent_peers=json.dumps(",".join(
+                                       f"{p.id}@{p.p2p}" for p in self.validators if p is not v))).items():
+                config, found = re.subn(rf"(?m)^{key} = .*$", lambda _: f"{key} = {value}", config)
+                if found != 1:
+                    raise Failed(f"config.toml has {found} settings named {key}")
+            write(v.home / "config/config.toml", config)
+            # localnet and the demo control a node by this file.
+            write(v.home / "localnet.json", dict(
+                chain_id=chain, genesis_sha256=digest, denom=dollar, denom_exponent=6, gas_denom=gas,
+                accounts={name: self.addresses[name] for name in dollars}, rpc=v.rpc, rest=v.rest, grpc=v.grpc, p2p=v.p2p))
+        evidence.update(genesis_sha256=digest, validators=[
+            dict(name=v.name, power=v.power, node_id=v.id, consensus_address=v.consensus) for v in self.validators])
+
+    def start(self, validators, *argv):
+        each(lambda v: v.localnet("start", *argv), validators)
+
+    def caught_up(self, validators):
+        def level():
+            top = max(v.height() for v in self.validators)
+            return all(not v.call("status")["sync_info"]["catching_up"] and v.height() >= top - 2 for v in validators)
+        wait("the validators caught up", level, 120)
+        height = min(v.height() for v in self.validators) - 1
+        check(f"All seven have the same block and state at height {height}", len({v.block(height) for v in self.validators}), 1)
+
+    def prepare_sidecars(self):
+        for v in self.validators:
+            v.observations.mkdir()
+            v.wallets(1)
+            v.price("0.5")
+            write(v.observations / "config.json", dict(
+                listen=f"unix://{v.observations}/sock", interval_seconds=1,
+                prices=[dict(source="fixture/1", file=str(v.observations / "prices.json"))],
+                fixture_lists=[dict(source=wallet_list, file=str(v.observations / "list.json"), networks=[dict(id=network, prefix="terra")])]))
+            v.observe(self.tools)
+
+    def ceremony(self, activation):
+        """Seven holders make a key that five of them can use."""
+        board = self.work / "board"
+        board.mkdir()
+
+        def keygen(v):
+            (v.home / "beacon").mkdir()
+            return run(self.tools / "beacon-dkg", "keygen", v.home / "contributor.json")
+        public = each(keygen, self.validators)
+        group = write(self.work / "group.json", run(
+            self.tools / "beacon-dkg", "group", "-chain", chain, "-epoch", "1", "-activation", activation, "-interval", "10",
+            "-threshold", threshold, "-simulated", *[f"{v.consensus}={key}" for v, key in zip(self.validators, public)]))
+        epochs = each(lambda v: run(self.tools / "beacon-dkg", "run", "-group", group, "-contributor", v.home / "contributor.json",
+                                    "-board", board, "-share", v.home / "beacon/epoch-1.json", "-wait", "60s"), self.validators)
+        check("The seven key holders agree on the public key", len({json.dumps(json.loads(e)["key"]) for e in epochs}), 1)
+        return json.loads(epochs[0])
+
+    def hold_share(self, v):
+        """Let the node sign with its share from its next start on."""
+        with (v.home / "config/app.toml").open("a") as file:
+            file.write(f'\n[randomness]\nkeys = "{v.home}/beacon"\n')
+
+    def upgrade(self):
+        versions = {m["name"]: m["version"] for m in self.first.get("/cosmos/upgrade/v1beta1/module_versions")["module_versions"]}
+        plan = self.ahead(40)
+        self.govern(("Upgrade to v2.24", [{"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": governance,
+                                           "plan": dict(name="v2.24", height=str(plan), info="rehearsal")}]))
+        # The time until the old binaries stop is enough for the ceremony.
+        self.activation = plan + 90
+        self.epoch = self.ceremony(self.activation)
+        self.prepare_sidecars()
+        wait("all seven reach the upgrade", lambda: all((v.home / "data/upgrade-info.json").exists() for v in self.validators))
+        each(lambda v: v.localnet("stop"), self.validators)
+        for v in self.validators:
+            with (v.home / "config/app.toml").open("a") as file:
+                file.write(f'\n[observations]\nsidecar = "unix://{v.observations}/sock"\n')
+        # Three holders keep their shares back for now.
+        for v in self.validators[:threshold - 1]:
+            self.hold_share(v)
+        self.binary = new
+        self.start(self.validators, "--binary", new)
+        for v in self.validators:
+            check(f"{v.name} applied the upgrade", int(v.get("/cosmos/upgrade/v1beta1/applied_plan/v2.24")["height"]), plan)
+        after = {m["name"]: m["version"] for m in self.first.get("/cosmos/upgrade/v1beta1/module_versions")["module_versions"]}
+        self.added = sorted(set(after) - set(versions))
+        check("The upgrade left the older modules' versions alone", {n: v for n, v in after.items() if n in versions}, versions)
+        check("Every new module starts at version 1", {after[name] for name in self.added} == {"1"})
+        self.caught_up(self.validators)
+        check("The oracles are off after the upgrade", self.first.get("/pledge/voteext/v1/status")["status"]["last"]["signed_height"], "0")
+        evidence["upgrade"] = dict(plan="v2.24", height=plan, added_modules=self.added)
+
+    def switch_on(self):
+        height = str(self.activation)
+        consensus = self.first.get("/cosmos/consensus/v1/params")["params"]
+        fee = self.first.get("/pledge/obligations/v1/params")["params"]
+        check("The upgrade sets no servicing fee", (fee["servicing_fee_bps"], fee["servicing_fee_recipient"]), (0, ""))
+        fee.update(servicing_fee_bps=10, servicing_fee_recipient=self.addresses["pfc"])
+        lists = self.first.get("/pledge/listoracle/v1/params")["params"] | dict(local_network=network)
+        self.govern(
+            ("Pay PFC 0.10% of what is collected on new invoices", [
+                {"@type": "/pledge.obligations.v1.MsgUpdateParams", "authority": governance, "params": fee}]),
+            ("Turn vote extensions on", [
+                {"@type": "/cosmos.consensus.v1.MsgUpdateParams", "authority": governance, "block": consensus["block"],
+                 "evidence": consensus["evidence"], "validator": consensus["validator"], "abci": dict(vote_extensions_enable_height=height)}]),
+            ("Turn the price feed on", [{"@type": "/pledge.priceoracle.v1.MsgSetFeed", "authority": governance, "feed": dict(
+                id=price_feed, version="1", base="LUNA", quote="USD", decimals=6, min_value="1", max_value="10000000", max_age_seconds=10,
+                max_ahead_seconds=5, stale_after_blocks=30, stale_after_seconds=60, activation_height=height, source="fixture/1", simulated=True)}]),
+            ("Turn the wallet list on", [
+                {"@type": "/pledge.listoracle.v1.MsgUpdateParams", "authority": governance, "params": lists},
+                {"@type": "/pledge.listoracle.v1.MsgSetSource", "authority": governance, "source": dict(
+                    id=wallet_list, version="1", parser="fixture-json/1", networks=[network], stale_after_blocks=30, activation_height=height,
+                    verdicts=[dict(category="sanctioned", verdict="VERDICT_BLOCK")], simulated=True, max_read_age_seconds=10)}]),
+            ("Register the randomness key", [{"@type": "/pledge.randomness.v1.MsgRegisterEpoch", "authority": governance, "epoch": self.epoch}]))
+        check("The servicing fee is 10 basis points to PFC", self.first.get("/pledge/obligations/v1/params")["params"], fee)
+        self.oracles_agree("All seven report the price and the wallet list")
+        evidence["oracles"] = dict(activation_height=self.activation, price=self.price(), wallet_list=self.source())
+
+    def price(self):
+        return self.first.get("/pledge/priceoracle/v1/price", feed=price_feed)
+
+    def source(self):
+        return self.first.get("/pledge/listoracle/v1/source_status", source=wallet_list)
+
+    def oracles_agree(self, title):
+        def agreed():
+            price, last = self.price(), self.source()["last_complete"]
+            return price["state"] == "PRICE_STATE_FRESH" and int(price["price"]["power"]) == int(last["power"]) == sum(powers)
+        wait(title, agreed, 120)
+        check(title, True)
+        check("The price is 0.5", self.price()["price"]["value"], "500000")
+
+    def matches(self, name):
+        return len(self.first.get("/pledge/listoracle/v1/wallet", network=network, address=self.addresses[name]).get("matches", []))
+
+    def invoice(self):
+        """The demo kills its validator before it has read the result of the advance."""
+        out = self.work / "invoice.json"
+        demo = subprocess.run([self.tools / "demo", "--home", self.client.home, "--localnet", here / "localnet", "--out", out],
+                              capture_output=True, text=True)
+        found = json.loads(out.read_text()) if out.exists() else {}
+        evidence["invoice"] = found
+        if demo.returncode:
+            raise Failed("the invoice demo failed: " + (demo.stdout + demo.stderr)[-2000:])
+        print("       " + demo.stdout.strip().splitlines()[-1])
+        check("The invoice demo passes all of its checks", found["passed"])
+        self.owed.update(supplier=95_000 * million, funder=99_900 * million, pfc=100 * million, collection=0)
+        for name in ("supplier", "funder", "pfc", "collection"):
+            check(f"{name} has {self.owed[name] // million} test dollars", self.balance(name), self.owed[name])
+
+        self.caught_up([self.client])
+        killed, resumed = found["restart"]["killed_at_height"], found["restart"]["resumed_at_height"]
+        paid = next(s["height"] for s in found["steps"] if s["tx_hash"] == found["restart"]["unread_tx"])
+        missed = []
+        for height in range(killed, resumed + 1):
+            commit = self.first.call("commit", height=height)["signed_header"]["commit"]["signatures"]
+            if not any(s["validator_address"] == self.client.address and s["block_id_flag"] == 2 for s in commit):
+                missed.append(height)
+        check("The others made blocks while it was down", len(missed) > 0)
+        evidence["faults"].append(dict(fault=f"{self.client.name} killed after the advance was sent and before its result was read", power=self.client.power,
+                                       payment_height=paid, killed_at_height=killed, resumed_at_height=resumed, blocks_without_its_vote=missed))
+
+    def open_desk(self):
+        """A vault that pays nobody whom the wallet list names."""
+        payer, relay = self.addresses["payer"], self.addresses["relay"]
+        expires = dict(unix_time=str(int(time.time()) + 86_400))
+        self.send("The payer opens a vault that needs the wallet list", "payer",
+                  {"@type": "/pledge.policy.v1.MsgCreateNamespace", "owner": payer, "name": "desk"},
+                  {"@type": "/pledge.collateral.v1.MsgCreateVault", "owner": payer, "id": desk, "handlers": ["payments.settle"],
+                   "denoms": [dollar], "backend": "BACKEND_ESCROW"},
+                  {"@type": "/pledge.policy.v1.MsgSetRules", "signer": payer, "rules": dict(
+                      scope=desk, admin=payer, required_feeds=[wallet_list], reason="check every wallet", grants=[dict(
+                          principal=payer, denom=dollar, max_amount="0", actions=["collateral.consume", "collateral.reserve", "collateral.withdraw"])])},
+                  {"@type": "/pledge.collateral.v1.MsgDeposit", "depositor": payer, "operation_id": "deposit-1", "vault": desk,
+                   "amount": dict(denom=dollar, amount=str(1000 * million))},
+                  *[{"@type": "/pledge.collateral.v1.MsgReserve", "signer": payer, "id": f"desk/{payee}", "vault": desk,
+                     "amount": dict(denom=dollar, amount=str(amount * million)), "beneficiary": self.addresses[payee], "purpose": "services",
+                     "handler": "payments.settle", "expires": expires, "allow_partial": True}
+                    for payee, amount in dict(clean=600, listed=200, service=100).items()],
+                  {"@type": "/pledge.intents.v1.MsgRegisterType", "publisher": payer, "name": "desk/settle", "version": 1,
+                   "schema": schema, "handler": "payments.settle", "fill_rule": "FILL_RULE_EXACT"},
+                  {"@type": "/pledge.topics.v1.MsgCreateTopic", "owner": payer, "topic": dict(
+                      id="desk/payments", visibility="VISIBILITY_PUBLIC", publishers=[relay], executors=[relay], handlers=["intents.fill"])})
+        self.owed["payer"] = 0
+
+    def execute(self, title, command):
+        self.send(title, "relay", {"@type": "/pledge.topics.v1.MsgExecute", "executor": self.addresses["relay"],
+                                   "topic": "desk/payments", "command_id": command})
+        return self.first.get("/pledge/topics/v1/command", topic="desk/payments", command_id=command)["command"]
+
+    def wallet_check(self):
+        for payee in ("listed", "clean"):
+            tx = self.send(f"The payer instructs a payment to {payee}", "payer", {
+                "@type": "/pledge.intents.v1.MsgSubmitIntent", "submitter": self.addresses["payer"], "doc": self.intent(payee, 100)})
+            opened = next(a["value"] for e in tx["events"] if e["type"] == "IntentOpened" for a in e["attributes"] if a["key"] == "object_id")
+            self.send(f"The relay queues the payment to {payee}", "relay", {
+                "@type": "/pledge.topics.v1.MsgEnqueue", "publisher": self.addresses["relay"], "topic": "desk/payments", "command_id": payee,
+                "handler": "intents.fill", "handler_version": 1, "body": b64(encode(opened, "once", str(100 * million)))})
+
+        # Two thirds of the power have to report the same record. 66 of 100 do
+        # not reach that, and the fifth report does.
+        four, fifth = [self.validators[i] for i in (0, 1, 2, 4)], self.validators[3]
+        for v in four:
+            v.wallets(2, self.addresses["listed"])
+        self.blocks(12)
+        check(f"Four reports with {sum(v.power for v in four)} of 100 power list nobody", self.matches("listed"), 0)
+        fifth.wallets(2, self.addresses["listed"])
+        wait("the fifth report lists the wallet", lambda: self.matches("listed"))
+        check("The fifth report lists the wallet", self.matches("listed"), 1)
+        for v in self.validators[5:]:
+            v.wallets(2, self.addresses["listed"])
+        wait("all seven confirm the list", lambda: self.source()["last_complete"]["publication"] == "2"
+             and self.source()["last_complete"]["power"] == str(sum(powers)))
+        check("All seven confirm the list with the wallet on it", self.source()["last_complete"]["listed"], "1")
+
+        command = self.execute("The relay runs the queued payment to the listed wallet", "listed")
+        check("The command stays pending", command["state"], "COMMAND_STATE_PENDING")
+        check("The reason is the wallet list", "feed_blocked" in command["last_attempt"]["reason"])
+        self.paid("listed", 0)
+        refused = command
+        command = self.execute("The relay runs the queued payment to the clean wallet", "clean")
+        check("The clean wallet's command succeeded", command["state"], "COMMAND_STATE_SUCCEEDED")
+        self.paid("clean", 100)
+        evidence["wallet_check"] = dict(listed=self.addresses["listed"], clean=self.addresses["clean"], source=self.source(),
+                                        memberships=self.first.get("/pledge/listoracle/v1/memberships", source=wallet_list)["memberships"],
+                                        refused_command=refused)
+
+    def mandate(self):
+        """The delegate may pay the clean wallet 50 at a time and 80 in all."""
+        tx = self.send("The payer gives a delegate a mandate", "payer", {
+            "@type": "/pledge.agents.v1.MsgGrantMandate", "granter": self.addresses["payer"], "terms": dict(
+                chain_id=chain, principal=self.addresses["payer"], delegate=self.addresses["delegate"], nonce="1", scope=dict(
+                    vaults=[desk], actions=["collateral.consume"], handlers=["payments.settle"], beneficiaries=[self.addresses["clean"]],
+                    limits=[dict(denom=dollar, max_per_operation=str(50 * million), max_total=str(80 * million))],
+                    expires=dict(unix_time=str(int(time.time()) + 3600))))})
+        mandate = next(a["value"] for e in tx["events"] if e["type"] == "MandateGranted" for a in e["attributes"] if a["key"] == "object_id")
+
+        def pay(payee, amount, number):
+            doc = self.intent(payee, amount, f"m-{mandate[:16]}.{number}")
+            return ({"@type": "/pledge.agents.v1.MsgSubmitDelegated", "submitter": self.addresses["delegate"], "mandate_id": mandate, "doc": doc},
+                    self.settle("delegate", doc))
+        self.send("The delegate pays 50 within its mandate", "delegate", *pay("clean", 50, 1))
+        self.paid("clean", 50)
+        self.refuse("The delegate cannot pay 60 at once", "delegate", "above the 50000000 of one operation", *pay("clean", 60, 2))
+        self.refuse("The delegate cannot pay past 80 in all", "delegate", "has spent 50000000 and reserved 0 of 80000000", *pay("clean", 40, 3))
+        self.refuse("The delegate cannot pay another account", "delegate", "does not allow a payment to", *pay("service", 10, 4))
+        self.paid("clean", 0)
+        evidence["mandate"] = self.first.get("/pledge/agents/v1/mandate", id=mandate)
+
+    def draw(self):
+        funder, period = self.addresses["funder"], datetime.now(timezone.utc).strftime("%Y-%m")
+        self.refuse("An audit of the month that still runs is refused", "funder", "has not ended", {
+            "@type": "/pledge.randomness.v1.MsgCommitAudit", "requester": funder, "namespace": "invoices", "funder": funder,
+            "period": period, "sample_size": 1, "obligations": ["invoices/R1"]})
+        evidence["not_shown"].append(dict(
+            step="an audit of funded invoices with MsgCommitAudit", reason=f"The chain audits a month only once it is over by block time, "
+            f"and a chain made in {period} has no such month. A draw over a committed list with the same key and sampling rule stands in."))
+        population = write(self.work / "population.json", dict(
+            subject=funder, period=period, eligibility_height=str(self.first.height()), count=100, sample_size=5,
+            members=["invoices/R1"] + [f"invoices/made-up-{n:03}" for n in range(1, 100)]))
+        commitment = run(self.tools / "draw-verify", "commit", population)
+        draw = "invoices/sample-" + period
+        self.send("The funder asks for a sample of 5 from 100", "funder", {
+            "@type": "/pledge.randomness.v1.MsgRequestRandomness", "requester": funder, "draw": draw,
+            "input_commitment": b64(bytes.fromhex(commitment)), "sampling_rule": 1})
+        found = self.first.get("/pledge/randomness/v1/draw", draw=draw)["draw"]["request"]
+
+        def state():
+            return self.first.get("/pledge/randomness/v1/round", epoch=found["epoch"], round=found["round"])
+        wait("four shares arrive", lambda: len(state().get("received", [])) == threshold - 1)
+        self.pay("A payment goes on while the draw waits", "clean", 10)
+        waiting = state()
+        check("Four of seven shares do not finish the draw", waiting["round"]["status"], "ROUND_STATUS_PENDING")
+        last = self.validators[-1]
+        last.localnet("stop")
+        self.hold_share(last)
+        self.start([last])
+        ready = wait("the fifth share arrives", lambda: state() if state()["round"]["status"] == "ROUND_STATUS_READY" else None, 120)
+        check("The fifth share finishes it", ready["round"]["contributors"], [0, 1, 2, 3, 6])
+        proof = write(self.work / "proof.json", run(new, "q", "randomness", "proof", draw, "--node", self.validators[1].rpc.replace("http:", "tcp:"), "--output", "json"))
+        key = base64.b64decode(self.epoch["key"]["commitments"][0]).hex()
+        verified = run(self.tools / "draw-verify", "-key", key, "-population", population, proof)
+        print("       " + verified.replace("\n", "\n       "))
+        check("The proof verifies without a node", True)
+        evidence["draw"] = dict(epoch=self.epoch, waiting=waiting, round=ready, proof=json.loads(proof.read_text()), verified=verified,
+                                population="invoices/R1 and 99 made-up names")
+
+    def service_call(self):
+        def key(name):
+            path = self.work / f"{name}.key"
+            path.touch(0o600)
+            path.write_text(run(new, "keys", "export", name, "--unarmored-hex", "--unsafe", "--yes", "--home", self.client.home,
+                                "--keyring-backend", "test"))
+            return path
+        public = json.loads(run(new, "keys", "show", "service", "--pubkey", "--home", self.client.home, "--keyring-backend", "test"))["key"]
+        self.send("The service names the key of its offers", "service", {
+            "@type": "/pledge.payments.v1.MsgSetOfferKey", "payee": self.addresses["service"], "public_key": public})
+        tool, common = self.tools / "x402-local", ("-chain-id", chain)
+        seller, facilitator = (f"127.0.0.1:{port + options.port_offset}" for port in (8403, 8402))
+        log = (self.work / "service.log").open("a")
+        for argv in (("facilitator", "-listen", facilitator, "-key-file", key("facilitator"), "-fees", f"30000{gas}"),
+                     ("service", "-listen", seller, "-url", f"http://{seller}", "-payee", self.addresses["service"], "-offer-key-file", key("service"),
+                      "-price", f"{25 * million}{dollar}", "-intent-type", "desk/settle", "-facilitators", f"http://{facilitator}",
+                      "-dir", self.work / "results")):
+            self.services.append(subprocess.Popen([tool, argv[0], *common, "-node", self.first.grpc, *argv[1:]], stdin=subprocess.DEVNULL, stderr=log))
+
+        def answers():
+            if any(process.poll() is not None for process in self.services):
+                raise Failed("x402-local stopped: " + (self.work / "service.log").read_text()[-500:])
+            try:
+                urlopen(f"http://{seller}/report", timeout=5).close()
+            except HTTPError as error:
+                error.close()
+                return error.code == 402
+            except OSError:
+                return False
+        wait("the service asks for payment", answers)
+        purchase = (tool, "pay", *common, "-url", f"http://{seller}/report", "-key-file", key("payer"), "-vault", desk, "-reservation", "desk/service",
+                    "-max", f"{25 * million}{dollar}", "-idempotency-key", os.urandom(16).hex())
+        report = run(*purchase)
+        self.paid("service", 25)
+        check("The same call again gets the same report", run(*purchase), report)
+        self.paid("service", 0)
+        payments = self.first.get("/pledge/payments/v1/payments", payee=self.addresses["service"])["payments"]
+        check("The chain has one payment to the service", len(payments), 1)
+        trusted = evidence["upgrade"]["height"] + 1
+        self.blocks(3)  # the proof is of the state before the latest block
+        receipt = json.loads(run(tool, "receipt", *common, "-rpc", self.first.rpc, "-witness", self.validators[1].rpc, "-payee", self.addresses["service"],
+                                 "-charge-id", json.loads(report)["charge_id"], "-trust-height", trusted, "-trust-hash", self.first.block(trusted)[0]))
+        check("A light client proves the payment", receipt["proven"])
+        evidence["service_call"] = dict(payment=payments[0], receipt=receipt)
+
+    def sidecar_faults(self):
+        liar, silent = self.validators[4], self.validators[6]
+        liar.price("5")
+        liar.wallets(3, self.addresses["clean"])  # and no longer the listed one
+        silent.silence()
+        rest = sum(powers) - silent.power
+        wait("the silent sidecar drops out", lambda: int(self.price()["price"]["power"]) == rest)
+        self.blocks(12)
+        price = self.price()
+        check("A false price of 5 does not move the price", price["price"]["value"], "500000")
+        check("The silent validator's power is missing from the price", int(price["price"]["power"]), rest)
+        check("The liar cannot list the clean wallet", self.matches("clean"), 0)
+        check("The liar cannot remove the listed wallet", self.matches("listed"), 1)
+        self.pay("The clean wallet is still paid", "clean", 10)
+        self.refuse("The listed wallet is still refused", "payer", "feed_blocked", self.settle("payer", self.intent("listed", 10)))
+        self.paid("listed", 0)
+        evidence["faults"].append(dict(fault=f"the sidecar of {liar.name} lies and that of {silent.name} is silent",
+                                       power=[liar.power, silent.power], price=price, wallet_list=self.source()))
+
+        # With every sidecar gone the feeds run out, and the vault stops paying.
+        each(Validator.silence, self.validators)
+        wait("the feeds are stale", lambda: self.price()["state"] == "PRICE_STATE_STALE" and self.source()["coverage"] == "COVERAGE_STALE", 120)
+        self.refuse("Without a fresh list the clean wallet waits too", "payer", "feed_stale", self.settle("payer", self.intent("clean", 10)))
+        self.paid("clean", 0)
+        stale = self.first.height()
+        liar.price("0.5")
+        liar.wallets(2, self.addresses["listed"])
+        each(lambda v: v.observe(self.tools), self.validators)
+        self.oracles_agree("All seven report again")
+        self.pay("The clean wallet is paid again", "clean", 10)
+        evidence["faults"].append(dict(fault="every sidecar is silent", stale_at_height=stale, fresh_at_height=self.first.height()))
+
+    def halt(self):
+        stopped = self.validators[1:4]
+        each(lambda v: v.localnet("stop"), stopped[1:])
+        start = self.first.height()
+        self.blocks(4)
+        self.pay("The chain goes on without two validators", "clean", 10)
+        evidence["faults"].append(dict(fault="two validators stopped", power=[v.power for v in stopped[1:]],
+                                       from_height=start, to_height=self.first.height()))
+
+        stopped[0].localnet("stop")
+        running = [v for v in self.validators if v not in stopped]
+        time.sleep(3)  # what was already being decided
+        before = [v.height() for v in running]
+        payment = self.broadcast("A payment sent to the halted chain", "payer", self.settle("payer", self.intent("clean", 10)))
+        began = time.monotonic()
+        time.sleep(10)
+        after = [v.height() for v in running]
+        check("Without 48 of 100 power nobody makes a block", after, before)
+        halted = min(after)
+        check("The four that run have the same last block and state", len({v.block(halted) for v in running}), 1)
+        self.start(stopped)
+        pause = round(time.monotonic() - began, 1)
+        self.result("The payment sent to the halted chain", "payer", payment)
+        self.paid("clean", 10)
+        self.caught_up(self.validators)
+        check("The chain went on from the block it halted at", len({v.block(halted) for v in self.validators}), 1)
+        evidence["faults"].append(dict(fault="three validators stopped", power=[v.power for v in stopped], halted_at_height=halted,
+                                       observed_seconds=pause, waiting_payment=payment))
+
+    def compare(self):
+        """Every block of every node, and the whole state at the last height."""
+        self.blocks(2)
+        last = min(v.height() for v in self.validators) - 1
+
+        def history(v):
+            found, top = {}, last
+            while top > 0:
+                for meta in v.call("blockchain", minHeight=max(1, top - 19), maxHeight=top)["block_metas"]:
+                    found[int(meta["header"]["height"])] = meta["block_id"]["hash"], meta["header"]["app_hash"]
+                top -= 20
+            return found
+        histories = each(history, self.validators)
+        check(f"Every node has blocks 1 to {last}", all(sorted(h) == list(range(1, last + 1)) for h in histories))
+        check("Every node has the same block and app hash at every height", all(h == histories[0] for h in histories))
+        evidence["hashes"] = [dict(height=h, block=b, app=a) for h, (b, a) in sorted(histories[0].items())]
+        each(lambda v: v.localnet("stop"), self.validators)
+
+        def export(v):
+            path, config = v.home / "export.json", v.home / "config/app.toml"
+            command = new, "export", "--home", v.home, "--height", last, "--output-document", path
+            try:
+                run(*command)
+                refused = None
+            except Failed as error:
+                refused = str(error).splitlines()[0]
+            holder = "[randomness]" in config.read_text()
+            if refused and holder:
+                # The state does not depend on the share, so go on without it.
+                write(config, config.read_text().split("\n[randomness]")[0])
+                run(*command)
+            if refused or holder:
+                check(f"{v.name} exports its state with its key share in place", refused, None)
+            return hashlib.sha256(json.dumps(json.loads(path.read_text())["app_state"], sort_keys=True).encode()).hexdigest()
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            digests = list(pool.map(export, self.validators))
+        check(f"Every node exports the same state at height {last}", len(set(digests)), 1)
+        state = json.loads((self.first.home / "export.json").read_text())["app_state"]
+        self.add_up(state)
+        self.idle(state)
+        evidence["final"] = dict(height=last, state_sha256=digests[0], app_hash_of_height=last - 1, app_hash=histories[0][last][1])
+
+    def add_up(self, state):
+        held = {account["address"]: {c["denom"]: int(c["amount"]) for c in account["coins"]} for account in state["bank"]["balances"]}
+        supply = {c["denom"]: int(c["amount"]) for c in state["bank"]["supply"]}
+        total = {}
+        for coins in held.values():
+            for denom, amount in coins.items():
+                total[denom] = total.get(denom, 0) + amount
+        check("The balances of all accounts add up to the supply", total, supply)
+        check("No test dollar was made or lost", supply[dollar], sum(dollars.values()) * million)
+        names = {address: name for name, address in self.addresses.items()}
+        actual = {names.get(address, address): coins[dollar] for address, coins in held.items() if coins.get(dollar)}
+        # What nobody was paid is in the one escrow account.
+        escrow = sum(dollars.values()) * million - sum(self.owed.values())
+        module = next(a for a in state["auth"]["accounts"] if a.get("name") == "collateral")["base_account"]["address"]
+        check("Every account has what it is owed", actual, {n: a for n, a in self.owed.items() if a} | {module: escrow})
+        evidence["balances"] = dict(denom=dollar, accounts=actual, supply=supply)
+
+    def idle(self, state):
+        fresh = self.work / "fresh"
+        run(new, "init", "fresh", "--chain-id", chain, "--home", fresh)
+        default = json.loads((fresh / "config/genesis.json").read_text())["app_state"]
+        evidence["unused_modules"] = [name for name in self.added if state[name] == default[name]]
+        for name in trading:
+            if name in self.added:
+                check(f"x/{name} is present and idle", state[name] == default[name])
+            else:
+                evidence["not_shown"].append(dict(step=f"x/{name} is present and idle", reason="this binary does not have the module"))
+
+    def run(self):
+        for name, step in (
+                ("build the tools", self.build), ("make seven validators", self.genesis),
+                ("start them on v2.23", lambda: self.start(self.validators, "--binary", old)),
+                ("vote the chain up to v2.24", self.upgrade), ("vote the fee and the oracles in", self.switch_on),
+                ("run an invoice and kill a validator", self.invoice), ("open a desk that checks wallets", self.open_desk),
+                ("pay a clean and a listed wallet", self.wallet_check), ("pay with a mandate", self.mandate),
+                ("draw a sample", self.draw), ("sell a service call", self.service_call),
+                ("fail the sidecars", self.sidecar_faults), ("stop validators", self.halt), ("compare all seven", self.compare)):
+            with self.stage(name):
+                step()
+        evidence["builds"] = {name: json.loads(run(binary, "version", "--long", "--output", "json"))["commit"] + " sha256:" +
+                              hashlib.sha256(binary.read_bytes()).hexdigest() for name, binary in (("v2.23", old), ("v2.24", new))}
+
+    def clean_up(self):
+        for process in self.services:
+            process.terminate()
+        for v in self.validators:
+            v.silence()
+        each(lambda v: v.localnet("kill"), [v for v in self.validators if v.home.exists()])
+
+
+work = Path(tempfile.mkdtemp(prefix="rehearsal-"))
+rehearsal = Rehearsal(work)
+signal.signal(signal.SIGTERM, lambda *_: sys.exit("stopped"))  # and clean up
+try:
+    rehearsal.run()
+    evidence["passed"] = all(c["passed"] for c in evidence["checks"])
+except (Failed, OSError, KeyError, ValueError, StopIteration) as error:
+    evidence["error"] = f"{type(error).__name__}: {error}"
+finally:
+    rehearsal.clean_up()
+    evidence["finished"] = datetime.now(timezone.utc).isoformat()
+    options.out.parent.mkdir(parents=True, exist_ok=True)
+    write(options.out, evidence)
+    if not options.keep:
+        shutil.rmtree(work)
+print("evidence", options.out)
+if not evidence["passed"]:
+    failed = [c["name"] for c in evidence["checks"] if not c["passed"]]
+    sys.exit(evidence.get("error") or f"{len(failed)} checks failed: " + "; ".join(failed))
+print(f"{len(evidence['transactions']) + len(evidence['invoice']['steps'])} transactions, {len(evidence['checks'])} checks, all as expected")

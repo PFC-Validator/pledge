@@ -66,6 +66,7 @@ const (
 	EventWithdrawn        = "LiquidityWithdrawn"
 	EventConverted        = "LiquidityConverted"
 	EventCollected        = "LiquidityFeesCollected"
+	EventFeesOwed         = "LiquidityFeesNotCollected"
 	EventLegSettled       = "HarvestLegSettled"
 	EventLegPending       = "HarvestLegPending"
 	EventReturned         = "LiquidityReturned"

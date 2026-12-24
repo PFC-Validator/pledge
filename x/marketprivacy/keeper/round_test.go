@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"testing"
 
+	"cosmossdk.io/collections"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
 	collateral "github.com/terra-money/core/v2/x/collateral/types"
@@ -281,23 +283,104 @@ func TestWholeSetSettles(t *testing.T) {
 	}
 }
 
-// TestBestOrdersFirst has more buyers than a batch takes. The one that offers
-// least stays out, although it was sealed first.
-func TestBestOrdersFirst(t *testing.T) {
+// TestSmallOrdersDoNotDisplaceALargeOne has more small buyers at a better price
+// than several batches take. Everyone trades, and at one price.
+func TestSmallOrdersDoNotDisplaceALargeOne(t *testing.T) {
 	f := newFixture(t)
-	params, err := f.Exec.Params.Get(f.Ctx)
-	require.NoError(t, err)
-	params.MaxBatchOrders = 2
-	require.NoError(t, f.Exec.Params.Set(f.Ctx, params))
-	low, high, middle, other := f.seal(alice, buy, 5, 100), f.seal(carol, buy, 5, 300), f.seal(carol, buy, 5, 200), f.seal(bob, sell, 15, 100)
+	f.limitBatch(2)
+	large, other := f.seal(alice, buy, 1_000, 100), f.seal(bob, sell, 900, 90)
+	small := make([]secret, 7)
+	for i := range small {
+		small[i] = f.seal(carol, buy, 1, 200)
+	}
 	f.toReveal()
-	for _, s := range []secret{low, high, middle, other} {
+	bought, sold := f.reveal(large), f.reveal(other)
+	for _, s := range small {
 		f.reveal(s)
 	}
-	f.finish(1)
-	require.EqualValues(t, appstest.Endowment, f.Has(alice, appstest.Luna))
-	require.Greater(t, f.Has(carol, appstest.Luna), int64(appstest.Endowment+9*appstest.Lot))
-	require.EqualValues(t, appstest.Endowment-10*appstest.Lot-10, f.Has(bob, appstest.Luna))
+	f.toSettle()
+	require.EqualValues(t, 8, f.mustAdvance(1).LoadedBuys)
+	f.Block()
+	// The first steps only look for the price.
+	r := f.mustAdvance(1)
+	require.NotNil(t, r.Search)
+	require.Zero(t, r.Price)
+	for r.Batches == 0 {
+		f.Restart()
+		r = f.mustAdvance(1)
+	}
+	price := r.Price
+	require.Zero(t, r.Batch, "the round goes on")
+	// Nobody can take back an order that made the price.
+	f.Refused(pledgeway.ErrHeld, func() error {
+		_, _, err := f.Exec.CancelOrder(f.Ctx, &marketexecution.MsgCancelOrder{Principal: alice.Addr, OrderId: bought})
+		return err
+	})
+	f.Restart()
+	f.Block()
+	r = f.trade(1)
+	require.Equal(t, price, r.Price)
+	require.EqualValues(t, 893, f.order(bought).Filled)
+	require.EqualValues(t, 900, f.order(sold).Filled)
+	require.EqualValues(t, 100, price, "alice is left over in part")
+	require.Greater(t, r.Batches, uint64(3))
+	for n := range r.Batches {
+		require.Equal(t, price, must(f.Exec.Batches.Get(f.Ctx, collections.Join(sealed, r.Batch-n))).Price)
+	}
+	_, _, err := f.Exec.CancelOrder(f.Ctx, &marketexecution.MsgCancelOrder{Principal: alice.Addr, OrderId: bought})
+	require.NoError(t, err, "the settlement is over")
+	f.Sound()
+}
+
+// TestFailingOrderMakesNoPrice has the best buyer unable to receive anything.
+// The price is found again without that order.
+func TestFailingOrderMakesNoPrice(t *testing.T) {
+	f := newFixture(t)
+	bad, a, b := f.seal(carol, buy, 10, 300), f.seal(alice, buy, 10, 100), f.seal(bob, sell, 10, 90)
+	f.toReveal()
+	failing, bought := f.reveal(bad), f.reveal(a)
+	f.reveal(b)
+	f.toSettle()
+	f.mustAdvance(1)
+	f.Block()
+	f.Bank.Fail = func(_, to string, _ sdk.Coin) error {
+		if to == carol.Addr {
+			return pledgeway.ErrNotAllowed
+		}
+		return nil
+	}
+	r := f.mustAdvance(1)
+	require.Zero(t, r.Price)
+	require.Equal(t, marketexecution.ReasonSettlementFails, f.order(failing).Reason)
+	r = f.mustAdvance(1)
+	require.EqualValues(t, 95, r.Price)
+	require.EqualValues(t, 1, r.Batch)
+	require.EqualValues(t, 10, f.order(bought).Filled)
+	f.Sound()
+}
+
+// TestUnmetMinimumMakesNoPrice has a buyer at the best price that wants more
+// than there is, behind as many small orders as a batch takes.
+func TestUnmetMinimumMakesNoPrice(t *testing.T) {
+	f := newFixture(t)
+	f.limitBatch(1)
+	greedy := f.draft(carol, buy, 1_000, 300)
+	p := must(marketexecution.DecodeOrder(greedy.doc))
+	p.MinLots = p.Lots
+	greedy.doc.Payload = must(p.Marshal())
+	require.NoError(t, f.commit(greedy))
+	all := []secret{greedy, f.seal(carol, buy, 1, 200), f.seal(alice, buy, 10, 100), f.seal(bob, sell, 11, 90)}
+	f.toReveal()
+	var ids []string
+	for _, s := range all {
+		ids = append(ids, f.reveal(s))
+	}
+	r := f.finish(1)
+	require.EqualValues(t, 95, r.Price)
+	for i, lots := range []uint64{0, 1, 10, 11} {
+		require.Equal(t, lots, f.order(ids[i]).Filled)
+	}
+	f.Sound()
 }
 
 // TestOrderOfAnotherRound commits an order that could trade later than its
@@ -387,25 +470,22 @@ func TestRevealNeedsFundsNow(t *testing.T) {
 	f.Refused(pledgeway.ErrInsufficient, func() error { return f.try(f.opening(s)) })
 }
 
-// TestPriority fills a batch that takes one order of each side.
+// TestPriority has batches of one order of each side.
 func TestPriority(t *testing.T) {
 	f := newFixture(t)
-	params := must(f.Exec.Params.Get(f.Ctx))
-	params.MaxBatchOrders = 1
-	require.NoError(t, f.Exec.Params.Set(f.Ctx, params))
+	f.limitBatch(1)
 	first, second, worse := f.seal(alice, buy, 1, 100), f.seal(carol, buy, 1, 100), f.seal(carol, buy, 1, 99)
-	s := f.seal(bob, sell, 3, 90)
+	s := f.seal(bob, sell, 1, 90)
 	f.toReveal()
 	// The order of reveals, which everyone can see, does not count.
 	late := []string{f.reveal(worse), f.reveal(second)}
 	won := f.reveal(first)
 	f.reveal(s)
 	r := f.finish(1)
-	require.EqualValues(t, 1, r.LoadedBuys)
+	require.EqualValues(t, 3, r.LoadedBuys)
 	require.EqualValues(t, 1, f.order(won).Filled)
 	for _, id := range late {
-		_, err := f.Exec.Orders.Get(f.Ctx, id)
-		require.Error(t, err)
+		require.Zero(t, f.order(id).Filled)
 	}
 	f.toNext()
 	f.mustAdvance(1)
@@ -416,9 +496,7 @@ func TestPriority(t *testing.T) {
 // must not use up the places of the next round.
 func TestLeftovers(t *testing.T) {
 	f := newFixture(t)
-	params := must(f.Exec.Params.Get(f.Ctx))
-	params.MaxBatchOrders = 1
-	require.NoError(t, f.Exec.Params.Set(f.Ctx, params))
+	f.limitBatch(1)
 	old := f.seal(alice, buy, 5, 200)
 	f.toReveal()
 	stale := f.reveal(old)
@@ -431,7 +509,7 @@ func TestLeftovers(t *testing.T) {
 	f.toReveal()
 	f.reveal(a)
 	f.reveal(b)
-	require.EqualValues(t, 1, f.finish(2).Batch)
+	require.EqualValues(t, 1, f.finish(2).Batches)
 	require.False(t, f.order(stale).IsOpen())
 	require.Zero(t, f.Reserved(alice, appstest.USD), "the funds of the old order are free")
 	require.Equal(t, types.RevealState_REVEAL_STATE_CLOSED, f.got(1, 1).State)

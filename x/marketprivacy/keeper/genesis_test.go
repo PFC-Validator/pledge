@@ -9,6 +9,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/terra-money/core/v2/x/marketapps/appstest"
+	marketexecution "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/marketprivacy/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 )
@@ -40,6 +41,11 @@ func TestGenesisRefusesWhatCannotBe(t *testing.T) {
 		"too many reveals":      func(g *types.GenesisState) { g.Rounds[0].Reveals = 3 },
 		"uncounted load":        func(g *types.GenesisState) { g.Rounds[0].LoadedBuys = 0 },
 		"batch without load":    func(g *types.GenesisState) { g.Rounds[0].Batch, g.Rounds[0].LoadedHeight = 1, 0 },
+		"price without load":    func(g *types.GenesisState) { g.Rounds[0].Price, g.Rounds[0].LoadedHeight = 1, 0 },
+		"batches without price": func(g *types.GenesisState) { g.Rounds[0].Batches = 1 },
+		"batch without batches": func(g *types.GenesisState) { g.Rounds[0].Batch, g.Rounds[0].Price = 1, 1 },
+		"price and search":      func(g *types.GenesisState) { g.Rounds[0].Price, g.Rounds[0].Search = 1, &marketexecution.PriceSearch{} },
+		"impossible search":     func(g *types.GenesisState) { g.Rounds[0].Search = &marketexecution.PriceSearch{Bid: 1, Ask: 2} },
 		"missing commitment":    func(g *types.GenesisState) { g.Commitments = g.Commitments[1:] },
 		"commitment twice":      func(g *types.GenesisState) { g.Commitments = append(g.Commitments, g.Commitments[0]) },
 		"changed commitment":    func(g *types.GenesisState) { g.Commitments[0].Hash[0]++ },

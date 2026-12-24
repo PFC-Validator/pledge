@@ -30,7 +30,8 @@ message Market {
   ];
   // min_lots is the smallest order. The owner can change it.
   uint64 min_lots = 7;
-  // batch_blocks is the least number of blocks from one batch to the next.
+  // batch_blocks is the least number of blocks from one batch to the next. The
+  // batches of a run do not wait for it.
   uint64 batch_blocks = 8;
   bool paused = 9;
   // last_sequence numbers the orders, which is their priority at one price.
@@ -39,6 +40,35 @@ message Market {
   int64 last_batch_height = 12;
   uint64 last_price = 13;
   int64 created_height = 14;
+  // sequence_height is the block of the newest order, and prior_sequence the
+  // last sequence from before that block.
+  int64 sequence_height = 15;
+  uint64 prior_sequence = 16;
+  // run_sequence is set while a run goes on: a batch had no room for all orders
+  // that cross, and the next ones go on with the orders up to this sequence.
+  // Later orders wait for the end of the run, so that nobody can keep an order
+  // from its turn with a stream of new ones.
+  uint64 run_sequence = 17;
+}
+
+// PriceSearch looks for the one price at which a closed set of orders trades,
+// however many batches that takes. It matches them batch by batch and moves
+// nothing. The last pair and the orders left over give the price.
+message PriceSearch {
+  SearchPosition buys = 1 [(gogoproto.nullable) = false];
+  SearchPosition sells = 2 [(gogoproto.nullable) = false];
+  // bid and ask are the limits of the last pair. Zero means none yet.
+  uint64 bid = 3;
+  uint64 ask = 4;
+}
+
+// SearchPosition is how far a search has come on one side.
+message SearchPosition {
+  // rank and sequence are the last order's place in the book.
+  uint64 rank = 1;
+  uint64 sequence = 2;
+  // used is how many of its lots are matched.
+  uint64 used = 3;
 }
 
 // Side is what an order does with the base asset.
@@ -68,7 +98,8 @@ message OrderPayload {
   // seller takes.
   uint64 price = 4;
   // min_lots is the smallest partial fill. Zero means one lot. All the lots
-  // makes the order all or nothing. The end of an order may be smaller.
+  // makes the order all or nothing. The end of an order may be smaller. It
+  // counts in each batch, also when many small orders fill one.
   uint64 min_lots = 5;
   // beneficiary receives what the order buys.
   string beneficiary = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];

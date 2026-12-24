@@ -33,6 +33,7 @@ import (
 
 	"github.com/terra-money/core/v2/app/config"
 	"github.com/terra-money/core/v2/cmd/marketreplica/feed"
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 )
 
@@ -60,7 +61,10 @@ type options struct {
 	limits                                                limits
 	pace                                                  pace
 	budget                                                budget
-	poll                                                  time.Duration
+	// blocks and ahead are how far away a deadline can be.
+	blocks int64
+	ahead  time.Duration
+	poll   time.Duration
 }
 
 type list struct{ to *[]string }
@@ -93,7 +97,9 @@ func parse(args []string) (*options, error) {
 	regular := f.Int("max-regular", 10_000, "most unresolved requests of the regular queue")
 	cancels := f.Int("max-cancels", 10_000, "most unresolved cancels")
 	trades := f.Int("max-trades", 10_000, "most unresolved requests of the trade queue")
-	f.IntVar(&o.limits.signer, "max-signer", 1_000, "most unresolved requests of one signer in each queue")
+	f.IntVar(&o.limits.signer, "max-signer", 1_000, "most unresolved requests of one signer in each queue. A signer never gets more than what is left for all others")
+	f.Int64Var(&o.blocks, "max-blocks-ahead", 2_000_000, "how many blocks away a deadline can be")
+	f.DurationVar(&o.ahead, "max-time-ahead", 90*24*time.Hour, "how long away a deadline can be, when it is a time")
 	f.IntVar(&o.budget.total, "txs-per-block", 10, "most transactions for each block. Gateways of one market share the chain's room, so divide it among them")
 	f.IntVar(&o.budget.cancels, "cancel-reserve", 6, "how many of them only cancels can use")
 	f.IntVar(&o.pace.batch, "batch", 50, "most orders in a transaction")
@@ -104,7 +110,8 @@ func parse(args []string) (*options, error) {
 	f.Int64Var(&o.pace.timeout, "timeout-blocks", 20, "blocks after which an uncommitted transaction is dead")
 	f.DurationVar(&o.pace.resend, "resend", 3*time.Second, "how often to offer what is not committed yet")
 	f.DurationVar(&o.pace.index, "index-wait", time.Minute, "how long to wait for the node's transaction index")
-	f.IntVar(&o.pace.window, "cancel-window", 100, "most cancels under way at once")
+	f.IntVar(&o.pace.window, "cancel-window", 100, "most cancels that are looked at in a round, shared among their signers")
+	f.Int64Var(&o.pace.hold, "hold-blocks", 20, "most blocks for which a settlement that cannot end yet keeps the queue waiting")
 	f.DurationVar(&o.pace.retry, "retry", time.Second, "first pause after the chain did not take something")
 	f.DurationVar(&o.pace.maxRetry, "max-retry", 30*time.Second, "longest pause")
 	f.DurationVar(&o.poll, "poll", 500*time.Millisecond, "how often to look at the node when nothing happens")
@@ -129,7 +136,7 @@ func parse(args []string) (*options, error) {
 		return nil, errors.New("only one of the brokers and the committee can order the regular queue")
 	case o.budget.cancels < 1 || o.budget.total <= o.budget.cancels:
 		return nil, errors.New("-cancel-reserve must be at least 1 and less than -txs-per-block")
-	case o.pace.batch < 1 || o.pace.window < 1 || o.pace.timeout < 1 || o.pace.maxGas < o.pace.baseGas+o.pace.orderGas || o.poll <= 0:
+	case o.pace.batch < 1 || o.pace.window < 1 || o.pace.timeout < 1 || o.pace.hold < 1 || o.blocks < 1 || o.ahead <= 0 || o.pace.maxGas < o.pace.baseGas+o.pace.orderGas || o.poll <= 0:
 		return nil, errors.New("the pace needs positive numbers, and gas for at least one order")
 	}
 	return o, nil
@@ -199,7 +206,7 @@ func serve(ctx context.Context, args []string) error {
 		return err
 	}
 	defer conn.Close()
-	g, err := newGateway(ctx, o, signer, keys, newNode(conn, o.rules.ChainID))
+	g, err := newGateway(ctx, o, signer, keys, newNode(conn, o.rules.ChainID), admission.New(conn, o.rules.Matchers))
 	if err != nil {
 		return err
 	}
@@ -222,7 +229,7 @@ func (g *gateway) close() {
 	}
 }
 
-func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry.KeySet, chain *node) (g *gateway, err error) {
+func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry.KeySet, chain *node, checker *admission.Checker) (g *gateway, err error) {
 	g = &gateway{options: o}
 	defer func() {
 		if err != nil {
@@ -260,11 +267,14 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 		return nil, err
 	}
 	g.closers = append(g.closers, func() { _ = g.store.close() })
+	if err := g.store.friends(checker.Know); err != nil {
+		return nil, err
+	}
 	drains := map[entry.Queue]*drain{}
 	for _, q := range queues {
 		d := &drain{
 			queue: q, source: localLog{g.store, q}, read: o.rules.Check, store: g.store, node: chain, budget: &o.budget, pace: o.pace,
-			topic: o.topic, now: time.Now, sent: map[string]time.Time{}, waiting: map[string]time.Time{}, notes: map[string]string{},
+			topic: o.topic, now: time.Now, tries: map[string]*attempt{}, served: map[string]time.Time{}, notes: map[string]string{},
 		}
 		switch q {
 		case entry.Queue_QUEUE_REGULAR:
@@ -281,7 +291,7 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 	}
 	if o.committee != "" {
 		s := &sequencing{
-			committee: committee, rules: o.rules, store: g.store, node: chain, resend: o.pace.resend, now: time.Now, offered: map[string]time.Time{},
+			committee: committee, rules: o.rules, store: g.store, node: chain, pace: o.pace, now: time.Now,
 		}
 		for _, address := range strings.Split(o.peers, ",") {
 			c, err := grpc.NewClient(address, transport(o.committeeTLS))
@@ -301,7 +311,10 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 	for _, d := range drains {
 		g.loops = append(g.loops, func(ctx context.Context) { d.run(ctx, o.poll) })
 	}
-	g.server = &server{rules: o.rules, limits: o.limits, store: g.store, node: chain, keys: keys, drains: drains, topic: o.topic, poll: o.poll}
+	g.server = &server{
+		rules: o.rules, limits: o.limits, store: g.store, node: chain, keys: keys, drains: drains, topic: o.topic, poll: o.poll,
+		checker: checker, blocks: o.blocks, ahead: o.ahead,
+	}
 	g.loops = append(g.loops, func(ctx context.Context) {
 		loop(ctx, "node", o.poll, func(ctx context.Context) (bool, error) {
 			head, err := chain.head(ctx)

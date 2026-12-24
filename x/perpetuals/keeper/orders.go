@@ -12,7 +12,6 @@ import (
 	intents "github.com/terra-money/core/v2/x/intents/types"
 	"github.com/terra-money/core/v2/x/perpetuals/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
-	"github.com/terra-money/core/v2/x/pledgeway/exact"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	"github.com/terra-money/core/v2/x/pledgeway/market"
 )
@@ -66,16 +65,27 @@ func (h orderHandler) Open(ctx sdk.Context, i intents.Intent) error {
 		if t.FillRule != intents.FillRule_FILL_RULE_PARTIAL {
 			return errorsmod.Wrap(pledgeway.ErrNotAllowed, "orders need an intent type that can be filled in parts")
 		}
-		if revision, bps, err := k.fees.TradeFee(ctx, m.Id); err != nil {
-			return err
-		} else if terms.Fee != (types.FeeTerms{Revision: revision, Bps: bps}) {
-			return errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the fee is %d basis points in revision %d, and %d in %d were signed", bps, revision, terms.Fee.Bps, terms.Fee.Revision)
+		// Orders arrive also while there is no fee to sign. They can then only
+		// reduce positions, or take over failing ones.
+		if fee, _ := k.rate(ctx, m.Id); terms.Fee != fee {
+			return errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the fee is %d basis points in revision %d, and %d in %d were signed", fee.Bps, fee.Revision, terms.Fee.Bps, terms.Fee.Revision)
 		}
-		o := types.Order{Id: i.Id, Trader: doc.Principal, Terms: terms, Lots: doc.Quantity.Uint64(), Value: sdkmath.ZeroInt(), Fee: sdkmath.ZeroInt()}
+		zero := sdkmath.ZeroInt()
+		o := types.Order{Id: i.Id, Trader: doc.Principal, Terms: terms, Lots: doc.Quantity.Uint64(), Value: zero, Fee: zero, Waived: zero}
 		emit(ctx, "OrderAccepted", o.Id, attr("market", m.Id), attr("trader", o.Trader), attr("side", terms.Side.String()),
 			attr("lots", number(o.Lots)), attr("price", number(terms.Price)))
 		return k.Orders.Set(ctx, o.Id, o)
 	})
+}
+
+// rate is the fee that orders are signed with now, and nothing when x/fees
+// cannot say.
+func (k *Keeper) rate(ctx sdk.Context, id string) (types.FeeTerms, error) {
+	revision, bps, err := k.fees.TradeFee(ctx, id)
+	if err != nil {
+		return types.FeeTerms{}, err
+	}
+	return types.FeeTerms{Revision: revision, Bps: bps}, nil
 }
 
 func otherVersion(m types.Market, signed uint64) error {
@@ -124,29 +134,49 @@ func (k *Keeper) take(ctx sdk.Context, m types.Market, executor, receipt, id str
 		return fail(market.NotFound(err, "order", id))
 	}
 	// The schedule may have changed since the order arrived, but not its rate.
-	if _, bps, err := k.fees.TradeFee(ctx, m.Id); err != nil {
-		return fail(err)
-	} else if bps != o.Terms.Fee.Bps {
-		return fail(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the fee is now %d basis points, and order %s was signed for %d", bps, o.Id, o.Terms.Fee.Bps))
+	// Without any rate payFee decides.
+	if now, err := k.rate(ctx, m.Id); err == nil && now.Bps != o.Terms.Fee.Bps {
+		return fail(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the fee is now %d basis points, and order %s was signed for %d", now.Bps, o.Id, o.Terms.Fee.Bps))
 	}
 	o.Filled, o.Value = o.Filled+lots, o.Value.Add(sdkmath.NewIntFromUint64(lots).Mul(sdkmath.NewIntFromUint64(price)))
-	total := exact.MulDiv(o.Value.Mul(m.Terms.Tick), sdkmath.NewInt(int64(o.Terms.Fee.Bps)), sdkmath.NewInt(types.BasisPoints))
+	total := o.Due(m.Terms)
 	fee := total.Sub(o.Fee)
 	o.Fee = total
 	return o, fee, k.Orders.Set(ctx, o.Id, o)
 }
 
 // payFee sends an order's fee out of the market's custody, after the records
-// were saved.
-func (k *Keeper) payFee(ctx sdk.Context, m types.Market, o types.Order, receipt string, basis, fee sdkmath.Int) error {
-	before := k.escrow.Held(ctx, m.Id, m.Terms.QuoteDenom)
-	if err := k.fees.CreditTradeFee(inTransfer(ctx), k.escrow.Address(m.Id), expected.TradeFeeCredit{
-		Market: m.Id, Operation: o.Id, Fill: receipt, Revision: o.Terms.Fee.Revision, Basis: quote(m, basis), Amount: fee,
-	}); err != nil {
-		return err
+// were saved. When x/fees has no price for it, a trade that lowers risk goes on
+// without a fee, because no schedule may keep a position open. A transfer that
+// fails is no reason for that, and can be tried again.
+func (k *Keeper) payFee(ctx sdk.Context, m *types.Market, s *party, receipt string, basis sdkmath.Int, reduces bool) error {
+	fee, before := s.leg.Fee, k.escrow.Held(ctx, m.Id, m.Terms.QuoteDenom)
+	_, unpriced := k.rate(ctx, m.Id)
+	err := market.Atomic(ctx, func(ctx sdk.Context) error {
+		if unpriced != nil {
+			return unpriced
+		}
+		return k.fees.CreditTradeFee(inTransfer(ctx), k.escrow.Address(m.Id), expected.TradeFeeCredit{
+			Market: m.Id, Operation: s.order.Id, Fill: receipt, Revision: s.order.Terms.Fee.Revision, Basis: quote(*m, basis), Amount: fee,
+		})
+	})
+	if err != nil {
+		// ErrNotAllowed is the answer of a rule that does not list the denom.
+		if !reduces || unpriced == nil && !errors.Is(err, pledgeway.ErrNotAllowed) {
+			return err
+		}
+		m.Charge(&s.p, fee.Neg())
+		s.leg.Fee = sdkmath.ZeroInt()
+		s.order.Fee, s.order.Waived = s.order.Fee.Sub(fee), s.order.Waived.Add(basis.Quo(m.Terms.Tick))
+		emit(ctx, "FeeWaived", m.Id, attr("order", s.order.Id), attr("receipt", receipt), attr("fee", fee.String()))
+		ctx.Logger().Error("a trade went on without its fee", "market", m.Id, "order", s.order.Id, "err", err)
+		if err := k.Orders.Set(ctx, s.order.Id, *s.order); err != nil {
+			return err
+		}
+		return k.save(ctx, *m, s.p)
 	}
 	if paid := before.Sub(k.escrow.Held(ctx, m.Id, m.Terms.QuoteDenom)); !paid.Equal(fee) {
-		return errorsmod.Wrapf(sdkerrors.ErrLogic, "the fee of order %s is %s and %s was paid", o.Id, fee, paid)
+		return errorsmod.Wrapf(sdkerrors.ErrLogic, "the fee of order %s is %s and %s was paid", s.order.Id, fee, paid)
 	}
 	return nil
 }

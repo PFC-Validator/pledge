@@ -495,6 +495,23 @@ func TestDivergenceAndLineage(t *testing.T) {
 	o := f.observe(a)
 	f.Equal(types.Status_STATUS_VALID, o.Status)
 	f.Equal([]string{"binance"}, o.SharedLineage)
+	_, err := f.k.RequireValue(f.ctx, a, 0)
+	f.NoError(err)
+
+	// A second opinion that is on trial cannot confirm anything, whether its
+	// feed or its source is.
+	p := f.oracle.prices["luna-b"]
+	p.Shadow = true
+	f.oracle.prices["luna-b"] = p
+	f.held(a, types.ReasonShadow)
+	f.price("luna-b", 10_000, 0)
+	trial := second
+	trial.Id, trial.Shadow = "luna-trial", true
+	trialRef := f.must(trial)
+	on := s
+	on.Id, on.Compare = "luna-on-trial", &trialRef
+	f.held(f.must(on), types.ReasonShadow)
+
 	f.price("luna-a", 10_101, 0)
 	f.held(a, types.ReasonDivergent)
 	f.price("luna-a", 9_899, 0)
@@ -502,7 +519,7 @@ func TestDivergenceAndLineage(t *testing.T) {
 
 	s.Compare = &a
 	s.Id = "luna-c"
-	_, err := f.source(s)
+	_, err = f.source(s)
 	f.Error(err, "a comparison has no comparison")
 }
 

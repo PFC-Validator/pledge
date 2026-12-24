@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"errors"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
@@ -481,6 +482,44 @@ func TestSmallHarvestsWait(t *testing.T) {
 	f.trade("ab", "5000000uaa")
 	require.Zero(t, f.epoch().Failures)
 	require.Zero(t, f.held(treasury, "uaa"))
+}
+
+// Fees that a withdrawal could not collect are collected by a later epoch,
+// however small they are, and the position stays in sight until then.
+func TestFeesLeftBehindAreCollectedLater(t *testing.T) {
+	f := newFixture(t, claimable, func(c *types.Config, _ limits) { c.MinHarvest = coins("1000000uaa,1000000ubb") }).deployed(4_000, 3_000, 2_000)
+	f.trade("bc", "5000000ubb")
+	pool, down := lptypes.SimulatedPoolAddress("bc"), true
+	paid := 0
+	f.bank.Refuse = func(from, _ sdk.AccAddress, _ sdk.Coins) error {
+		if !from.Equals(pool) {
+			return nil
+		}
+		// The first payment of the withdrawal is that of the fees.
+		if paid++; down && paid != 2 {
+			return errors.New("no")
+		}
+		return nil
+	}
+	f.ok(f.lp.Unwind(f.ctx, &lptypes.MsgUnwind{Signer: owner, Account: mandate, Venue: poolBC}))
+	require.True(t, f.shares(poolBC).IsZero())
+	c := config()
+	c.Positions = c.Positions[:2]
+	f.ok(f.msg.ScheduleConfig(f.ctx, &types.MsgScheduleConfig{Owner: owner, Mandate: mandate, Config: c}))
+	f.ok(f.msg.SetStopped(f.ctx, &types.MsgSetStopped{Signer: owner, Mandate: mandate, Stopped: true}))
+	f.skip(20)
+	require.Positive(t, f.epoch().Failures)
+	require.NotNil(t, f.mandate().Pending, "it would lose sight of the fees")
+	require.Zero(t, f.held(treasury, "ubb"))
+
+	down = false
+	require.Zero(t, f.epoch().Failures)
+	require.Positive(t, f.held(treasury, "ubb"))
+	p, err := f.book.GetPosition(f.ctx, mandate, poolBC)
+	require.NoError(t, err)
+	require.False(t, p.FeesOwed)
+	f.epoch()
+	require.Nil(t, f.mandate().Pending)
 }
 
 func TestAPriceMoveIsNoFee(t *testing.T) {

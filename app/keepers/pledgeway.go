@@ -13,6 +13,7 @@ import (
 	"github.com/terra-money/core/v2/app/recoverylock"
 	agentskeeper "github.com/terra-money/core/v2/x/agents/keeper"
 	agentstypes "github.com/terra-money/core/v2/x/agents/types"
+	alliancelptypes "github.com/terra-money/core/v2/x/alliancelp/types"
 	attestationkeeper "github.com/terra-money/core/v2/x/attestation/keeper"
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
@@ -21,10 +22,13 @@ import (
 	dispatchtypes "github.com/terra-money/core/v2/x/dispatch/types"
 	feeskeeper "github.com/terra-money/core/v2/x/fees/keeper"
 	feestypes "github.com/terra-money/core/v2/x/fees/types"
+	incentivestypes "github.com/terra-money/core/v2/x/incentives/types"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
 	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
+	liquidationqueuetypes "github.com/terra-money/core/v2/x/liquidationqueue/types"
+	liquiditytypes "github.com/terra-money/core/v2/x/liquidity/types"
 	liquidstakingkeeper "github.com/terra-money/core/v2/x/liquidstaking/keeper"
 	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
@@ -36,16 +40,19 @@ import (
 	marketexecutiontypes "github.com/terra-money/core/v2/x/marketexecution/types"
 	marketprivacykeeper "github.com/terra-money/core/v2/x/marketprivacy/keeper"
 	marketprivacytypes "github.com/terra-money/core/v2/x/marketprivacy/types"
+	marketrisktypes "github.com/terra-money/core/v2/x/marketrisk/types"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
 	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
 	paymentskeeper "github.com/terra-money/core/v2/x/payments/keeper"
 	paymentstypes "github.com/terra-money/core/v2/x/payments/types"
+	perpetualstypes "github.com/terra-money/core/v2/x/perpetuals/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	poolguardtypes "github.com/terra-money/core/v2/x/poolguard/types"
 	priceoraclekeeper "github.com/terra-money/core/v2/x/priceoracle/keeper"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
 	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
@@ -71,6 +78,8 @@ var PledgewayModules = []string{
 	paymentstypes.ModuleName, jobstypes.ModuleName, routestypes.ModuleName, dispatchtypes.ModuleName,
 	feestypes.ModuleName, marketdatatypes.ModuleName, tickertypes.ModuleName, vaultstypes.ModuleName,
 	marketexecutiontypes.ModuleName, marketprivacytypes.ModuleName, marketappstypes.ModuleName,
+	liquidationqueuetypes.ModuleName, marketrisktypes.ModuleName, poolguardtypes.ModuleName, perpetualstypes.ModuleName,
+	alliancelptypes.ModuleName, incentivestypes.ModuleName, liquiditytypes.ModuleName,
 }
 
 // PledgewayStoreKeys are the stores of these modules. No store's name may
@@ -82,7 +91,10 @@ var PledgewayStoreKeys = func() []string {
 }()
 
 // PledgewayAccounts are the module accounts that upgrade v2.24 adds.
-var PledgewayAccounts = []string{collateraltypes.ModuleName, jobstypes.ModuleName, feestypes.ModuleName, vaultstypes.ModuleName}
+var PledgewayAccounts = []string{
+	collateraltypes.ModuleName, jobstypes.ModuleName, feestypes.ModuleName, vaultstypes.ModuleName,
+	alliancelptypes.SimulatedAccount, incentivestypes.ModuleName,
+}
 
 // setPledgewayKeepers builds the modules of v2.24 and connects them. Which
 // handlers exist decides what a transaction does, so the set may depend only
@@ -161,6 +173,8 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 	keepers.OperationalRiskKeeper.SetContracts(operationalriskkeeper.WasmContracts(&keepers.WasmKeeper))
 	keepers.OperationalRiskKeeper.RegisterSubjects(operationalrisktypes.TypeVault, operationalriskkeeper.VaultSubjects(keepers.CollateralKeeper))
 
+	keepers.setMarketKeepers(cdc, bank, paying, chainID, authority)
+
 	// A revoked approval or receipt opens an exception on its obligation.
 	keepers.AttestationKeeper.SetHooks(keepers.ObligationsKeeper)
 
@@ -174,6 +188,8 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 		guard(expected.HandlerGuarantee, keepers.CollateralKeeper.GuaranteeHandler()))
 	keepers.IntentsKeeper.RegisterHandler(expected.HandlerSettle,
 		guard(expected.HandlerSettle, keepers.PaymentsKeeper.SettleHandler()))
+	keepers.IntentsKeeper.RegisterHandler(expected.HandlerPerpetualOrder,
+		guard(expected.HandlerPerpetualOrder, keepers.PerpetualsKeeper.OrderHandler()))
 	for name, h := range map[string]expected.IntentHandler{
 		expected.HandlerOrder:  keepers.MarketPrivacyKeeper.Guard(keepers.MarketAppsKeeper.Guard(expected.HandlerOrder, keepers.MarketExecutionKeeper.OrderHandler())),
 		expected.HandlerQuote:  keepers.MarketAppsKeeper.Guard(expected.HandlerQuote, keepers.MarketExecutionKeeper.QuoteHandler()),

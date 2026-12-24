@@ -30,6 +30,9 @@ const (
 	// MaxFillID leaves room for the prefix that tells a match from a
 	// liquidation in x/intents.
 	MaxFillID = 60
+	// MaxVolumeBps bounds the volume floor of a window. Raising the floor by
+	// opening lots then moves less than the fee for opening them.
+	MaxVolumeBps = 2_500
 	// ContractPrefix and a market's ID are the denom of its orders.
 	ContractPrefix = "perp/"
 )
@@ -62,6 +65,7 @@ const (
 	ReasonInsuranceLow   = "insurance_low"
 	ReasonThroughput     = "block_liquidations"
 	ReasonWindowMissed   = "window_missed"
+	ReasonVolumeLow      = "volume_low"
 	ReasonDeficit        = "deficit"
 	ReasonAuthority      = "authority"
 )

@@ -33,7 +33,8 @@ type removal struct{ order, reason string }
 // queue is one side of a book, read in priority order as far as a batch needs.
 type queue struct {
 	side types.Side
-	// last is where to read on from.
+	// from is where a search left off, and last is where to read on from.
+	from types.SearchPosition
 	last *bookKey
 	// entries can take part, unsettleable cannot be settled, and passed are
 	// those whose minimum the other side cannot meet.
@@ -47,10 +48,33 @@ type queue struct {
 type book struct {
 	bids, asks queue
 	most       int
+	// newest is the last sequence that takes part.
+	newest uint64
+	// price is what the batch trades at, when that is already decided.
+	price uint64
 }
 
-func newBook(p types.Params) *book {
-	return &book{bids: queue{side: types.Side_SIDE_BUY}, asks: queue{side: types.Side_SIDE_SELL}, most: int(p.MaxBatchOrders)}
+func (k *Keeper) newBook(ctx sdk.Context, newest uint64) (*book, error) {
+	p, err := k.Params.Get(ctx)
+	return &book{bids: queue{side: types.Side_SIDE_BUY}, asks: queue{side: types.Side_SIDE_SELL}, most: int(p.MaxBatchOrders), newest: newest}, err
+}
+
+// cut reports whether a match of so many lots stopped because the batch had no
+// room for the next orders, and not because the book no longer crosses.
+func (b *book) cut(lots uint64) bool {
+	return !b.bids.done && types.UsedUp(b.bids.entries, lots) || !b.asks.done && types.UsedUp(b.asks.entries, lots)
+}
+
+// accepts reports whether an order can trade at the batch's price.
+func (b *book) accepts(o types.Order) bool {
+	switch {
+	case b.price == 0:
+		return true
+	case o.Terms.Side == types.Side_SIDE_BUY:
+		return o.Terms.Price >= b.price
+	default:
+		return o.Terms.Price <= b.price
+	}
 }
 
 // removals are the orders to take out of the book. Those that wait for their
@@ -85,34 +109,43 @@ func (q *queue) keep(rest []types.Entry) {
 
 // fill reads on until the side has as many orders as a batch may have.
 //
-// An order takes part from the block after the one it arrived in, so nobody
-// can answer an order in front of a batch. Orders of this block are not counted
-// at all: there are only as many as fit in the block, and each cost more to
-// place than it costs to pass over. The others that cannot take part count
+// Orders that are too new are not counted at all. They are passed over by their
+// key alone, which costs far less than placing one, and there are only as many
+// as arrived since the run began. The others that cannot take part count
 // against a wider limit.
-func (k *Keeper) fill(ctx sdk.Context, m types.Market, q *queue, most int) error {
-	if q.done || q.full || len(q.entries) >= most {
+func (k *Keeper) fill(ctx sdk.Context, m types.Market, b *book, q *queue) error {
+	if q.done || q.full || len(q.entries) >= b.most {
 		return nil
 	}
 	span := new(collections.Range[bookKey]).EndExclusive(collections.Join4(m.Id, int32(q.side)+1, uint64(0), uint64(0)))
 	if q.last == nil {
-		span = span.StartInclusive(collections.Join4(m.Id, int32(q.side), uint64(0), uint64(0)))
+		span = span.StartInclusive(collections.Join4(m.Id, int32(q.side), q.from.Rank, q.from.Sequence))
 	} else {
 		span = span.StartExclusive(*q.last)
 	}
 	q.done = true
 	return k.Book.Walk(ctx, span, func(key bookKey, id string) (bool, error) {
-		q.last = &key
+		if key.K4() > b.newest {
+			return false, nil
+		}
+		if q.read >= b.most*types.ReadFactor {
+			q.done, q.full = false, true
+			return true, nil
+		}
 		o, err := k.order(ctx, id)
 		if err != nil {
 			return true, err
 		}
-		if o.OpenedHeight >= ctx.BlockHeight() {
-			return false, nil
-		}
-		if q.read >= most*types.ReadFactor {
-			q.done, q.full = false, true
+		if !b.accepts(o) {
 			return true, nil
+		}
+		q.last = &key
+		e := o.Entry()
+		if key.K3() == q.from.Rank && key.K4() == q.from.Sequence {
+			if q.from.Used >= e.Lots {
+				return false, nil
+			}
+			e.Lots -= q.from.Used
 		}
 		q.read++
 		reason, err := k.unsettleable(ctx, m, o)
@@ -121,11 +154,11 @@ func (k *Keeper) fill(ctx sdk.Context, m types.Market, q *queue, most int) error
 		}
 		switch {
 		case reason == "":
-			q.entries = append(q.entries, o.Entry())
-		case len(q.unsettleable) < most:
+			q.entries = append(q.entries, e)
+		case len(q.unsettleable) < b.most:
 			q.unsettleable = append(q.unsettleable, removal{id, reason})
 		}
-		if len(q.entries) >= most {
+		if len(q.entries) >= b.most {
 			q.done = false
 			return true, nil
 		}
@@ -133,25 +166,33 @@ func (k *Keeper) fill(ctx sdk.Context, m types.Market, q *queue, most int) error
 	})
 }
 
-// propose applies the rules to the book. Orders that the rules leave out make
+// read brings the book's best orders in. Orders that the rules leave out make
 // room for the next ones.
-func (k *Keeper) propose(ctx sdk.Context, m types.Market, b *book) (types.BatchResult, error) {
-	r := types.BatchResult{ChainId: ctx.ChainID(), Market: m.Id, Number: m.LastBatch + 1}
+func (k *Keeper) read(ctx sdk.Context, m types.Market, b *book) error {
 	for {
-		if err := k.fill(ctx, m, &b.bids, b.most); err != nil {
-			return r, err
-		}
-		if err := k.fill(ctx, m, &b.asks, b.most); err != nil {
-			return r, err
+		if err := errors.Join(k.fill(ctx, m, b, &b.bids), k.fill(ctx, m, b, &b.asks)); err != nil {
+			return err
 		}
 		bids, asks := types.LeaveOut(b.bids.entries, b.asks.entries)
 		if len(bids) == len(b.bids.entries) && len(asks) == len(b.asks.entries) {
-			r.Price, r.Lots, r.Fills = types.Match(bids, asks)
-			return r, nil
+			return nil
 		}
 		b.bids.keep(bids)
 		b.asks.keep(asks)
 	}
+}
+
+// propose applies the rules to the book.
+func (k *Keeper) propose(ctx sdk.Context, m types.Market, b *book) (types.BatchResult, error) {
+	r := types.BatchResult{ChainId: ctx.ChainID(), Market: m.Id, Number: m.LastBatch + 1}
+	if err := k.read(ctx, m, b); err != nil {
+		return r, err
+	}
+	r.Price, r.Lots, r.Fills = types.Match(b.bids.entries, b.asks.entries)
+	if r.Lots > 0 && b.price > 0 {
+		r.Price = b.price
+	}
+	return r, nil
 }
 
 func without(side []types.Entry, id string) []types.Entry {
@@ -170,6 +211,10 @@ func without(side []types.Entry, id string) []types.Entry {
 // An order whose own transfer fails is left out and the rest is matched again,
 // so that it cannot hold up the market. When nothing trades without it, the
 // call fails and changes nothing, because the cause may pass.
+//
+// A batch that has no room for all orders that cross starts a run. The next
+// batches need not wait, and go on with the orders that were there, until
+// those no longer cross.
 func (k *Keeper) SettleBatch(ctx sdk.Context, msg *types.MsgSettleBatch) (*types.MsgSettleBatchResponse, error) {
 	if _, err := pledgeway.Address("executor", msg.Executor); err != nil {
 		return nil, err
@@ -184,23 +229,67 @@ func (k *Keeper) SettleBatch(ctx sdk.Context, msg *types.MsgSettleBatch) (*types
 	if msg.Number >= 1 && msg.Number <= m.LastBatch {
 		return k.settled(ctx, msg)
 	}
-	switch next := m.LastBatchHeight + int64(m.BatchBlocks); {
+	wait := errorsmod.Wrapf(pledgeway.ErrState, "the next batch of market %s is at height %d", m.Id, m.NextBatch())
+	early := ctx.BlockHeight() < m.NextBatch()
+	switch {
 	case msg.Number != m.LastBatch+1:
 		return nil, errorsmod.Wrapf(pledgeway.ErrState, "the next batch of market %s is %d", m.Id, m.LastBatch+1)
 	case m.Paused:
 		return nil, errorsmod.Wrapf(pledgeway.ErrHeld, "market %s is paused", m.Id)
-	case m.LastBatch > 0 && ctx.BlockHeight() < next:
-		return nil, errorsmod.Wrapf(pledgeway.ErrState, "the next batch of market %s is at height %d", m.Id, next)
+	case m.RunSequence == 0 && early:
+		return nil, wait
+	}
+	if m.RunSequence > 0 {
+		if err := k.checkBudget(ctx, m); err != nil {
+			return nil, err
+		}
 	}
 	var res *types.MsgSettleBatchResponse
 	err = atomic(ctx, func(ctx sdk.Context) error {
-		res, err = k.settleBatch(ctx, m, msg)
-		return err
+		waves := m.Waves(ctx.BlockHeight())
+		for i, newest := range waves {
+			b, err := k.newBook(ctx, newest)
+			if err != nil {
+				return err
+			}
+			res, err = k.settleBatch(ctx, m, b, msg)
+			// A run that is stuck on failing orders does not keep others waiting.
+			if c := (culprit{}); errors.As(err, &c) && i+1 < len(waves) {
+				continue
+			}
+			if err != nil || !idle(res) {
+				return err
+			}
+		}
+		if early {
+			return wait
+		}
+		return errorsmod.Wrapf(pledgeway.ErrState, "nothing in the book of market %s can trade", m.Id)
 	})
 	if err != nil {
 		return nil, err
 	}
 	return res, nil
+}
+
+// idle reports whether a settlement found nothing to do.
+func idle(res *types.MsgSettleBatchResponse) bool {
+	return res.Batch.Lots == 0 && len(res.Suspended) == 0
+}
+
+// checkBudget bounds the batches of a run in one block.
+func (k *Keeper) checkBudget(ctx sdk.Context, m types.Market) error {
+	if m.LastBatch < types.MaxBlockBatches {
+		return nil
+	}
+	b, err := k.Batches.Get(ctx, collections.Join(m.Id, m.LastBatch+1-types.MaxBlockBatches))
+	if err != nil {
+		return err
+	}
+	if b.Height == ctx.BlockHeight() {
+		return errorsmod.Wrapf(pledgeway.ErrState, "market %s had %d batches in this block and goes on in the next", m.Id, types.MaxBlockBatches)
+	}
+	return nil
 }
 
 // settled returns the receipt of an earlier batch.
@@ -225,7 +314,9 @@ func (k *Keeper) batchFills(ctx sdk.Context, b types.Batch) ([]types.Fill, error
 	return fills, err
 }
 
-func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, msg *types.MsgSettleBatch) (*types.MsgSettleBatchResponse, error) {
+// settleBatch does what there is to do for the orders of a book. That may be
+// nothing.
+func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, b *book, msg *types.MsgSettleBatch) (*types.MsgSettleBatchResponse, error) {
 	params, err := k.Params.Get(ctx)
 	if err != nil {
 		return nil, err
@@ -234,12 +325,10 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, msg *types.MsgSett
 	if err := k.bank.IsSendEnabledCoins(ctx, sdk.NewCoin(m.BaseDenom, m.Lot), sdk.NewCoin(m.QuoteDenom, m.Tick)); err != nil {
 		return nil, err
 	}
-	b := newBook(params)
 	res := &types.MsgSettleBatchResponse{Batch: types.Batch{
 		Market: m.Id, Executor: msg.Executor, Height: ctx.BlockHeight(), BaseFee: sdkmath.ZeroInt(), QuoteFee: sdkmath.ZeroInt(),
 	}}
 	var failed []removal
-	cleared := false
 	var failure error
 	for failures := uint32(0); ; {
 		r, err := k.propose(ctx, m, b)
@@ -258,6 +347,10 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, msg *types.MsgSett
 			// queue must not wait for the old one to come back.
 			return nil, pledgeway.Terminal(errorsmod.Wrapf(pledgeway.ErrConflict, "the book of market %s gives the result %x", m.Id, digest))
 		}
+		m.RunSequence = 0
+		if b.price == 0 && b.cut(r.Lots) {
+			m.RunSequence = b.newest
+		}
 		failure = atomic(ctx, func(ctx sdk.Context) error {
 			res.Batch.Number, res.Batch.Digest = r.Number, digest
 			return k.settleResult(ctx, m, r, res)
@@ -271,9 +364,11 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, msg *types.MsgSett
 		}
 		failed = append(failed, removal{c.order, types.ReasonSettlementFails})
 		b.drop(c.order)
-		if failures++; failures >= params.MaxFailures {
-			// Enough to let the next call start behind them.
-			failure, cleared = nil, true
+		if failures++; failures >= params.MaxFailures || b.price > 0 {
+			// Enough to let the next call start behind them. A price that was
+			// found with an order in mind may not hold without it, so there the
+			// caller decides how to go on.
+			failure = nil
 			res.Batch.Number, res.Batch.Digest = 0, nil
 			break
 		}
@@ -283,10 +378,7 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, msg *types.MsgSett
 		if failure != nil {
 			return nil, failure
 		}
-		if len(removed) == 0 && !cleared {
-			return nil, errorsmod.Wrapf(pledgeway.ErrState, "nothing in the book of market %s can trade", m.Id)
-		}
-		if len(msg.Digest) > 0 {
+		if len(removed) > 0 && len(msg.Digest) > 0 {
 			return nil, pledgeway.Terminal(errorsmod.Wrapf(pledgeway.ErrConflict, "nothing in the book of market %s can trade", m.Id))
 		}
 	}

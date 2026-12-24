@@ -1,10 +1,12 @@
 package keeper_test
 
 import (
+	"errors"
 	"fmt"
 	"testing"
 	"time"
 
+	"cosmossdk.io/collections"
 	sdkmath "cosmossdk.io/math"
 	codectestutil "github.com/cosmos/cosmos-sdk/codec/testutil"
 	"github.com/cosmos/cosmos-sdk/runtime"
@@ -183,6 +185,42 @@ func (f *fixture) pos() types.Position {
 	p, err := f.k.GetPosition(f.ctx, account, book)
 	require.NoError(f, err)
 	return p
+}
+
+func (f *fixture) nextHarvest() uint64 {
+	f.Helper()
+	a, err := f.k.GetAccount(f.ctx, account)
+	require.NoError(f, err)
+	return a.NextHarvest
+}
+
+// uncollected is what the claimable pool still owes the account in fees.
+func (f *fixture) uncollected() [2]int64 {
+	f.Helper()
+	h, err := f.k.SimulatedHolders.Get(f.ctx, collections.Join("book", types.CustodyAddress(account).String()))
+	if errors.Is(err, collections.ErrNotFound) {
+		return [2]int64{}
+	}
+	require.NoError(f, err)
+	p, err := f.k.SimulatedPools.Get(f.ctx, "book")
+	require.NoError(f, err)
+	owed := func(credit, was, is sdkmath.Int) int64 {
+		return credit.Add(h.Shares.Mul(is.Sub(was))).Quo(sdkmath.NewIntFromBigInt(types.Scale)).Int64()
+	}
+	return [2]int64{owed(h.CreditA, h.ClaimIndexA, p.ClaimIndexA), owed(h.CreditB, h.ClaimIndexB, p.ClaimIndexB)}
+}
+
+// failClaim makes the pool's next payment fail, which in a withdrawal is that
+// of the fees.
+func (f *fixture) failClaim(how func() error) {
+	first := true
+	f.bank.Refuse = func(from, _ sdk.AccAddress, _ sdk.Coins) error {
+		if !first || !from.Equals(types.SimulatedPoolAddress("book")) {
+			return nil
+		}
+		first = false
+		return how()
+	}
 }
 
 func (f *fixture) ok(_ any, err error) {

@@ -11,8 +11,11 @@ import (
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
 
 	"github.com/terra-money/core/v2/cmd/marketreplica/feed"
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 	"github.com/terra-money/core/v2/cmd/ordersequencer/replicatest"
 	intents "github.com/terra-money/core/v2/x/intents/types"
@@ -62,14 +65,24 @@ func (w *withholder) serve(t testing.TB) string {
 func TestTwoGatewaysOverACommittee(t *testing.T) {
 	c := newChain(t)
 	members := replicatest.New(t, chainID, venue, []string{orderType}, nil)
+	conn, err := dial(c.address, transport(false))
+	require.NoError(t, err)
+	defer conn.Close()
+	members.Check = admission.New(conn, nil).Check
 	members.Start(0, 1, 2, 3)
-	_, honest := members.Clients(3)
+	member, honest := members.Clients(3)
 	registered := writeJSON(t, filepath.Join(t.TempDir(), "committee.json"), members.Registered)
 	at := func(i int) string { return members.Network.Members[i].Service }
 	one := newOperated(c, "gateway-a", relays[:2], "-committee", registered, "-replicas", strings.Join([]string{(&withholder{honest: honest}).serve(t), at(0), at(1)}, ","))
 	two := newOperated(c, "gateway-b", relays[2:], "-committee", registered, "-replicas", strings.Join([]string{at(0), at(1), at(2)}, ","))
 	orders := c.orders(buys(14, func(i int) uint64 { return uint64(10 + i%3) })...)
 	doomed := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 9, until: 400})[0]
+	// Nobody gets a position past the gateways for what the chain refuses.
+	var stray entry.Request
+	require.NoError(t, stray.Unmarshal(orders[0]))
+	stray.Place.Doc.Principal = nobody.Addr
+	_, err = member.Submit(t.Context(), &entry.SubmitRequest{Request: signOrder(t, nobody, stray.Place.Doc)})
+	require.Equal(t, codes.FailedPrecondition, status.Code(err), "%v", err)
 	one.startProcess()
 	two.start()
 	defer c.run(60 * time.Millisecond)()

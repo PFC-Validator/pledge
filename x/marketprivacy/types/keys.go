@@ -54,6 +54,8 @@ const (
 	AttributeActive        = "active"
 	AttributeReason        = "reason"
 	AttributeBatch         = "batch"
+	AttributeBatches       = "batches"
+	AttributePrice         = "price"
 	AttributeReveals       = "reveals"
 	AttributeCommitments   = "commitments"
 )

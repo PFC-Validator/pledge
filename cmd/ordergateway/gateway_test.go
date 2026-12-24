@@ -290,7 +290,7 @@ func buys(n int, price func(int) uint64) (out []order) {
 func TestBurstCatchesUpInOrder(t *testing.T) {
 	c := newChain(t)
 	const burst = 60
-	g := newOperated(c, "gateway-a", relays, "-max-regular", fmt.Sprint(burst), "-txs-per-block", "3", "-cancel-reserve", "2", "-batch", "7")
+	g := newOperated(c, "gateway-a", relays, "-max-regular", fmt.Sprint(3*burst/2), "-txs-per-block", "3", "-cancel-reserve", "2", "-batch", "7")
 	resting := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 50})
 	g.start()
 	stopBlocks := c.run(60 * time.Millisecond)
@@ -452,17 +452,28 @@ func TestQuoteSettles(t *testing.T) {
 	require.Empty(t, g.audit(quote, accept, settle))
 }
 
+// refusals counts the failed transactions of the chain.
+func (c *localChain) refusals() (n int) {
+	c.with(func() {
+		for _, b := range c.blocks {
+			for _, code := range b.codes {
+				if code != 0 {
+					n++
+				}
+			}
+		}
+	})
+	return n
+}
+
 // TestOneBadRequestDoesNotStopTheOthers has a request in the middle of a
-// batch that the chain refuses.
+// batch that the chain refuses for ever.
 func TestOneBadRequestDoesNotStopTheOthers(t *testing.T) {
 	c := newChain(t)
 	g := newOperated(c, "gateway-a", relays)
 	orders := c.orders(buys(9, func(int) uint64 { return 10 })...)
 	// This one uses the reservation of another order.
-	var twin entry.Request
-	require.NoError(t, twin.Unmarshal(orders[1]))
-	twin.Place.Doc.Nonce = "twin"
-	bad := signOrder(t, bob, twin.Place.Doc)
+	bad := signedTwin(t, orders[1])
 	orders = append(orders[:4:4], append([][]byte{bad}, orders[4:]...)...)
 	g.start()
 	g.admins("pause/regular")
@@ -471,13 +482,57 @@ func TestOneBadRequestDoesNotStopTheOthers(t *testing.T) {
 		g.accept(raw)
 	}
 	g.admins("resume/regular")
-	g.until("refused", bad)
 	g.until("accepted", append(orders[:4:4], orders[5:]...)...)
+	g.until("refused", bad)
 	last := g.verify(bad, g.status(bad))
 	outcome := last[len(last)-1].Outcome
 	require.NotEmpty(t, outcome.TxHash)
 	require.NotZero(t, outcome.Code)
+	require.Equal(t, 1, c.refusals(), "it did not spoil the others' transaction")
 	require.Empty(t, g.audit(orders...))
+}
+
+// TestRefusalThatCanPass has a market that is closed to small orders for a
+// while. An order that the chain takes later is not given up before.
+func TestRefusalThatCanPass(t *testing.T) {
+	c := newChain(t)
+	g := newOperated(c, "gateway-a", relays)
+	atLeast := func(lots uint64) {
+		c.inBlock(func(ctx sdk.Context) {
+			require.NoError(t, c.market.SetMinLots(ctx, &market.MsgSetMinLots{Owner: desk.Addr, Market: venue, MinLots: lots}))
+		})
+	}
+	orders := c.orders(order{who: alice, side: 1, lots: 1, price: 10}, order{who: bob, side: 1, lots: 5, price: 10}, order{who: alice, side: 1, lots: 1, price: 10, until: 60})
+	g.start()
+	g.admins("pause/regular")
+	for _, raw := range orders {
+		g.accept(raw)
+	}
+	atLeast(5)
+	stop := c.run(60 * time.Millisecond)
+	defer func() { stop() }()
+	g.admins("resume/regular")
+	g.until("accepted", orders[1])
+	require.Eventually(t, func() bool { return c.refusals() == 2 }, 20*time.Second, 20*time.Millisecond, "the refusals are put on record")
+	require.Contains(t, g.status(orders[0]).Note, "at least 5 lots")
+	l := g.load().Queues[0]
+	require.Equal(t, []int{0, 2}, []int{l.Depth, l.Aside})
+	require.Equal(t, "received", g.status(orders[0]).Status, "the chain can still take it")
+
+	g.stop()
+	g.start()
+	require.Equal(t, 2, g.load().Queues[0].Aside)
+	g.until("expired", orders[2])
+	require.Equal(t, 2, c.refusals(), "trying again costs nothing")
+	stop()
+	atLeast(1)
+	stop = c.run(60 * time.Millisecond)
+	g.until("accepted", orders[0])
+	require.Zero(t, g.load().Queues[0].Aside)
+	last := g.verify(orders[0], g.status(orders[0]))
+	require.NotEmpty(t, last[len(last)-1].Outcome.RefusedTxHash)
+	require.Empty(t, g.audit(orders[:2]...))
+	require.Equal(t, []string{foundGivenUp}, kinds(g.audit(orders[2])))
 }
 
 // TestExpiryIsProved holds an order back until the chain cannot take it.

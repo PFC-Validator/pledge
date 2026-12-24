@@ -4,6 +4,7 @@ package pledge.marketprivacy.v1;
 import "cosmos_proto/cosmos.proto";
 import "gogoproto/gogo.proto";
 import "pledge/intents/v1/intents.proto";
+import "pledge/marketexecution/v1/marketexecution.proto";
 
 option go_package = "github.com/terra-money/core/v2/x/marketprivacy/types";
 
@@ -58,7 +59,8 @@ enum Phase {
   PHASE_OVER = 4;
 }
 
-// Round is one sealed batch. It exists once an order was sealed for it.
+// Round is one set of sealed orders, which trades at one price. It exists once an
+// order was sealed for it.
 message Round {
   string market = 1;
   uint64 number = 2;
@@ -77,10 +79,17 @@ message Round {
   // loaded_height is the block in which the last order went to the book. Zero
   // means that some still have to.
   int64 loaded_height = 9;
-  // batch is the market's batch that settled the round. Zero means none.
+  // batch is the market's last batch for the round, once nothing is left to
+  // trade. Zero means that the round is not settled, or ended before it was.
   uint64 batch = 10;
   // removed counts the commitments that were deleted after the round.
   uint64 removed = 11;
+  // search is the unfinished search for the round's price.
+  pledge.marketexecution.v1.PriceSearch search = 12;
+  // price is the one price of all the round's batches, in ticks.
+  uint64 price = 13;
+  // batches counts the market's batches that traded for the round.
+  uint64 batches = 14;
 }
 
 // Commitment is a sealed order.

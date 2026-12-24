@@ -1,12 +1,12 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"log"
-	"regexp"
-	"strconv"
+	"slices"
 	"sync"
 	"time"
 
@@ -14,11 +14,11 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 	agents "github.com/terra-money/core/v2/x/agents/types"
 	intents "github.com/terra-money/core/v2/x/intents/types"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
-	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	topics "github.com/terra-money/core/v2/x/topics/types"
 )
@@ -51,7 +51,7 @@ func (l localLog) next(_ context.Context, after uint64, limit int) ([]item, erro
 }
 
 // budget is how many transactions a gateway sends for each block. Part of it
-// is kept for cancels, so that no backlog can use it up.
+// is kept for cancels and part for the rest, so that neither can use it up.
 type budget struct {
 	total, cancels int
 
@@ -66,7 +66,8 @@ func (b *budget) take(height int64, cancel bool) bool {
 	if height > b.height {
 		b.height, b.sent, b.regular = height, 0, 0
 	}
-	if b.sent >= b.total || !cancel && b.regular >= b.total-b.cancels {
+	rest := b.total - b.cancels
+	if b.sent >= b.total || !cancel && b.regular >= rest || cancel && b.sent-b.regular >= b.total-min(rest, 2) {
 		return false
 	}
 	b.sent++
@@ -74,6 +75,15 @@ func (b *budget) take(height int64, cancel bool) bool {
 		b.regular++
 	}
 	return true
+}
+
+// back returns the room of a cancel that the node refused.
+func (b *budget) back(height int64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if height == b.height && b.sent > b.regular {
+		b.sent--
+	}
 }
 
 // pace is how the relay sends.
@@ -88,11 +98,35 @@ type pace struct {
 	// resend is how often a transaction that is not committed is offered
 	// again, and index how long to wait for a node's transaction index.
 	resend, index time.Duration
-	// window is how many cancels can be under way at once.
+	// window is how many cancels are looked at in a round.
 	window int
-	// retry is the first pause before a settlement is tried again. It
-	// doubles up to maxRetry.
+	// retry is the first pause before something is tried again. It doubles
+	// up to maxRetry.
 	retry, maxRetry time.Duration
+	// hold is for how many blocks a settlement can keep the queue waiting.
+	hold int64
+}
+
+const (
+	// asideTurn is after how many transactions of the queue one that stepped
+	// aside has its turn, even when the queue has more.
+	asideTurn = 4
+	// asideTries is how many of them are looked at in a round.
+	asideTries = 20
+	// batchBytes is the most that a transaction carries. CometBFT takes 1 MiB
+	// by default.
+	batchBytes = 500_000
+)
+
+// attempt is when something is tried again.
+type attempt struct {
+	next time.Time
+	wait time.Duration
+}
+
+func (a *attempt) later(now time.Time, p pace) {
+	a.wait = min(max(2*a.wait, p.retry), p.maxRetry)
+	a.next = now.Add(a.wait)
 }
 
 // drain takes one queue to the chain. Its only state that matters is in the
@@ -117,9 +151,24 @@ type drain struct {
 	pause   time.Duration
 	until   time.Time
 
-	// sent and waiting are about the cancels of the current round's window. A
-	// restart forgets them, which only repeats a wait or a harmless send.
-	sent, waiting map[string]time.Time
+	// launched counts the queue's transactions since the last one that
+	// stepped aside. tries has when each of those is tried again, and served
+	// when each signer had a turn.
+	launched int
+	tries    map[string]*attempt
+	served   map[string]time.Time
+	// held is the settlement at the front and since when it holds the queue.
+	// Before the height free no settlement can hold it again.
+	held struct {
+		position uint64
+		since    int64
+	}
+	free int64
+
+	// open has the cancels up to cursor that are not done, in their order. A
+	// restart reads them again.
+	open   []*openCancel
+	cursor uint64
 
 	mu sync.Mutex
 	// notes has what the node last said about a request that is still open.
@@ -165,7 +214,7 @@ func (d *drain) faster() {
 
 // step does the next thing for the regular or the trade queue. There is never
 // more than one transaction under way, so the chain cannot see a later request
-// before an earlier one.
+// before an earlier one that it would take.
 func (d *drain) step(ctx context.Context) (progress bool, err error) {
 	if d.size == 0 {
 		d.size = d.pace.batch
@@ -180,11 +229,24 @@ func (d *drain) step(ctx context.Context) (progress bool, err error) {
 	if paused, err := d.store.mark(d.queue, markPaused); err != nil || paused != 0 || d.now().Before(d.until) {
 		return false, err
 	}
-	position, err := d.store.mark(d.queue, markPosition)
+	head, err := d.node.head(ctx)
 	if err != nil {
 		return false, err
 	}
-	head, err := d.node.head(ctx)
+	if d.launched >= asideTurn {
+		if progress, err := d.aside(ctx, head); err != nil || progress {
+			return progress, err
+		}
+	}
+	if progress, err := d.front(ctx, head); err != nil || progress {
+		return progress, err
+	}
+	return d.aside(ctx, head)
+}
+
+// front goes on with the queue.
+func (d *drain) front(ctx context.Context, head clock) (progress bool, err error) {
+	position, err := d.store.mark(d.queue, markPosition)
 	if err != nil {
 		return false, err
 	}
@@ -192,34 +254,39 @@ func (d *drain) step(ctx context.Context) (progress bool, err error) {
 	if err != nil || len(items) == 0 {
 		return false, err
 	}
-	var done []resolved
-	var send []entry.Signed
-	first, last := uint64(0), position
+	var done, send []resolved
+	size := 0
 	for _, i := range items {
 		r, open, err := d.look(ctx, head, i)
 		if err != nil {
 			return false, err
 		}
+		if open {
+			away, err := d.store.isAside(d.queue, r.signed.Digest)
+			if err != nil {
+				return false, err
+			}
+			if away {
+				if len(send) == 0 {
+					done = append(done, resolved{position: i.position})
+				}
+				continue
+			}
+		}
 		if !open {
 			if len(send) > 0 {
 				break
 			}
-			done, last = append(done, r), i.position
+			done = append(done, r)
 			continue
 		}
-		cut, err := d.store.mark(d.queue, markSingle)
-		if err != nil {
-			return false, err
-		}
-		// A settlement, and an order that made a transaction fail, go alone.
-		alone := r.signed.Kind == entry.KindSettle || cut == i.position
-		if len(send) > 0 && (alone || len(send) >= d.size) {
+		// A settlement goes alone.
+		alone := r.signed.Kind == entry.KindSettle
+		size += len(i.body)
+		if len(send) > 0 && (alone || len(send) >= d.size || size > batchBytes) {
 			break
 		}
-		if len(send) == 0 {
-			first = i.position
-		}
-		send, last = append(send, *r.signed), i.position
+		send = append(send, r)
 		if alone {
 			break
 		}
@@ -227,14 +294,208 @@ func (d *drain) step(ctx context.Context) (progress bool, err error) {
 	if len(done) > 0 {
 		return true, d.store.resolve(d.queue, done, done[len(done)-1].position, false)
 	}
-	return d.launch(ctx, head, send, first, last)
+	me, err := d.node.account(ctx, addressOf(d.key))
+	if err != nil {
+		return false, err
+	}
+	send, gas, err := d.sift(ctx, head, me, send)
+	if err != nil {
+		return false, err
+	}
+	if len(send) == 0 {
+		// Either all of them stepped aside, or a settlement waits.
+		return !d.now().Before(d.until), nil
+	}
+	launched, err := d.launch(ctx, head, me, send, gas, false)
+	if launched {
+		d.launched++
+	}
+	return launched, err
+}
+
+// sift tries requests on the node's state, and sets those aside that the chain
+// would refuse. They cost the others nothing that way. It returns what can go
+// now, and the gas for it.
+func (d *drain) sift(ctx context.Context, head clock, me account, send []resolved) ([]resolved, uint64, error) {
+	for len(send) > 0 {
+		only := send[0]
+		t, err := d.rehearse(ctx, me, send)
+		if err != nil {
+			return nil, 0, err
+		}
+		if command(*only.signed) {
+			// Its command goes on the topic even when it has to wait there,
+			// unless the queue has waited enough for now.
+			if t.ready || !t.known && t.Message < 0 && head.height >= d.free {
+				return send, t.need, nil
+			}
+			d.note(*only.signed, t.why)
+			switch holds := d.holds(head, only.position); {
+			case holds && t.silent:
+				return send, t.need, nil
+			case holds:
+				d.until = d.now().Add(d.pace.retry)
+				return nil, 0, nil
+			}
+			return nil, 0, d.store.stepAside(d.queue, only, "", false)
+		}
+		switch {
+		case t.Message >= 0 && t.Message < len(send):
+			bad := send[t.Message]
+			d.note(*bad.signed, t.why)
+			if err := d.store.stepAside(d.queue, bad, "", false); err != nil {
+				return nil, 0, err
+			}
+			send = slices.Delete(slices.Clone(send), t.Message, t.Message+1)
+		case t.need > d.pace.maxGas && len(send) > 1:
+			send = send[:len(send)/2]
+		default:
+			return send, t.need, nil
+		}
+	}
+	return nil, 0, nil
+}
+
+// trial is what the node expects of a transaction.
+type trial struct {
+	admission.Trial
+	// need is the gas to give it, with something to spare.
+	need uint64
+	// ready means that a settlement would end now, and known that the topic
+	// has it already.
+	ready, known bool
+	// silent means that the node cannot say.
+	silent bool
+	why    string
+}
+
+// rehearse simulates a transaction. When the node cannot do that, the trial
+// has no objection, and the transaction itself will tell.
+func (d *drain) rehearse(ctx context.Context, me account, send []resolved) (t trial, err error) {
+	messages, err := d.messages(ctx, send)
+	if err != nil {
+		return t, err
+	}
+	tx, err := d.node.build(envelope{key: d.key, account: me, gas: d.pace.maxGas, messages: messages})
+	if err != nil {
+		return t, err
+	}
+	t.known = command(*send[0].signed) && len(messages) == 1
+	if t.Trial, err = admission.Try(ctx, d.node.txs, tx); err != nil {
+		if ctx.Err() != nil {
+			return t, ctx.Err()
+		}
+		t.Trial, t.silent, t.why = admission.Trial{Message: -1}, true, "the node cannot say what would become of it"
+		return t, nil
+	}
+	t.need, t.why = t.Gas+t.Gas/3, clip(t.Refused, 200)
+	if !command(*send[0].signed) || t.Refused != "" || len(t.Responses) == 0 {
+		return t, nil
+	}
+	var got topics.MsgExecuteResponse
+	if err := got.Unmarshal(t.Responses[len(t.Responses)-1].Value); err != nil {
+		return t, err
+	}
+	_, t.ready = commandOutcome(got.Command)
+	if a := got.Command.LastAttempt; a != nil {
+		t.why = a.Reason
+	}
+	return t, nil
+}
+
+// holds reports whether a settlement that cannot end yet keeps the queue
+// waiting. The design wants it to end before later requests go, and one that
+// never ends must not stop everybody. So it holds the queue for a number of
+// blocks, and after that the queue is free for as many.
+func (d *drain) holds(head clock, position uint64) bool {
+	if d.held.position != position {
+		d.held.position, d.held.since = position, head.height
+	}
+	if head.height >= d.free && head.height-d.held.since < d.pace.hold {
+		return true
+	}
+	d.freed(head.height, position)
+	return false
+}
+
+func (d *drain) freed(height int64, position uint64) {
+	if d.held.position == position {
+		d.free = max(d.free, height+height-d.held.since)
+		d.held.position = 0
+	}
+}
+
+// aside gives a turn to what stepped aside. Whoever waited longest for one is
+// first. The chain's first refusal is put on record in a transaction, and from
+// then on trying costs nothing.
+func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error) {
+	all, err := d.store.waiting(d.queue)
+	if err != nil || len(all) == 0 {
+		return false, err
+	}
+	if len(d.served) > 10_000 {
+		clear(d.served)
+	}
+	var due []resolved
+	refused := map[uint64]string{}
+	for _, a := range all {
+		if t := d.tries[string(a.Digest)]; t != nil && d.now().Before(t.next) {
+			continue
+		}
+		q, err := d.read(a.Body)
+		if err != nil {
+			return false, fmt.Errorf("position %d changed: %w", a.Position, err)
+		}
+		due, refused[a.Position] = append(due, resolved{position: a.Position, body: a.Body, signed: &q}), a.RefusedTxHash
+	}
+	slices.SortStableFunc(due, func(a, b resolved) int { return d.served[a.signed.Signer].Compare(d.served[b.signed.Signer]) })
+	for _, r := range due[:min(len(due), asideTries)] {
+		key := string(r.signed.Digest)
+		if d.tries[key] == nil {
+			d.tries[key] = new(attempt)
+		}
+		d.served[r.signed.Signer] = d.now()
+		now, open, err := d.look(ctx, head, item{r.position, r.body})
+		if err != nil {
+			return false, err
+		}
+		if !open {
+			delete(d.tries, key)
+			d.note(*r.signed, "")
+			return true, d.store.resolve(d.queue, []resolved{now}, 0, false)
+		}
+		me, err := d.node.account(ctx, addressOf(d.key))
+		if err != nil {
+			return false, err
+		}
+		send := []resolved{r}
+		t, err := d.rehearse(ctx, me, send)
+		if err != nil {
+			return false, err
+		}
+		d.note(*r.signed, t.why)
+		d.tries[key].later(d.now(), d.pace)
+		// What the topic has is on record there. A trial that fails without
+		// blaming the message is about the relay.
+		if !t.silent && (t.Refused != "" && (t.Message < 0 || refused[r.position] != "") || t.known && !t.ready) {
+			continue
+		}
+		launched, err := d.launch(ctx, head, me, send, t.need, true)
+		if launched {
+			d.launched = 0
+		} else {
+			d.tries[key].next = time.Time{}
+		}
+		return launched, err
+	}
+	return false, nil
 }
 
 // look decides a request without sending anything, or finds it open. Only
 // committed state that is as new as the block that passed the deadline can
 // prove that a request came to nothing.
 func (d *drain) look(ctx context.Context, head clock, i item) (r resolved, open bool, err error) {
-	r = resolved{position: i.position}
+	r = resolved{position: i.position, body: i.body}
 	q, err := d.read(i.body)
 	if err != nil {
 		// Only a broker or a committee can have such a request. Nobody
@@ -260,9 +521,9 @@ func (d *drain) look(ctx context.Context, head clock, i item) (r resolved, open 
 	switch {
 	case q.Kind == entry.KindPlace:
 		settled, seen, err = d.node.opened(ctx, q.DigestHex())
-	case d.trade(q):
+	case !command(q):
 		state = entry.State_STATE_SETTLED
-		settled, seen, err = d.node.trade(ctx, q.Request.Settle.Terms.AcceptId)
+		settled, seen, err = d.node.trade(ctx, q.Request.Settle.Terms.QuoteId, q.Request.Settle.Terms.AcceptId)
 	default:
 		var c *topics.Command
 		if c, seen, err = d.node.command(ctx, d.topic, q.DigestHex()); err == nil && c != nil {
@@ -284,8 +545,9 @@ func (d *drain) look(ctx context.Context, head clock, i item) (r resolved, open 
 	return r, true, nil
 }
 
-func (d *drain) trade(q entry.Signed) bool {
-	return q.Kind == entry.KindSettle && q.Request.Settle.Terms.AcceptId != ""
+// command reports whether a request is for a settlement through the topic.
+func command(q entry.Signed) bool {
+	return q.Kind == entry.KindSettle && q.Request.Settle.Terms.AcceptId == ""
 }
 
 func commandOutcome(c topics.Command) (o entry.Outcome, closed bool) {
@@ -306,11 +568,21 @@ func commandOutcome(c topics.Command) (o entry.Outcome, closed bool) {
 	return o, true
 }
 
+// enqueued is the command for a settlement that a matcher signed.
+func enqueued(topic, publisher string, q entry.Signed) (*topics.MsgEnqueue, error) {
+	t := q.Request.Settle.Terms
+	body, err := (&market.SettleCommand{Market: t.Market, Number: t.Number, Digest: t.Digest}).Marshal()
+	return &topics.MsgEnqueue{
+		Publisher: publisher, Topic: topic, CommandId: q.DigestHex(), Handler: expected.HandlerSettleBatch, HandlerVersion: 1, Body: body, Deadline: t.Deadline,
+	}, err
+}
+
 // messages are what the relay's own account sends. The chain takes orders from
 // anyone, because it checks the signature that comes with them.
-func (d *drain) messages(ctx context.Context, send []entry.Signed) (out []sdk.Msg, err error) {
+func (d *drain) messages(ctx context.Context, send []resolved) (out []sdk.Msg, err error) {
 	me := addressOf(d.key)
-	for _, q := range send {
+	for _, r := range send {
+		q := *r.signed
 		switch {
 		case q.Kind == entry.KindPlace && q.Request.Place.MandateId != "":
 			p := q.Request.Place
@@ -318,35 +590,27 @@ func (d *drain) messages(ctx context.Context, send []entry.Signed) (out []sdk.Ms
 		case q.Kind == entry.KindPlace:
 			p := q.Request.Place
 			out = append(out, &intents.MsgSubmitIntent{Submitter: me, Doc: p.Doc, PublicKey: p.PublicKey, Signature: p.Signature})
-		case d.trade(q):
+		case !command(q):
 			t := q.Request.Settle.Terms
 			out = append(out, &market.MsgSettleQuote{Executor: me, QuoteId: t.QuoteId, AcceptId: t.AcceptId})
 		default:
-			t := q.Request.Settle.Terms
-			body, err := (&market.SettleCommand{Market: t.Market, Number: t.Number, Digest: t.Digest}).Marshal()
+			m, err := enqueued(d.topic, me, q)
 			if err != nil {
 				return nil, err
 			}
-			id := q.DigestHex()
-			if c, _, err := d.node.command(ctx, d.topic, id); err != nil {
+			if c, _, err := d.node.command(ctx, d.topic, m.CommandId); err != nil {
 				return nil, err
 			} else if c == nil {
-				out = append(out, &topics.MsgEnqueue{
-					Publisher: me, Topic: d.topic, CommandId: id, Handler: expected.HandlerSettleBatch, HandlerVersion: 1, Body: body, Deadline: t.Deadline,
-				})
+				out = append(out, m)
 			}
-			out = append(out, &topics.MsgExecute{Executor: me, Topic: d.topic, CommandId: id})
+			out = append(out, &topics.MsgExecute{Executor: me, Topic: d.topic, CommandId: m.CommandId})
 		}
 	}
 	return out, nil
 }
 
 // launch signs a transaction, stores it, and only then sends it.
-func (d *drain) launch(ctx context.Context, head clock, send []entry.Signed, first, last uint64) (bool, error) {
-	me, err := d.node.account(ctx, addressOf(d.key))
-	if err != nil {
-		return false, err
-	}
+func (d *drain) launch(ctx context.Context, head clock, me account, send []resolved, need uint64, aside bool) (bool, error) {
 	messages, err := d.messages(ctx, send)
 	if err != nil {
 		return false, err
@@ -354,14 +618,16 @@ func (d *drain) launch(ctx context.Context, head clock, send []entry.Signed, fir
 	if !d.budget.take(head.height, false) {
 		return false, nil
 	}
-	gas := min(d.pace.maxGas, max(d.gas, d.pace.baseGas+uint64(len(send))*d.pace.orderGas))
-	tx, err := d.node.build(envelope{
-		key: d.key, account: me, gas: gas, fee: feeFor(d.pace.gasPrice, gas), timeout: max(head.height, me.height) + d.pace.timeout, messages: messages,
-	})
-	if err != nil {
+	gas := min(d.pace.maxGas, max(d.gas, need, d.pace.baseGas+uint64(len(send))*d.pace.orderGas))
+	f := entry.Flight{
+		AccountSequence: me.sequence, TimeoutHeight: max(head.height, me.height) + d.pace.timeout,
+		First: send[0].position, Last: send[len(send)-1].position, Aside: aside,
+	}
+	if f.Tx, err = d.node.build(envelope{
+		key: d.key, account: me, gas: gas, fee: feeFor(d.pace.gasPrice, gas), timeout: f.TimeoutHeight, messages: messages,
+	}); err != nil {
 		return false, err
 	}
-	f := entry.Flight{Tx: tx, AccountSequence: me.sequence, TimeoutHeight: max(head.height, me.height) + d.pace.timeout, First: first, Last: last}
 	if err := d.store.setFlight(d.queue, &f); err != nil {
 		return false, err
 	}
@@ -410,29 +676,15 @@ func (d *drain) land(ctx context.Context, f *entry.Flight) (bool, error) {
 		}
 		return false, d.offer(ctx, f)
 	}
-	items, err := d.source.next(ctx, f.First-1, int(f.Last-f.First+1))
+	sent, err := d.carried(ctx, f)
 	if err != nil {
 		return false, err
-	}
-	var sent []resolved
-	for _, i := range items {
-		if i.position > f.Last {
-			break
-		}
-		q, err := d.read(i.body)
-		if err != nil {
-			return false, fmt.Errorf("position %d changed: %w", i.position, err)
-		}
-		sent = append(sent, resolved{position: i.position, signed: &q})
-	}
-	if len(sent) == 0 || sent[0].position != f.First || sent[len(sent)-1].position != f.Last {
-		return false, fmt.Errorf("the source no longer has positions %d to %d", f.First, f.Last)
 	}
 	if r.code != 0 {
 		return true, d.failed(f, sent, *r)
 	}
 	only := *sent[0].signed
-	if only.Kind == entry.KindSettle && !d.trade(only) {
+	if command(only) {
 		c, _, err := d.node.command(ctx, d.topic, only.DigestHex())
 		if err != nil {
 			return false, err
@@ -442,17 +694,16 @@ func (d *drain) land(ctx context.Context, f *entry.Flight) (bool, error) {
 		}
 		o, closed := commandOutcome(*c)
 		if !closed {
-			// It stays at the front until it is settled or its deadline
-			// passes.
 			if c.LastAttempt != nil {
 				d.note(only, c.LastAttempt.Reason)
 			}
-			d.slower()
+			d.until = d.now().Add(d.pace.retry)
 			return true, d.store.setFlight(d.queue, nil)
 		}
 		if o.TxHash == "" {
 			o.TxHash = hashOf(f.Tx)
 		}
+		d.freed(r.height, f.First)
 		sent[0].outcome = o
 	} else {
 		for i := range sent {
@@ -462,46 +713,94 @@ func (d *drain) land(ctx context.Context, f *entry.Flight) (bool, error) {
 			}
 		}
 	}
-	d.note(only, "")
 	d.gas = 0
 	d.faster()
-	return true, d.store.resolve(d.queue, sent, f.Last, true)
+	return true, d.done(f, sent)
 }
 
-var messageIndex = regexp.MustCompile(`message index: (\d+)`)
+// done records what a flight brought.
+func (d *drain) done(f *entry.Flight, sent []resolved) error {
+	for _, r := range sent {
+		d.note(*r.signed, "")
+		delete(d.tries, string(r.signed.Digest))
+	}
+	position := f.Last
+	if f.Aside {
+		position = 0
+	}
+	return d.store.resolve(d.queue, sent, position, true)
+}
+
+// carried returns the requests that a flight has.
+func (d *drain) carried(ctx context.Context, f *entry.Flight) (sent []resolved, err error) {
+	var items []item
+	if !f.Aside {
+		if items, err = d.source.next(ctx, f.First-1, int(f.Last-f.First+1)); err != nil {
+			return nil, err
+		}
+	}
+	away, err := d.store.waiting(d.queue)
+	if err != nil {
+		return nil, err
+	}
+	left := map[string]bool{}
+	for _, a := range away {
+		left[string(a.Digest)] = !f.Aside
+		if f.Aside && a.Position == f.First {
+			items = []item{{a.Position, a.Body}}
+		}
+	}
+	for _, i := range items {
+		if i.position > f.Last {
+			break
+		}
+		q, err := d.read(i.body)
+		if err != nil {
+			return nil, fmt.Errorf("position %d changed: %w", i.position, err)
+		}
+		if !left[string(q.Digest)] {
+			sent = append(sent, resolved{position: i.position, body: i.body, signed: &q})
+		}
+	}
+	if len(sent) == 0 || sent[0].position != f.First || sent[len(sent)-1].position != f.Last {
+		return nil, fmt.Errorf("the source no longer has positions %d to %d", f.First, f.Last)
+	}
+	return sent, nil
+}
 
 // failed handles a transaction that the chain committed as a failure. Nothing
-// in it took effect.
+// in it took effect. Only the failure of its message is about the request, and
+// anything else is the relay's own.
 func (d *drain) failed(f *entry.Flight, sent []resolved, r result) error {
 	log.Printf("%s queue: positions %d to %d failed at height %d: %s", queueNames[d.queue], f.First, f.Last, r.height, r)
-	only := sent[0].signed
-	command := only.Kind == entry.KindSettle && !d.trade(*only)
+	only, hash := sent[0], hashOf(f.Tx)
+	index := admission.MessageOf(r.log)
 	switch {
-	case r.is(sdkerrors.ErrOutOfGas) && (d.gas < d.pace.maxGas || len(sent) > 1):
+	case r.is(sdkerrors.ErrOutOfGas):
+		if d.gas >= d.pace.maxGas && len(sent) == 1 {
+			d.gas = 0
+			return d.store.stepAside(d.queue, only, "", true)
+		}
 		d.size = max(1, len(sent)/2)
 		d.gas = min(d.pace.maxGas, max(d.gas, d.pace.baseGas+uint64(len(sent))*d.pace.orderGas)*2)
 		return d.store.setFlight(d.queue, nil)
-	case r.is(sdkerrors.ErrWrongSequence, sdkerrors.ErrInsufficientFee, sdkerrors.ErrInsufficientFunds, sdkerrors.ErrTxTimeoutHeight, sdkerrors.ErrTxTooLarge),
-		// A relay that may not publish is the operator's fault and not the
-		// matcher's.
-		command && r.is(pledgeway.ErrUnauthorized):
+	case index < 0:
 		d.slower()
 		return d.store.setFlight(d.queue, nil)
 	case len(sent) > 1:
-		// One request spoiled the others. It goes alone, those before it
-		// together, and those after it together again.
-		bad := 0
-		if m := messageIndex.FindStringSubmatch(r.log); m != nil {
-			if i, err := strconv.Atoi(m[1]); err == nil && i < len(sent) {
-				bad = i
-			}
-		}
-		return errors.Join(d.store.setMark(d.queue, markSingle, sent[bad].position), d.store.setFlight(d.queue, nil))
+		// The others go again without it.
+		return d.store.stepAside(d.queue, sent[min(index, len(sent)-1)], "", true)
+	case relayAtFault(*only.signed, r):
+		return d.store.stepAside(d.queue, only, "", true)
+	case r.clock().passed(only.signed.Deadline):
+		only.outcome = entry.Outcome{State: entry.State_STATE_EXPIRED, Height: r.height, Reason: clip(r.log, 200), RefusedTxHash: hash}
+	case r.final(*only.signed):
+		only.outcome = entry.Outcome{State: entry.State_STATE_REFUSED, Height: r.height, TxHash: hash, Codespace: r.codespace, Code: r.code, Reason: clip(r.log, 200)}
+	default:
+		d.note(*only.signed, clip(r.log, 200))
+		return d.store.stepAside(d.queue, only, hash, true)
 	}
-	sent[0].outcome = entry.Outcome{
-		State: entry.State_STATE_REFUSED, Height: r.height, TxHash: hashOf(f.Tx), Codespace: r.codespace, Code: r.code, Reason: clip(r.log, 200),
-	}
-	return d.store.resolve(d.queue, sent, f.Last, true)
+	return d.done(f, []resolved{only})
 }
 
 func clip(s string, n int) string {
@@ -511,9 +810,17 @@ func clip(s string, n int) string {
 	return s
 }
 
+// openCancel is a cancel whose end is not known yet.
+type openCancel struct {
+	resolved
+	attempt
+	// sent, looked and gone are when it was last sent, when the node was last
+	// asked about it, and when the account's sequence was first seen used.
+	sent, looked, gone time.Time
+}
+
 // cancels does a round over the cancel queue. Each cancel is a transaction of
-// its principal, so one that hangs does not hold up the others. They are
-// offered in the order of the queue.
+// its principal, so one that hangs does not hold up the others.
 func (d *drain) cancels(ctx context.Context) (progress bool, err error) {
 	paused, err := d.store.mark(d.queue, markPaused)
 	if err != nil {
@@ -527,15 +834,9 @@ func (d *drain) cancels(ctx context.Context) (progress bool, err error) {
 	if err != nil {
 		return false, err
 	}
-	if len(d.sent)+len(d.waiting) > 10*d.pace.window {
-		clear(d.sent)
-		clear(d.waiting)
-	}
-	var done []resolved
-	var trouble error
-	front, open := position, 0
-	for after := position; open < d.pace.window; {
-		items, err := d.source.next(ctx, after, d.pace.window)
+	d.cursor = max(d.cursor, position)
+	for {
+		items, err := d.source.next(ctx, d.cursor, 1000)
 		if err != nil {
 			return false, err
 		}
@@ -543,92 +844,141 @@ func (d *drain) cancels(ctx context.Context) (progress bool, err error) {
 			break
 		}
 		for _, i := range items {
-			after = i.position
-			if open >= d.pace.window {
-				break
-			}
-			r, closed, err := d.cancel(ctx, head, i, paused != 0)
+			d.cursor = i.position
+			q, err := d.read(i.body)
 			if err != nil {
-				trouble = err
-			}
-			if !closed {
-				open++
+				log.Printf("%s queue: position %d has no valid request: %v", queueNames[d.queue], i.position, err)
 				continue
 			}
-			if r.outcome.State != entry.State_STATE_UNSPECIFIED {
-				done = append(done, r)
-			}
-			if open == 0 {
-				front = i.position
-			}
+			d.open = append(d.open, &openCancel{resolved: resolved{position: i.position, signed: &q}})
 		}
 	}
-	if front == position && len(done) == 0 {
+	var trouble error
+	var done []resolved
+	closed, moved := map[uint64]bool{}, map[string]bool{}
+	for _, c := range d.round() {
+		c.looked = d.now()
+		ended, err := d.cancel(ctx, head, c, paused != 0)
+		if err != nil {
+			trouble = err
+			continue
+		}
+		if ended {
+			closed[c.position], moved[c.signed.Signer] = true, true
+			done = append(done, c.resolved)
+		}
+	}
+	left := slices.DeleteFunc(slices.Clone(d.open), func(c *openCancel) bool { return closed[c.position] })
+	front := d.cursor
+	if len(left) > 0 {
+		front = left[0].position - 1
+	}
+	if front <= position && len(done) == 0 {
 		return false, trouble
 	}
-	return true, errors.Join(trouble, d.store.resolve(d.queue, done, front, false))
+	if err := d.store.resolve(d.queue, done, front, false); err != nil {
+		return false, errors.Join(trouble, err)
+	}
+	d.open = left
+	for _, c := range left {
+		// The account moved on, so the next one can be right now.
+		if moved[c.signed.Signer] {
+			c.attempt = attempt{}
+		}
+	}
+	return true, trouble
 }
 
-func (d *drain) cancel(ctx context.Context, head clock, i item, paused bool) (r resolved, closed bool, err error) {
-	r = resolved{position: i.position}
-	q, err := d.read(i.body)
-	if err != nil {
-		return r, true, fmt.Errorf("position %d has no valid cancel: %w", i.position, err)
+// round chooses the cancels to look at now. Every signer's first one, by the
+// account's sequence, comes before anybody's second, and of equals the one that
+// waited longest.
+func (d *drain) round() []*openCancel {
+	type ranked struct {
+		*openCancel
+		rank int
 	}
-	r.signed = &q
+	var due []ranked
+	for _, c := range d.open {
+		if !d.now().Before(c.next) {
+			due = append(due, ranked{openCancel: c})
+		}
+	}
+	slices.SortStableFunc(due, func(a, b ranked) int { return cmp.Compare(a.signed.Sequence, b.signed.Sequence) })
+	before := map[string]int{}
+	for i, c := range due {
+		due[i].rank = before[c.signed.Signer]
+		before[c.signed.Signer]++
+	}
+	slices.SortStableFunc(due, func(a, b ranked) int { return cmp.Or(cmp.Compare(a.rank, b.rank), a.looked.Compare(b.looked)) })
+	out := make([]*openCancel, min(len(due), d.pace.window))
+	for i := range out {
+		out[i] = due[i].openCancel
+	}
+	return out
+}
+
+func (d *drain) cancel(ctx context.Context, head clock, c *openCancel, paused bool) (ended bool, err error) {
+	q := *c.signed
 	if o, err := d.store.outcome(q.Digest); err != nil || o != nil {
-		return r, o != nil, err
+		return o != nil, err
 	}
 	hash := hashOf(q.Request.Cancel.Tx)
 	refused := entry.Outcome{State: entry.State_STATE_REFUSED, TxHash: hash}
 	found, err := d.node.find(ctx, hash)
 	if err != nil {
-		return r, false, err
+		return false, err
 	}
 	if found != nil {
 		d.note(q, "")
-		r.outcome = entry.Outcome{State: entry.State_STATE_CANCELLED, Height: found.height, TxHash: hash}
+		c.outcome = entry.Outcome{State: entry.State_STATE_CANCELLED, Height: found.height, TxHash: hash}
 		if found.code != 0 {
 			refused.Height, refused.Codespace, refused.Code, refused.Reason = found.height, found.codespace, found.code, clip(found.log, 200)
-			r.outcome = refused
+			c.outcome = refused
 		}
-		return r, true, nil
+		return true, nil
 	}
 	who, err := d.node.account(ctx, q.Signer)
 	if err != nil && !missing(err) {
-		return r, false, err
+		return false, err
 	}
 	switch {
 	case err == nil && who.sequence > q.Sequence:
 		// Wait for the index to show whether it was this one.
-		if head.height < who.height || !d.waited(hash) {
-			return r, false, nil
+		if c.gone.IsZero() {
+			c.gone = d.now()
+		}
+		if head.height < who.height || d.now().Sub(c.gone) < d.pace.index {
+			return false, nil
 		}
 		refused.Height, refused.TxHash, refused.Reason = who.height, "", "another transaction used the account's sequence"
-		r.outcome = refused
-		return r, true, nil
+		c.outcome = refused
+		return true, nil
 	case err == nil && who.height >= q.Deadline.Height:
-		r.outcome = entry.Outcome{State: entry.State_STATE_EXPIRED, Height: who.height, Reason: "the transaction's timeout passed"}
-		return r, true, nil
+		c.outcome = entry.Outcome{State: entry.State_STATE_EXPIRED, Height: who.height, Reason: "the transaction's timeout passed"}
+		return true, nil
 	case err != nil && head.passed(q.Deadline):
-		r.outcome = entry.Outcome{State: entry.State_STATE_EXPIRED, Height: head.height, Reason: "the principal has no account"}
-		return r, true, nil
-	case paused || d.now().Sub(d.sent[hash]) < d.pace.resend || !d.budget.take(head.height, true):
-		return r, false, nil
+		c.outcome = entry.Outcome{State: entry.State_STATE_EXPIRED, Height: head.height, Reason: "the principal has no account"}
+		return true, nil
+	case err != nil:
+		// Another gateway can have let it in.
+		d.note(q, "the principal has no account")
+		c.later(d.now(), d.pace)
+		return false, nil
+	case paused || d.now().Sub(c.sent) < d.pace.resend || !d.budget.take(head.height, true):
+		return false, nil
 	}
-	d.sent[hash] = d.now()
+	c.sent = d.now()
 	answer, err := d.node.send(ctx, q.Request.Cancel.Tx)
-	if err == nil && answer.code != 0 {
-		d.note(q, answer.String())
+	if err != nil {
+		return false, err
 	}
-	return r, false, err
-}
-
-// waited reports whether the index had its time since this was first asked.
-func (d *drain) waited(hash string) bool {
-	first, ok := d.waiting[hash]
-	if !ok {
-		d.waiting[hash] = d.now()
+	if answer.code == 0 {
+		c.attempt = attempt{}
+		return false, nil
 	}
-	return ok && d.now().Sub(first) >= d.pace.index
+	// It takes no room that others need until the node may want it.
+	d.budget.back(head.height)
+	d.note(q, answer.String())
+	c.later(d.now(), d.pace)
+	return false, nil
 }

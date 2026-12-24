@@ -104,7 +104,8 @@ message MsgUnwind {
   string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   string account = 2;
   string venue = 3;
-  // shares to withdraw. Zero means all of them.
+  // shares to withdraw. Zero means all of them. Without any left it collects
+  // the fees that an earlier withdrawal had to leave behind.
   string shares = 4 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",

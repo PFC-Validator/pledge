@@ -4,6 +4,7 @@ import (
 	autocliv1 "cosmossdk.io/api/cosmos/autocli/v1"
 
 	"github.com/terra-money/core/v2/app/keepers"
+	alliancelptypes "github.com/terra-money/core/v2/x/alliancelp/types"
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
@@ -24,6 +25,9 @@ func pledgewayCommands() map[string]*autocliv1.ModuleOptions {
 			Query: &autocliv1.ServiceCommandDescriptor{Service: "pledge." + name + ".v1.Query"},
 		}
 	}
+	// The store key of the LP book is not the name of its services.
+	options[alliancelptypes.ModuleName].Tx.Service = "pledge.alliancelp.v1.Msg"
+	options[alliancelptypes.ModuleName].Query.Service = "pledge.alliancelp.v1.Query"
 	// x/voteext has no messages.
 	options[voteexttypes.ModuleName].Tx = nil
 	// These fields share a name with a flag that every command has.
@@ -40,6 +44,9 @@ func pledgewayCommands() map[string]*autocliv1.ModuleOptions {
 	}}
 	options[policytypes.ModuleName].Tx.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
 		RpcMethod: "PublishFeed", FlagOptions: map[string]*autocliv1.FlagOptions{"sequence": {Name: "feed-sequence"}},
+	}}
+	options[alliancelptypes.ModuleName].Tx.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
+		RpcMethod: "SettleHarvest", FlagOptions: map[string]*autocliv1.FlagOptions{"sequence": {Name: "harvest-sequence"}},
 	}}
 	options[jobstypes.ModuleName].Tx.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
 		RpcMethod: "SetWeights", FlagOptions: map[string]*autocliv1.FlagOptions{"ledger": {Name: "job-ledger"}},

@@ -70,11 +70,11 @@ func ceilQuo(a, b sdkmath.Int) sdkmath.Int {
 	return sdkmath.NewIntFromBigInt(q)
 }
 
-// Risk is a position measured at a mark, with its funding settled.
+// Risk is a position measured at a price, with its funding settled.
 type Risk struct {
-	// Value is the size at the mark.
+	// Value is the size at the price.
 	Value sdkmath.Int
-	// Unrealized is what closing at the mark would realize.
+	// Unrealized is what closing at the price would realize.
 	Unrealized sdkmath.Int
 	// Equity counts every claim and unrealized profit, and Funded none of
 	// them: it is the coins less what the position is short of.
@@ -82,9 +82,12 @@ type Risk struct {
 }
 
 // Risk measures a position.
-func (p Position) Risk(t Terms, mark uint64) Risk {
-	r := Risk{Value: t.Value(p.AbsLots(), mark)}
-	r.Unrealized = t.Value(1, mark).MulRaw(p.Lots).Sub(p.Cost)
+func (p Position) Risk(t Terms, price uint64) Risk { return p.risk(t.Value(1, price)) }
+
+// risk measures a position with an exact value for each lot.
+func (p Position) risk(each sdkmath.Int) Risk {
+	r := Risk{Value: each.Mul(sdkmath.NewIntFromUint64(p.AbsLots()))}
+	r.Unrealized = each.MulRaw(p.Lots).Sub(p.Cost)
 	gain := p.Claim.Add(r.Unrealized)
 	r.Equity = p.Margin.Add(gain)
 	r.Funded = p.Margin.Add(sdkmath.MinInt(sdkmath.ZeroInt(), gain))
@@ -94,6 +97,18 @@ func (p Position) Risk(t Terms, mark uint64) Risk {
 // Required is a part of the value, rounded up.
 func (r Risk) Required(bps uint32) sdkmath.Int {
 	return ceilQuo(r.Value.MulRaw(int64(bps)), sdkmath.NewInt(BasisPoints))
+}
+
+// Lacking is what a position is short of its maintenance margin, and the value
+// that needs it. It is measured at the index or the mark, whichever is better
+// for the position, and not positive for one that is safe there.
+func (p Position) Lacking(m Market, index uint64) (missing, value sdkmath.Int) {
+	each := m.Terms.Value(1, index)
+	if above := m.above(index); above.IsPositive() == (p.Lots > 0) {
+		each = each.Add(above)
+	}
+	r := p.risk(each)
+	return r.Required(m.Config.MaintenanceMarginBps).Sub(r.Equity), r.Value
 }
 
 // Withdrawable is the margin that the position does not need.

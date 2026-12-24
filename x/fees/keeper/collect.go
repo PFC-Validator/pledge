@@ -130,14 +130,29 @@ func used(c types.Charge) error {
 	return pledgeway.Terminal(errorsmod.Wrapf(pledgeway.ErrConflict, "operation %s of %s was charged on other terms", c.Operation, c.Module))
 }
 
+// series returns what earlier fills of an operation paid. It refuses an
+// operation that has a reservation, open or ended: that is all its payer
+// signed for.
+func (k *Keeper) series(ctx sdk.Context, c types.Charge) (types.Series, bool, error) {
+	key := collections.Join(c.Module, c.Operation)
+	s, continued, err := find(ctx, k.Series, key)
+	if err != nil || continued {
+		return s, continued, err
+	}
+	reserved, err := k.Reservations.Has(ctx, key)
+	if err == nil && !reserved {
+		// Without a series, this receipt can only be a reservation's.
+		reserved, err = k.Receipts.Has(ctx, collections.Join3(c.Module, c.Operation, reservedFill))
+	}
+	if err == nil && reserved {
+		err = used(c)
+	}
+	return s, false, err
+}
+
 func (k *Keeper) collect(ctx sdk.Context, c types.Charge, digest []byte) (types.Receipt, error) {
 	key := collections.Join(c.Module, c.Operation)
-	if reserved, err := k.Reservations.Has(ctx, key); err != nil {
-		return types.Receipt{}, err
-	} else if reserved {
-		return types.Receipt{}, used(c)
-	}
-	series, continued, err := find(ctx, k.Series, key)
+	series, continued, err := k.series(ctx, c)
 	if err != nil {
 		return types.Receipt{}, err
 	}

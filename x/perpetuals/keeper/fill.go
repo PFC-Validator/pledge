@@ -1,8 +1,6 @@
 package keeper
 
 import (
-	"errors"
-
 	"cosmossdk.io/collections"
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -55,6 +53,7 @@ func exchange(m *types.Market, buy, sell *party, lots, price uint64) error {
 	// The buyer's opened lots are new long ones, and its closed lots were short.
 	m.LongLots = m.LongLots + buy.leg.Opened - sell.leg.Closed
 	m.ShortLots = m.ShortLots + sell.leg.Opened - buy.leg.Closed
+	m.WindowLots = max(m.WindowLots, m.LongLots)
 	if m.LongLots != m.ShortLots {
 		return errorsmod.Wrapf(sdkerrors.ErrLogic, "market %s would have %d long lots and %d short ones", m.Id, m.LongLots, m.ShortLots)
 	}
@@ -83,7 +82,7 @@ func settleOrder(m *types.Market, s *party, fee sdkmath.Int, q *prices, held err
 		if q == nil {
 			return errorsmod.Wrapf(held, "%s can only close lots that lose no more than their share of the margin", s.p.Trader)
 		}
-		if r := s.p.Risk(m.Terms, q.mark); r.Equity.LT(r.Required(m.Config.MaintenanceMarginBps)) {
+		if r := s.p.Risk(m.Terms, q.index); r.Equity.LT(r.Required(m.Config.MaintenanceMarginBps)) {
 			return errorsmod.Wrapf(pledgeway.ErrInsufficient, "%s would have %s left for a position of %s", s.p.Trader, r.Equity, r.Value)
 		}
 		return nil
@@ -96,14 +95,12 @@ func settleOrder(m *types.Market, s *party, fee sdkmath.Int, q *prices, held err
 		return held
 	case s.p.AbsLots() > c.MaxPositionLots:
 		return errorsmod.Wrapf(pledgeway.ErrLimit, "%s would have %d lots, and %d are allowed", s.p.Trader, s.p.AbsLots(), c.MaxPositionLots)
-	// Whoever takes over a failing position lowers the market's risk, so these
-	// two do not stand in the way of a liquidation.
-	case !q.reliable && !liquidation:
-		return unreliable(*m)
+	// Whoever takes over a failing position lowers the market's risk, so this
+	// does not stand in the way of a liquidation.
 	case m.Insurance.LT(c.MinInsurance) && !liquidation:
 		return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrHeld, "market %s has an insurance of %s and needs %s", m.Id, m.Insurance, c.MinInsurance), types.ReasonInsuranceLow)
 	}
-	if r := s.p.Risk(m.Terms, q.mark); r.Funded.LT(r.Required(c.InitialMarginBps)) {
+	if r := s.p.Risk(m.Terms, q.index); r.Funded.LT(r.Required(c.InitialMarginBps)) {
 		return errorsmod.Wrapf(pledgeway.ErrInsufficient, "%s would have %s in funds for a position of %s", s.p.Trader, r.Funded, r.Value)
 	}
 	return nil
@@ -181,8 +178,8 @@ func (k *Keeper) settleMatch(ctx sdk.Context, m *types.Market, executor string, 
 	if held == nil {
 		q = &p
 	}
-	if q != nil && !types.Near(x.Price, q.mark, m.Config.FillBandBps) {
-		return fail(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the price %d is too far from the mark %d", x.Price, q.mark))
+	if q != nil && !types.Near(x.Price, q.index, m.Config.FillBandBps) {
+		return fail(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the price %d is too far from the index %d", x.Price, q.index))
 	}
 	receipt := "f." + x.FillId
 	bid, buyFee, err := k.take(ctx, *m, executor, receipt, x.BuyOrder, types.Side_SIDE_BUY, x.Lots, x.Price)
@@ -224,64 +221,79 @@ func (k *Keeper) settleMatch(ctx sdk.Context, m *types.Market, executor string, 
 	if err := k.gate(ctx, *m, action, operation(m.Id, receipt), opens, value); err != nil {
 		return fail(err)
 	}
-	f := types.Fill{
-		Market: m.Id, Id: x.FillId, Lots: x.Lots, Price: x.Price, ConfigVersion: m.Config.Version, Buy: buy.leg, Sell: sell.leg,
-		Executor: executor, Height: ctx.BlockHeight(),
-	}
-	if q != nil {
-		f.Index, f.Mark = q.index, q.mark
-		if x.Lots >= m.Config.MinPremiumLots {
-			now := ctx.BlockTime().Unix()
-			m.AddPremium(now)
-			m.Premium, m.PremiumUnixTime = int64(x.Price)-int64(q.index), now
-		}
-	}
 	m.LastPrice = x.Price
 	for _, s := range []*party{buy, sell} {
 		if err := k.authorize(ctx, *m, s, executor, receipt, x.Price); err != nil {
 			return fail(err)
 		}
 	}
-	if err := k.Fills.Set(ctx, collections.Join(m.Id, f.Id), f); err != nil {
-		return fail(err)
-	}
 	if err := k.save(ctx, *m, buy.p, sell.p); err != nil {
 		return fail(err)
 	}
+	// A trade that leaves no more lots open than before lets somebody out.
+	reduces := m.LongLots <= open
+	for _, s := range []*party{buy, sell} {
+		if err := k.payFee(ctx, m, s, receipt, value, reduces); err != nil {
+			return fail(err)
+		}
+	}
+	f := types.Fill{
+		Market: m.Id, Id: x.FillId, Lots: x.Lots, Price: x.Price, ConfigVersion: m.Config.Version, Buy: buy.leg, Sell: sell.leg,
+		Executor: executor, Height: ctx.BlockHeight(),
+	}
+	if q != nil {
+		f.Index, f.Mark = q.index, q.mark
+		m.AddTrade(x.Lots, x.Price, q.index, sdkmath.MinInt(buy.leg.Fee, sell.leg.Fee), bid.Terms.Fee.Bps, ctx.BlockTime().Unix())
+	}
+	if err := k.Fills.Set(ctx, collections.Join(m.Id, f.Id), f); err != nil {
+		return fail(err)
+	}
+	if err := k.save(ctx, *m); err != nil {
+		return fail(err)
+	}
 	emit(ctx, "TradeSettled", m.Id, attr("operation_id", f.Id), attr("buy_order", bid.Id), attr("sell_order", ask.Id), attr("buyer", bid.Trader), attr("seller", ask.Trader),
-		attr("lots", number(f.Lots)), attr("price", number(f.Price)), attr("mark", number(f.Mark)), attr("buy_fee", buyFee.String()), attr("sell_fee", sellFee.String()))
-	if err := k.payFee(ctx, *m, bid, receipt, value, buyFee); err != nil {
-		return fail(err)
-	}
-	if err := k.payFee(ctx, *m, ask, receipt, value, sellFee); err != nil {
-		return fail(err)
-	}
+		attr("lots", number(f.Lots)), attr("price", number(f.Price)), attr("mark", number(f.Mark)), attr("buy_fee", f.Buy.Fee.String()), attr("sell_fee", f.Sell.Fee.String()))
 	return f, k.backed(ctx, *m)
 }
 
-// work takes one of the block's liquidations.
-func (k *Keeper) work(ctx sdk.Context) error {
-	params, err := k.Params.Get(ctx)
-	if err != nil {
-		return err
+// work takes one of the liquidations that a market and a position have in this
+// block. small sales can use only half of them.
+func (k *Keeper) work(ctx sdk.Context, params types.Params, id, trader string, small bool) error {
+	for _, w := range []struct {
+		key   pairKey
+		limit uint32
+	}{{collections.Join(id, ""), params.MaxBlockLiquidations}, {collections.Join(id, trader), params.MaxPositionLiquidations}} {
+		done, _, err := market.Lookup(ctx, k.BlockWork, w.key)
+		if err != nil {
+			return err
+		}
+		limit := uint64(w.limit)
+		if small {
+			limit /= 2
+		}
+		if done >= limit {
+			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "market %s already has %d liquidations of %q in this block", id, done, w.key.K2()), types.ReasonThroughput)
+		}
+		if err := k.BlockWork.Set(ctx, w.key, done+1); err != nil {
+			return err
+		}
 	}
-	done, err := k.BlockWork.Get(ctx)
-	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return err
-	}
-	if done >= uint64(params.MaxBlockLiquidations) {
-		return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already has %d liquidations", done), types.ReasonThroughput)
-	}
-	return k.BlockWork.Set(ctx, done+1)
+	return nil
 }
 
 // liquidate closes lots of a position that has too little margin, against a
 // signed order whose trader can back them. The decision is made here from the
-// current state. The liquidator only chooses the order, the lots and a price
-// within the order's limit and the band around the mark.
+// current state. The position has to fail at the index and at the mark, and
+// everything else is measured at the index, which no trade in the market moves.
+// The liquidator only chooses the order, the lots and a price within the
+// order's limit and the band around the index.
 func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liquidation, error) {
 	fail := func(err error) (types.Liquidation, error) { return types.Liquidation{}, err }
 	if _, err := pledgeway.Address("liquidator", msg.Liquidator); err != nil {
+		return fail(err)
+	}
+	params, err := k.Params.Get(ctx)
+	if err != nil {
 		return fail(err)
 	}
 	m, err := k.load(ctx, msg.Market)
@@ -303,12 +315,10 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if err != nil {
 		return fail(err)
 	}
-	c, risk := m.Config, failing.before.Risk(m.Terms, q.mark)
-	if failing.before.Lots == 0 || risk.Equity.GTE(risk.Required(c.MaintenanceMarginBps)) {
+	c, risk := m.Config, failing.before.Risk(m.Terms, q.index)
+	missing, backed := failing.before.Lacking(m, q.index)
+	if failing.before.Lots == 0 || !missing.IsPositive() {
 		return fail(errorsmod.Wrapf(pledgeway.ErrState, "the position has %s for a value of %s and cannot be liquidated", risk.Equity, risk.Value))
-	}
-	if err := k.work(ctx); err != nil {
-		return fail(err)
 	}
 	most := failing.before.AbsLots()
 	if risk.Equity.GT(risk.Required(c.FullMarginBps)) {
@@ -317,9 +327,21 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if msg.Lots > most {
 		return fail(errorsmod.Wrapf(pledgeway.ErrLimit, "%d lots of the position can be liquidated now", most))
 	}
-	long := failing.before.Lots > 0
-	if long && types.Below(msg.Price, q.mark, c.LiquidationBandBps) || !long && types.Above(msg.Price, q.mark, c.LiquidationBandBps) {
-		return fail(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the price %d is too far from the mark %d", msg.Price, q.mark))
+	small := sdkmath.NewIntFromUint64(msg.Lots).MulRaw(int64(params.MaxPositionLiquidations)).LT(sdkmath.NewIntFromUint64(most))
+	if err := k.work(ctx, params, m.Id, msg.Trader, small); err != nil {
+		return fail(err)
+	}
+	// What the sale may cost the position grows with what the position lacks. A
+	// fixed cost would pay whoever pushes a position just below its margin.
+	long, worth := failing.before.Lots > 0, m.Terms.Value(msg.Lots, q.index)
+	cost := exact.MulDiv(worth, missing, backed)
+	penalty := sdkmath.MinInt(cost, types.Share(worth, c.LiquidationFeeBps))
+	below := worth.Sub(value)
+	if !long {
+		below = below.Neg()
+	}
+	if most := sdkmath.MinInt(cost.Sub(penalty), types.Share(worth, c.LiquidationBandBps)); below.GT(most) {
+		return fail(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "at %d the position gives away %s of what the lots are worth at the index %d, and %s is allowed", msg.Price, below, q.index, most))
 	}
 
 	side, receipt := types.Side_SIDE_BUY, "l."+number(m.LastLiquidation+1)
@@ -350,7 +372,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 		return fail(errorsmod.Wrapf(pledgeway.ErrInsufficient, "at %d the position would lose %s more than its margin", msg.Price, failing.shortfall))
 	}
 	l := types.Liquidation{
-		Trader: msg.Trader, Liquidator: msg.Liquidator, OrderId: order.Id, Counterparty: order.Trader, Lots: msg.Lots, Price: msg.Price, Mark: q.mark,
+		Trader: msg.Trader, Liquidator: msg.Liquidator, OrderId: order.Id, Counterparty: order.Trader, Lots: msg.Lots, Price: msg.Price, Index: q.index, Mark: q.mark,
 		Equity: risk.Equity, Realized: failing.leg.Realized, Shortfall: failing.shortfall,
 	}
 	// What the insurance pays is in the pool before anyone is paid from it. A
@@ -360,13 +382,12 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 		end(ctx, &m, types.ReasonDeficit)
 	}
 	m.PayClaim(&failing.p)
-	due := exact.MulDivUp(value, sdkmath.NewInt(int64(c.LiquidationFeeBps)), sdkmath.NewInt(types.BasisPoints))
-	due = sdkmath.MinInt(due, failing.p.Margin)
+	due := sdkmath.MinInt(penalty, failing.p.Margin)
 	m.Charge(&failing.p, due)
-	l.LiquidatorFee = exact.MulDiv(due, sdkmath.NewInt(int64(c.LiquidatorShareBps)), sdkmath.NewInt(types.BasisPoints))
+	l.LiquidatorFee = types.Share(due, c.LiquidatorShareBps)
 	l.InsuranceFee = due.Sub(l.LiquidatorFee)
 	m.Insurance = m.Insurance.Add(l.InsuranceFee)
-	if failing.p.Lots != 0 && !risk.Equity.IsNegative() && !failing.p.Risk(m.Terms, q.mark).Improved(risk) {
+	if failing.p.Lots != 0 && !risk.Equity.IsNegative() && !failing.p.Risk(m.Terms, q.index).Improved(risk) {
 		return fail(errorsmod.Wrap(pledgeway.ErrInsufficient, "the liquidation would leave the position worse than it is"))
 	}
 	if err := settleOrder(&m, taker, fee, &q, nil, true); err != nil {
@@ -387,7 +408,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	}
 	emit(ctx, "PositionLiquidated", m.Id, attr("operation_id", msg.OperationId), attr("liquidation", number(l.Id)), attr("trader", l.Trader), attr("liquidator", l.Liquidator),
 		attr("order", l.OrderId), attr("lots", number(l.Lots)), attr("price", number(l.Price)), attr("mark", number(l.Mark)), attr("shortfall", l.Shortfall.String()))
-	if err := k.payFee(ctx, m, order, receipt, value, fee); err != nil {
+	if err := k.payFee(ctx, &m, taker, receipt, value, true); err != nil {
 		return fail(err)
 	}
 	return l, k.pay(ctx, m, msg.Liquidator, l.LiquidatorFee)

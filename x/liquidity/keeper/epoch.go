@@ -144,7 +144,7 @@ func (t *tick) collect(ctx sdk.Context) {
 	venue := m.Config.Positions[m.Epoch.Cursor].Venue
 	err := isolated(ctx, t.gas, func(ctx sdk.Context) error {
 		p, err := k.book.GetPosition(ctx, m.Id, venue)
-		if err != nil || !p.Shares.IsPositive() {
+		if err != nil || !p.Shares.IsPositive() && !p.FeesOwed {
 			return err
 		}
 		pool, err := k.book.GetPool(ctx, venue)
@@ -165,7 +165,8 @@ func (t *tick) collect(ctx sdk.Context) {
 		}
 		return atomic(ctx, func(ctx sdk.Context) error {
 			harvests, err := k.book.Collect(ctx, m.Id, venue)
-			if err != nil || len(harvests) == 0 {
+			// The last fees of a position that is empty will not grow.
+			if err != nil || len(harvests) == 0 || !p.Shares.IsPositive() {
 				return err
 			}
 			for _, h := range harvests {

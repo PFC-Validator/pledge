@@ -208,7 +208,7 @@ func (k *Keeper) compare(ctx sdk.Context, s types.Source, o *types.Observation, 
 	}
 	o.Inputs = append(o.Inputs, types.Input{Kind: "comparison", Id: c.Source.Id, Version: c.Source.Version, Value: c.Value, Decimals: c.Decimals,
 		Status: c.Status, ObservedAt: c.ObservedAt, Height: c.AppliedHeight})
-	o.Simulated = o.Simulated || c.Simulated
+	o.Simulated, o.Shadow = o.Simulated || c.Simulated, o.Shadow || c.Shadow
 	for _, name := range c.Lineage {
 		if slices.Contains(o.Lineage, name) {
 			o.SharedLineage = append(o.SharedLineage, name)

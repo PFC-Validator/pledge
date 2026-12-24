@@ -338,6 +338,18 @@ func (k *Keeper) withdraw(ctx sdk.Context, account, venue string, shares sdkmath
 	if err != nil {
 		return nil, err
 	}
+	if v.FeeMode == types.FeeMode_FEE_MODE_CLAIMABLE {
+		// Before the shares go, because a venue may forget who had them. A claim
+		// that fails must not keep the capital in the pool.
+		err := contained(ctx, claimGas, func(ctx sdk.Context) error {
+			_, err := k.claim(ctx, account, v, adapter)
+			return err
+		})
+		if p.FeesOwed = err != nil; p.FeesOwed {
+			k.log(ctx, "fees stay in the venue", "account", account, "venue", venue, "error", err)
+			emit(ctx, types.EventFeesOwed, account, "venue", venue, "simulated", strconv.FormatBool(v.Simulated))
+		}
+	}
 	left := shares
 	for _, lot := range lots {
 		part := sdkmath.MinInt(left, lot.Shares)
@@ -367,7 +379,8 @@ func (k *Keeper) withdraw(ctx sdk.Context, account, venue string, shares sdkmath
 	return received, k.addIdle(ctx, account, received)
 }
 
-// Unwind withdraws, and sends the proceeds on when asked to.
+// Unwind withdraws, and sends the proceeds on when asked to. On a position
+// without shares it collects the fees that were left behind.
 func (k *Keeper) Unwind(ctx sdk.Context, msg *types.MsgUnwind) (*types.MsgUnwindResponse, error) {
 	a, err := k.unwinding(ctx, msg.Account, msg.Signer)
 	if err != nil {
@@ -378,6 +391,10 @@ func (k *Keeper) Unwind(ctx sdk.Context, msg *types.MsgUnwind) (*types.MsgUnwind
 		p, err := k.GetPosition(ctx, a.Id, msg.Venue)
 		if err != nil {
 			return nil, err
+		}
+		if p.Shares.IsZero() && p.FeesOwed {
+			_, err := k.Collect(ctx, a.Id, msg.Venue)
+			return new(types.MsgUnwindResponse), err
 		}
 		shares = p.Shares
 	}

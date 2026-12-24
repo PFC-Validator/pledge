@@ -53,12 +53,23 @@ func (c Config) Validate() error {
 	if c.CloseFactorBps == 0 || c.CloseFactorBps > BasisPoints || c.LiquidatorShareBps > BasisPoints {
 		return invalid("close_factor_bps must be 1 to %d and liquidator_share_bps at most that", BasisPoints)
 	}
-	// Then closing a part always leaves the rest with a better margin.
-	if uint64(c.LiquidationBandBps)+uint64(c.LiquidationFeeBps) > uint64(c.FullMarginBps) {
-		return invalid("liquidation_band_bps and liquidation_fee_bps together must not exceed full_margin_bps")
+	// Above it, closing a part always leaves the rest with a better margin. Below
+	// it nothing is saved by closing only a part.
+	if uint64(c.LiquidationBandBps)+uint64(c.LiquidationFeeBps) != uint64(c.FullMarginBps) {
+		return invalid("full_margin_bps must be liquidation_band_bps and liquidation_fee_bps together")
 	}
-	if c.FillBandBps == 0 || c.FillBandBps > BasisPoints || c.MaxBasisBps >= BasisPoints {
-		return invalid("fill_band_bps must be 1 to %d and max_basis_bps below that", BasisPoints)
+	if c.FillBandBps == 0 || c.FillBandBps > BasisPoints {
+		return invalid("fill_band_bps must be 1 to %d", BasisPoints)
+	}
+	// Trades decide these two, and must not decide over a position.
+	if c.MaxBasisBps > c.MaintenanceMarginBps/4 || c.MaxFundingBps > c.MaintenanceMarginBps/4 || c.FundingShareBps > BasisPoints {
+		return invalid("max_basis_bps and max_funding_bps must be at most a quarter of maintenance_margin_bps, and funding_share_bps at most %d", BasisPoints)
+	}
+	if c.MinVolumeBps == 0 || c.MinVolumeBps > MaxVolumeBps {
+		return invalid("min_volume_bps must be 1 to %d", MaxVolumeBps)
+	}
+	if c.MinPremiumLots > MaxLots {
+		return invalid("min_premium_lots must be at most 2^48")
 	}
 	if c.MaxOpenLots == 0 || c.MaxOpenLots > MaxLots || c.MaxPositionLots == 0 || c.MaxPositionLots > c.MaxOpenLots {
 		return invalid("max_position_lots must be positive and at most max_open_lots, and that at most 2^48")
@@ -78,9 +89,6 @@ func (c Config) Validate() error {
 	// Two windows that end within one grace time could not be told apart.
 	if c.FundingGraceSeconds < 0 || c.FundingGraceSeconds >= c.FundingPeriodSeconds {
 		return invalid("funding_grace_seconds must be zero or more and less than funding_period_seconds")
-	}
-	if c.FundingShareBps > BasisPoints || c.MaxFundingBps > c.MaintenanceMarginBps {
-		return invalid("funding_share_bps must be at most %d and max_funding_bps at most maintenance_margin_bps", BasisPoints)
 	}
 	return nil
 }
@@ -113,13 +121,31 @@ func (t Terms) Index(mantissa sdkmath.Int, scale uint32) (uint64, bool) {
 	return n.Uint64(), true
 }
 
-// Mark is the price at which risk is measured: the index and the last window's
-// average premium within its bound. It is not reliable when that premium is
-// beyond the bound.
+// Mark is the index and the last window's premium within its bound. It is not
+// reliable when the trades were further away than the bound. A liquidation needs
+// both prices, so moving the mark can only delay one, and costs its trader more
+// than the same margin would.
 func (m Market) Mark(index uint64) (mark uint64, reliable bool) {
-	bound := int64(index) * int64(m.Config.MaxBasisBps) / BasisPoints
-	basis := max(-bound, min(bound, m.Basis))
-	return uint64(int64(index) + basis), basis == m.Basis
+	return uint64(int64(index) + m.above(index).Quo(m.Terms.Tick).Int64()), !m.Unreliable
+}
+
+// above is how far the mark of one lot is above the index, in quote units.
+func (m Market) above(index uint64) sdkmath.Int {
+	measured := m.Basis
+	if m.LongLots > m.BasisLots {
+		measured = measured.Mul(sdkmath.NewIntFromUint64(m.BasisLots)).Quo(sdkmath.NewIntFromUint64(m.LongLots))
+	}
+	return within(measured, Share(m.Terms.Value(1, index), m.Config.MaxBasisBps))
+}
+
+// Share is a part of an amount, rounded towards zero.
+func Share(amount sdkmath.Int, bps uint32) sdkmath.Int {
+	return amount.MulRaw(int64(bps)).QuoRaw(BasisPoints)
+}
+
+// within limits a signed number to a distance from zero.
+func within(a, most sdkmath.Int) sdkmath.Int {
+	return sdkmath.MaxInt(most.Neg(), sdkmath.MinInt(most, a))
 }
 
 // Owed is what the market's custody must hold.
@@ -128,53 +154,79 @@ func (m Market) Owed() sdkmath.Int { return m.Margin.Add(m.Pool).Add(m.Insurance
 // PriceDeadline is until when a market that ended waits for a final price.
 func (m Market) PriceDeadline() int64 { return m.EndedUnixTime + m.Terms.FinalPriceSeconds }
 
-// Near reports whether a price is within a band around the mark.
-func Near(price, mark uint64, bandBps uint32) bool {
-	return !Below(price, mark, bandBps) && !Above(price, mark, bandBps)
+// Near reports whether a price is within a band around the index.
+func Near(price, index uint64, bandBps uint32) bool {
+	return price*BasisPoints >= index*uint64(BasisPoints-bandBps) && price*BasisPoints <= index*uint64(BasisPoints+bandBps)
 }
 
-// Below and Above report whether a price is beyond one end of a band.
-func Below(price, mark uint64, bandBps uint32) bool {
-	return price*BasisPoints < mark*uint64(BasisPoints-bandBps)
-}
-
-func Above(price, mark uint64, bandBps uint32) bool {
-	return price*BasisPoints > mark*uint64(BasisPoints+bandBps)
-}
-
-// AddPremium adds the last trade's premium for the time until a moment.
-func (m *Market) AddPremium(until int64) {
-	if end := min(until, m.PremiumUnixTime+m.Config.PremiumMaxAgeSeconds); m.PremiumUnixTime > 0 && end > m.SummedUnixTime {
-		m.PremiumSum = m.PremiumSum.Add(sdkmath.NewInt(m.Premium).MulRaw(end - m.SummedUnixTime))
+// AddTrade counts a trade for the current window. fee is the smaller one of its
+// two sides, and bounds both what the trade is worth above the index and the
+// value that counts as volume. A trade without a fee counts for nothing.
+//
+// This is why it cannot pay to trade with oneself. A trade changes what a
+// window moves between longs and shorts by little more than half of fee: once by
+// its own premium and once by its weight among the others. It costs two of fee.
+func (m *Market) AddTrade(lots, price, index uint64, fee sdkmath.Int, feeBps uint32, now int64) {
+	if !fee.IsPositive() {
+		return
 	}
-	m.SummedUnixTime = max(m.SummedUnixTime, until)
+	premium := m.Terms.Value(lots, 1).MulRaw(int64(price) - int64(index))
+	m.WindowPremium = m.WindowPremium.Add(within(premium, fee.QuoRaw(4)))
+	m.WindowDistance = m.WindowDistance.Add(premium)
+	paidFor := exact.MulDiv(fee, sdkmath.NewInt(BasisPoints), sdkmath.NewInt(int64(feeBps)))
+	m.WindowValue = m.WindowValue.Add(sdkmath.MinInt(paidFor, m.Terms.Value(lots, price)))
+	m.PremiumUnixTime = now
 }
 
 // SkipWindows ends n windows without a payment.
 func (m *Market) SkipWindows(n uint64) {
 	m.Epoch += n
 	m.EpochUnixTime += int64(n) * m.Config.FundingPeriodSeconds
-	m.PremiumSum, m.SummedUnixTime, m.Basis = sdkmath.ZeroInt(), max(m.SummedUnixTime, m.EpochUnixTime), 0
+	m.Basis, m.BasisLots = sdkmath.ZeroInt(), 0
+	zero := sdkmath.ZeroInt()
+	m.WindowPremium, m.WindowDistance, m.WindowValue, m.WindowLots, m.Unreliable = zero, zero, zero, m.LongLots, false
+}
+
+// measure returns the current window's premium for each open lot, in quote
+// units times carryScale. Only the volume beyond the floor counts, so that no
+// single trade is what makes a window count, and it counts up to the open
+// interest, so that opening more lots does not thin it out. It is false without
+// such volume.
+func (m Market) measure(index uint64) (sdkmath.Int, bool) {
+	lots := sdkmath.NewIntFromUint64(m.WindowLots)
+	floor := sdkmath.MaxInt(sdkmath.NewIntFromUint64(m.Config.MinPremiumLots),
+		exact.MulDivUp(lots, sdkmath.NewInt(int64(m.Config.MinVolumeBps)), sdkmath.NewInt(BasisPoints)))
+	beyond := m.WindowValue.Sub(floor.Mul(m.Terms.Value(1, index)))
+	if m.WindowLots == 0 || !beyond.IsPositive() {
+		return sdkmath.ZeroInt(), false
+	}
+	beyond = sdkmath.MinInt(beyond, m.Terms.Value(m.WindowLots, index))
+	each := exact.MulDiv(m.WindowPremium.Abs().Mul(carryScale), beyond, m.WindowValue.Mul(lots))
+	if m.WindowPremium.IsNegative() {
+		each = each.Neg()
+	}
+	return each, true
 }
 
 // EndWindow ends one window and returns what each long lot pays to each short
-// lot. All rounding is in here, once for the market: a payment is a whole
-// number of units for a lot, and the fraction is carried into the next window.
-// What the positions pay is a multiple of it, and adds up to zero.
-func (m *Market) EndWindow(index uint64) sdkmath.Int {
-	c, start := m.Config, m.EpochUnixTime
-	m.AddPremium(start + c.FundingPeriodSeconds)
-	// A new config can end a window sooner than it was measured for.
-	sum, measured := m.PremiumSum, m.SummedUnixTime-start
+// lot, and whether there was enough volume for a payment. All rounding is in
+// here, once for the market: a payment is a whole number of units for a lot, and
+// the fraction is carried into the next window. What the positions pay is a
+// multiple of it, and adds up to zero.
+func (m *Market) EndWindow(index uint64) (payment sdkmath.Int, counted bool) {
+	c, lots := m.Config, m.WindowLots
+	each, counted := m.measure(index)
+	far := m.WindowDistance.Abs().GT(Share(m.WindowValue, c.MaxBasisBps))
 	m.SkipWindows(1)
-	m.Basis = sum.QuoRaw(measured).Int64()
-	due := sum.Mul(m.Terms.Tick).MulRaw(int64(c.FundingShareBps)).Mul(carryScale).Quo(sdkmath.NewInt(measured).MulRaw(BasisPoints))
-	most := m.Terms.Value(1, index).MulRaw(int64(c.MaxFundingBps)).Mul(carryScale).QuoRaw(BasisPoints)
-	due = sdkmath.MaxInt(most.Neg(), sdkmath.MinInt(most, due)).Add(m.FundingCarry)
-	payment := due.Quo(carryScale)
+	if !counted {
+		return sdkmath.ZeroInt(), false
+	}
+	m.Basis, m.BasisLots, m.Unreliable = each.Quo(carryScale), lots, far
+	due := within(Share(each, c.FundingShareBps), Share(m.Terms.Value(1, index).Mul(carryScale), c.MaxFundingBps)).Add(m.FundingCarry)
+	payment = due.Quo(carryScale)
 	m.FundingCarry = due.Sub(payment.Mul(carryScale))
 	m.FundingIndex = m.FundingIndex.Add(payment)
-	return payment
+	return payment, true
 }
 
 // Realize moves a result out of a position's cost. A profit becomes a claim. A
@@ -243,6 +295,12 @@ func (m *Market) PaySettled(p *Position) {
 	if m.Claims.IsZero() {
 		m.Dust, m.Insurance, m.Pool = m.Pool, m.Insurance.Add(m.Pool), sdkmath.ZeroInt()
 	}
+}
+
+// Due is the fee for everything an order has traded, less what was waived. So
+// the way it is split into fills does not matter.
+func (o Order) Due(t Terms) sdkmath.Int {
+	return exact.MulDiv(o.Value.Sub(o.Waived).Mul(t.Tick), sdkmath.NewInt(int64(o.Terms.Fee.Bps)), sdkmath.NewInt(BasisPoints))
 }
 
 // DecodeOrder reads and checks the signed terms of an order.

@@ -182,6 +182,9 @@ func (g GenesisState) validatePositions(venues map[string]Venue, accounts map[st
 		if !ok || p.Scope != PositionScope(p.Account, p.Venue) || p.NextLot == 0 {
 			return invalid("position %s has no venue", p.Scope)
 		}
+		if p.FeesOwed && v.FeeMode != FeeMode_FEE_MODE_CLAIMABLE {
+			return invalid("position %s waits for fees that its venue does not pay out", p.Scope)
+		}
 		if err := cmp.Or(amounts(p.Scope, p.Shares), coins(p.Scope, p.Provided), coins(p.Scope, p.Withdrawn)); err != nil {
 			return err
 		}

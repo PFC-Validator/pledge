@@ -418,6 +418,52 @@ func TestScheduleRules(t *testing.T) {
 	f.roundTrip(t)
 }
 
+// A reservation is all that its payer signed for, also after it ended and in
+// another chain that starts from the state.
+func TestEndedReservationClosesTheOperation(t *testing.T) {
+	f := newFixture(t)
+	f.fund(acc("trader"), usd, 1000)
+	market, trades := f.k.For("marketexecution"), f.k.TradeFees()
+	rev := f.schedule(types.Rule{Module: "marketexecution", Action: "trade", Formula: types.Formula_FORMULA_SHARE, RateBps: 100, Denoms: []string{usd}}, route(7))
+	charge := func(op, fill string) types.Charge {
+		c := types.Charge{Action: "completion", Operation: op, Fill: fill, Payer: trader, Basis: coin(usd, 100), Terms: terms(rev, coin(usd, 7), 0)}
+		c.Terms.Action = "completion"
+		return c
+	}
+	for _, op := range []string{"settled", "released"} {
+		_, _, err := f.routes.Reserve(f.ctx, charge(op, ""))
+		f.NoError(err)
+	}
+	_, _, err := f.routes.Settle(f.ctx, "settled", coin(usd, 100))
+	f.NoError(err)
+	_, _, err = f.routes.Release(f.ctx, "released")
+	f.NoError(err)
+	c := charge("order", "")
+	c.Action, c.Terms.Action = "trade", "trade"
+	_, _, err = market.Reserve(f.ctx, c)
+	f.NoError(err)
+	credit := expected.TradeFeeCredit{Market: "m", Operation: "order", Fill: "late", Revision: rev, Basis: coin(usd, 100), Amount: sdkmath.NewInt(1)}
+	f.ErrorIs(trades.CreditTradeFee(f.ctx, acc("trader"), credit), pledgeway.ErrConflict)
+	_, _, err = market.Settle(f.ctx, "order", coin(usd, 100))
+	f.NoError(err)
+	f.ErrorIs(trades.CreditTradeFee(f.ctx, acc("trader"), credit), pledgeway.ErrConflict)
+
+	f = f.roundTrip(t)
+	before := f.balance(acc("trader"), usd)
+	for _, op := range []string{"settled", "released"} {
+		_, _, err = f.routes.Collect(f.ctx, charge(op, "late"))
+		f.ErrorIs(err, pledgeway.ErrConflict)
+		f.True(pledgeway.IsTerminal(err))
+	}
+	f.Equal(before, f.balance(acc("trader"), usd))
+
+	// A fill may have the name that reservations use, and others follow it.
+	for _, fill := range []string{"result", "next"} {
+		_, _, err = f.routes.Collect(f.ctx, charge("fills", fill))
+		f.NoError(err)
+	}
+}
+
 func TestGenesisRefusesInconsistentCharges(t *testing.T) {
 	f := newFixture(t)
 	f.fund(acc("trader"), usd, 1000)

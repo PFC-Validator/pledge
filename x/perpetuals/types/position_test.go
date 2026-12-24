@@ -37,9 +37,9 @@ func TestTradesKeepEveryUnit(t *testing.T) {
 
 func TestConfigOrder(t *testing.T) {
 	good := Config{
-		InitialMarginBps: 1_000, MaintenanceMarginBps: 500, FullMarginBps: 250, CloseFactorBps: 2_500, LiquidationBandBps: 100, LiquidationFeeBps: 100,
+		InitialMarginBps: 1_000, MaintenanceMarginBps: 500, FullMarginBps: 200, CloseFactorBps: 2_500, LiquidationBandBps: 100, LiquidationFeeBps: 100,
 		FillBandBps: 1_000, MaxOpenLots: 10, MaxPositionLots: 5, MinInsurance: sdkmath.ZeroInt(), MaxPriceAgeSeconds: 60, FundingPeriodSeconds: 3_600,
-		FundingGraceSeconds: 600, FundingShareBps: 10_000, MaxFundingBps: 100, PremiumMaxAgeSeconds: 60,
+		FundingGraceSeconds: 600, FundingShareBps: 10_000, MaxFundingBps: 125, MaxBasisBps: 125, PremiumMaxAgeSeconds: 60, MinVolumeBps: 1_000,
 	}
 	require.NoError(t, good.Validate())
 	for name, change := range map[string]func(*Config){
@@ -47,14 +47,17 @@ func TestConfigOrder(t *testing.T) {
 		"full":             func(c *Config) { c.FullMarginBps = 501 },
 		"maintenance":      func(c *Config) { c.MaintenanceMarginBps = 1_000 },
 		"initial":          func(c *Config) { c.InitialMarginBps = 10_001 },
-		"liquidation cost": func(c *Config) { c.LiquidationFeeBps = 151 },
+		"liquidation cost": func(c *Config) { c.LiquidationFeeBps = 101 },
+		"full margin":      func(c *Config) { c.FullMarginBps = 201 },
 		"position":         func(c *Config) { c.MaxPositionLots = 11 },
 		"open":             func(c *Config) { c.MaxOpenLots = MaxLots + 1 },
 		"insurance":        func(c *Config) { c.MinInsurance = sdkmath.NewInt(-1) },
 		"grace":            func(c *Config) { c.FundingGraceSeconds = 3_600 },
-		"funding":          func(c *Config) { c.MaxFundingBps = 501 },
+		"funding":          func(c *Config) { c.MaxFundingBps = 126 },
 		"age":              func(c *Config) { c.MaxPriceAgeSeconds = 0 },
-		"basis":            func(c *Config) { c.MaxBasisBps = 10_000 },
+		"basis":            func(c *Config) { c.MaxBasisBps = 126 },
+		"no volume":        func(c *Config) { c.MinVolumeBps = 0 },
+		"volume":           func(c *Config) { c.MinVolumeBps = MaxVolumeBps + 1 },
 	} {
 		c := good
 		change(&c)

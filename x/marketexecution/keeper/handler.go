@@ -238,9 +238,8 @@ func (h orderHandler) Open(ctx sdk.Context, i intents.Intent) error {
 	if !r.AllowPartial {
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "reservation %s does not allow partial use", r.Id)
 	}
-	m.LastSequence++
 	o := types.Order{
-		Id: i.Id, Principal: i.Doc.Principal, Terms: terms, Sequence: m.LastSequence, State: types.OrderState_ORDER_STATE_OPEN,
+		Id: i.Id, Principal: i.Doc.Principal, Terms: terms, Sequence: m.NextSequence(ctx.BlockHeight()), State: types.OrderState_ORDER_STATE_OPEN,
 		Spent: sdkmath.ZeroInt(), Received: sdkmath.ZeroInt(), Fee: sdkmath.ZeroInt(), Revision: 1, OpenedHeight: ctx.BlockHeight(),
 	}
 	if err := errors.Join(k.Markets.Set(ctx, m.Id, m), k.setOrder(ctx, o)); err != nil {
@@ -417,8 +416,7 @@ func (k *Keeper) ResumeOrder(ctx sdk.Context, msg *types.MsgResumeOrder) error {
 		} else if reason != "" {
 			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrState, "order %s still cannot be settled: %s", o.Id, reason), reason)
 		}
-		m.LastSequence++
-		o.State, o.Reason, o.Sequence, o.OpenedHeight, o.Revision = types.OrderState_ORDER_STATE_OPEN, "", m.LastSequence, ctx.BlockHeight(), o.Revision+1
+		o.State, o.Reason, o.Sequence, o.OpenedHeight, o.Revision = types.OrderState_ORDER_STATE_OPEN, "", m.NextSequence(ctx.BlockHeight()), ctx.BlockHeight(), o.Revision+1
 		emit(ctx, types.EventOrderResumed, o.Id,
 			attribute(types.AttributeMarket, m.Id), attribute(types.AttributeSequence, number(o.Sequence)))
 		return errors.Join(k.Markets.Set(ctx, m.Id, m), k.setOrder(ctx, o))

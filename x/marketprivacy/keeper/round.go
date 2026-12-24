@@ -205,9 +205,9 @@ func (k *Keeper) setReveal(ctx sdk.Context, v types.Reveal) error {
 }
 
 // Advance does one bounded piece of a round's work. In the settle phase it
-// first puts the revealed orders in the book, the best price first and then
-// the earlier commitment, and in a later block settles them. After the round
-// it deletes what is not needed any more.
+// first puts all revealed orders in the book, the best price first and then
+// the earlier commitment, and in a later block settles them at one price. After
+// the round it deletes what is not needed any more.
 func (k *Keeper) Advance(ctx sdk.Context, msg *types.MsgAdvance) (r types.Round, handled uint32, err error) {
 	if _, err := pledgeway.Address("executor", msg.Executor); err != nil {
 		return r, 0, err
@@ -266,16 +266,12 @@ func (k *Keeper) load(ctx sdk.Context, v types.Venue, r *types.Round, executor s
 			return handled, err
 		}
 	}
-	most, err := k.execution.MaxBatchOrders(ctx)
-	if err != nil {
-		return handled, err
-	}
 	round := collections.Join(r.Market, r.Number)
 	for _, side := range []struct {
 		side   marketexecution.Side
 		loaded *uint32
 	}{{marketexecution.Side_SIDE_BUY, &r.LoadedBuys}, {marketexecution.Side_SIDE_SELL, &r.LoadedSells}} {
-		for *side.loaded < most {
+		for {
 			best, err := market.Keys(ctx, k.Waiting,
 				collections.NewSuperPrefixedTripleRange[roundKey, int32, collections.Pair[uint64, uint64]](round, int32(side.side)), 1)
 			if err != nil {
@@ -332,26 +328,63 @@ func reason(err error) string {
 	return fmt.Sprintf("%s/%d", e.Codespace(), e.ABCICode())
 }
 
-// settle runs the market's next batch. When that only took unsettleable orders
-// out of the book, the next call goes on without them.
+// settle does one bounded step of trading a loaded round. It first finds the one
+// price for the whole round, and then settles batch after batch at that price
+// until nothing is left that accepts it. The first batch comes with the last
+// step of the search, so that nobody can act on the price in between.
 func (k *Keeper) settle(ctx sdk.Context, r *types.Round, executor string) (uint32, error) {
-	m, err := k.execution.Market(ctx, r.Market)
-	if err != nil {
-		return 0, err
+	found := r.Price == 0
+	if found {
+		if r.Search == nil {
+			r.Search = &marketexecution.PriceSearch{}
+		}
+		price, done, err := k.execution.SearchPrice(ctx, r.Market, r.Search)
+		if err != nil || !done {
+			return 0, err
+		}
+		if price == 0 {
+			return 0, errorsmod.Wrapf(pledgeway.ErrState, "nothing in round %s can trade", roundName(*r))
+		}
+		r.Search, r.Price = nil, price
 	}
-	res, err := k.execution.SettleBatch(mark(ctx, m.Id), &marketexecution.MsgSettleBatch{Executor: executor, Market: m.Id, Number: m.LastBatch + 1})
+	res, err := k.execution.SettleAt(mark(ctx, r.Market), executor, r.Market, r.Price)
 	if err != nil {
 		return 0, err
 	}
 	if res.Batch.Lots > 0 {
-		r.Batch = res.Batch.Number
-		emit(ctx, types.EventRoundSettled, roundName(*r),
-			attribute(types.AttributeOperationID, "batch-"+number(r.Batch)),
-			attribute(types.AttributeBatch, number(r.Batch)),
-			attribute(types.AttributeReveals, number(r.Reveals)),
-			attribute(types.AttributeCommitments, number(r.Commitments)))
+		r.Batches++
+	}
+	switch {
+	case res.Failed && r.Batches == 0:
+		// The price was found with the order that failed.
+		r.Price = 0
+	case res.More:
+	case r.Batches > 0:
+		return uint32(len(res.Fills)), k.settled(ctx, r)
+	case found:
+		return 0, errorsmod.Wrapf(pledgeway.ErrState, "nothing in round %s can trade", roundName(*r))
+	default:
+		// The orders that made the price are gone, and nobody has traded at it.
+		r.Price = 0
 	}
 	return uint32(len(res.Fills) + len(res.Suspended)), nil
+}
+
+// settled ends the trading of a round.
+func (k *Keeper) settled(ctx sdk.Context, r *types.Round) error {
+	m, err := k.execution.Market(ctx, r.Market)
+	if err != nil {
+		return err
+	}
+	r.Batch = m.LastBatch
+	emit(ctx, types.EventRoundSettled, roundName(*r),
+		attribute(types.AttributeOperationID, "batch-"+number(r.Batch)),
+		attribute(types.AttributeBatch, number(r.Batch)),
+		attribute(types.AttributeBatches, number(r.Batches)),
+		attribute(types.AttributePrice, number(r.Price)),
+		attribute(types.AttributeReveals, number(r.Reveals)),
+		attribute(types.AttributeCommitments, number(r.Commitments)))
+	return nil
 }
 
 // close ends an order whose round is over, which frees what it still

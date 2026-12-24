@@ -21,32 +21,85 @@ type model struct {
 	insurance, deficit int64
 	fees, keeper       int64
 
-	period, grace, maxAge int64
-	start                 int64 // of the current window
-	epochs                uint64
-	index                 int64
-	trades                []premium
-	owed                  *big.Rat // funding for one lot, never rounded
-	paid                  int64
-	windows, skipped      int
+	period, grace    int64
+	start            int64 // of the current window
+	epochs           uint64
+	index            int64
+	trades           []premium // of the current window
+	most             int64     // open lots in the current window
+	owed             *big.Rat  // funding for one lot, never rounded
+	paid             int64
+	basis            *big.Rat // the last window's premium for each of spread lots
+	spread           int64
+	windows, skipped int
 }
 
-type premium struct{ at, ticks int64 }
+// premium is a trade: its value and what that is above the index, and the
+// smaller one of its fees.
+type premium struct{ value, above, fee int64 }
 
-// average adds up the premium of a window second by second.
-func (m *model) average(from, to int64) *big.Rat {
-	sum, next := int64(0), 0
-	var last *premium
-	for at := from; at < to; at++ {
-		for next < len(m.trades) && m.trades[next].at <= at {
-			last = &m.trades[next]
-			next++
-		}
-		if last != nil && at-last.at < m.maxAge {
-			sum += last.ticks
+func (m *model) open() (lots int64) {
+	for _, l := range m.lots {
+		lots += max(0, l)
+	}
+	return lots
+}
+
+func (m *model) count(p premium) {
+	m.most = max(m.most, m.open())
+	if p.fee > 0 {
+		m.trades = append(m.trades, p)
+	}
+}
+
+// whole drops the fraction, towards zero, as the market does.
+func whole(r *big.Rat) *big.Rat { return new(big.Rat).SetInt(new(big.Int).Quo(r.Num(), r.Denom())) }
+
+func clamp(r *big.Rat, most *big.Rat) *big.Rat {
+	least := new(big.Rat).Neg(most)
+	if r.Cmp(most) > 0 {
+		return most
+	} else if r.Cmp(least) < 0 {
+		return least
+	}
+	return r
+}
+
+// average is the premium of the window for one lot. It is nil without enough
+// volume.
+func (m *model) average(price int64, c types.Config) *big.Rat {
+	above, value := int64(0), int64(0)
+	for _, p := range m.trades {
+		above += max(-p.fee/4, min(p.fee/4, p.above))
+		value += min(p.value, p.fee*10_000/feeBps)
+	}
+	floor := max(int64(c.MinPremiumLots), (m.most*int64(c.MinVolumeBps)+9_999)/10_000) * price * tick
+	if m.most == 0 || value <= floor {
+		return nil
+	}
+	rate := big.NewRat(above, value)
+	return rate.Mul(rate, big.NewRat(min(value-floor, m.most*price*tick), m.most))
+}
+
+// lenient is what one lot of a position is worth at the index or the mark,
+// whichever is better for the position.
+func (m *model) lenient(who string, price int64, c types.Config) *big.Rat {
+	each := big.NewRat(price*tick, 1)
+	if open := m.open(); m.basis != nil && open > 0 {
+		above := whole(new(big.Rat).Mul(whole(m.basis), big.NewRat(m.spread, max(m.spread, open))))
+		above = clamp(above, whole(big.NewRat(price*tick*int64(c.MaxBasisBps), 10_000)))
+		if above.Sign() > 0 == (m.lots[who] > 0) {
+			each.Add(each, above)
 		}
 	}
-	return big.NewRat(sum, to-from)
+	return each
+}
+
+// lacking is how many units a position is short of its maintenance margin.
+func (m *model) lacking(who string, price int64, c types.Config) *big.Rat {
+	lots, each := m.lots[who], m.lenient(who, price, c)
+	needs := new(big.Rat).Mul(each, big.NewRat(max(lots, -lots)*int64(c.MaintenanceMarginBps), 10_000))
+	return needs.Sub(needs, new(big.Rat).Add(big.NewRat(m.cash[who], 1), new(big.Rat).Mul(each, big.NewRat(lots, 1))))
 }
 
 // block ends the windows whose time has come, one after the other.
@@ -61,19 +114,16 @@ func (m *model) block(f *fixture, now, price, observed int64, c types.Config) {
 		m.epochs++
 		if !last || now-end > m.grace {
 			m.skipped++
-			m.start = end
+			m.start, m.trades, m.most, m.basis = end, nil, m.open(), nil
 			continue
 		}
-		rate := new(big.Rat).Mul(m.average(m.start, end), big.NewRat(tick*int64(c.FundingShareBps), 10_000))
-		most := big.NewRat(price*tick*int64(c.MaxFundingBps), 10_000)
-		if rate.Cmp(most) > 0 {
-			rate = most
-		} else if least := new(big.Rat).Neg(most); rate.Cmp(least) < 0 {
-			rate = least
+		m.basis, m.spread = m.average(price, c), m.most
+		if m.basis != nil {
+			rate := new(big.Rat).Mul(m.basis, big.NewRat(int64(c.FundingShareBps), 10_000))
+			m.owed.Add(m.owed, clamp(rate, big.NewRat(price*tick*int64(c.MaxFundingBps), 10_000)))
+			m.windows++
 		}
-		m.owed.Add(m.owed, rate)
-		m.windows++
-		m.start = end
+		m.start, m.trades, m.most = end, nil, m.open()
 		// The market pays whole units. It must never be a whole unit away from
 		// what is owed since the beginning.
 		index := f.market(mkt).Market.FundingIndex.Int64()
@@ -121,7 +171,7 @@ func TestAgainstExactModel(t *testing.T) {
 func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 	f, r := empty(t), rand.New(rand.NewSource(seed))
 	c := config()
-	c.LiquidationBandBps, c.LiquidationFeeBps = 150, 100
+	c.LiquidationBandBps, c.LiquidationFeeBps, c.FullMarginBps = 150, 100, 250
 	c.FundingShareBps = uint32(1 + r.Intn(10_000))
 	c.MinInsurance = n(0)
 	fund := []int64{0, 500_000, 20_000_000}[seed%3]
@@ -129,7 +179,7 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 	res := f.create(mkt, idx, c)
 	f.quote(price)
 	m := &model{cash: map[string]int64{}, lots: map[string]int64{}, wallet: map[string]int64{}, period: c.FundingPeriodSeconds, grace: c.FundingGraceSeconds,
-		maxAge: c.PremiumMaxAgeSeconds, owed: new(big.Rat), index: price, insurance: fund}
+		owed: new(big.Rat), index: price, insurance: fund}
 	if fund > 0 {
 		f.NoError(f.insure(mkt, fund))
 	}
@@ -171,7 +221,7 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 		return o
 	}
 	// book does to an order and its trader what a fill does.
-	book := func(o *half, lots, at int64) {
+	book := func(o *half, lots, at int64) (fee int64) {
 		if o.side == types.Side_SIDE_SELL {
 			m.lots[o.who.Addr] -= lots
 			m.cash[o.who.Addr] += lots * at * tick
@@ -180,13 +230,13 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			m.cash[o.who.Addr] -= lots * at * tick
 		}
 		o.left, o.value = o.left-uint64(lots), o.value+lots*at*tick
-		fee := o.value*feeBps/10_000 - o.fee
+		fee = o.value*feeBps/10_000 - o.fee
 		o.fee += fee
 		m.cash[o.who.Addr] -= fee
 		m.fees += fee
+		return fee
 	}
 	fresh := func() bool { return f.ctx.BlockTime().Unix()-observed <= c.MaxPriceAgeSeconds }
-	mark := func() int64 { return int64(f.market(mkt).Prices.Mark) }
 	check := func(step int) {
 		now := f.market(mkt)
 		f.True(now.Owed.Equal(now.Held), "step %d: custody has %s and owes %s", step, now.Held, now.Owed)
@@ -209,10 +259,9 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			f.Equal(m.lots[a.Addr], p.Lots, "step %d", step)
 			f.EqualValues(m.cash[a.Addr], p.Margin.Add(p.Claim).Sub(p.Cost).Int64(), "step %d: the money of %s", step, a.Addr)
 			if res.Priced {
-				at := int64(res.Mark)
-				f.EqualValues(m.equity(a.Addr, at), res.Equity.Int64(), "step %d", step)
+				f.EqualValues(m.equity(a.Addr, m.index), res.Equity.Int64(), "step %d", step)
 				if now.Market.Lifecycle == types.Lifecycle_LIFECYCLE_ACTIVE {
-					f.Equal(p.Lots != 0 && m.equity(a.Addr, at)*10_000 < m.value(a.Addr, at)*int64(c.MaintenanceMarginBps), res.Liquidatable, "step %d", step)
+					f.Equal(p.Lots != 0 && m.lacking(a.Addr, m.index, c).Sign() > 0, res.Liquidatable, "step %d", step)
 				}
 			}
 		}
@@ -246,8 +295,7 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			}
 			m.wallet[a.Addr], m.cash[a.Addr] = m.wallet[a.Addr]+got, m.cash[a.Addr]-got
 			if m.lots[a.Addr] != 0 {
-				at := mark()
-				f.GreaterOrEqual(m.equity(a.Addr, at)*10_000, m.value(a.Addr, at)*int64(c.InitialMarginBps), "step %d", step)
+				f.GreaterOrEqual(m.equity(a.Addr, m.index)*10_000, m.value(a.Addr, m.index)*int64(c.InitialMarginBps), "step %d", step)
 			}
 			f.True(m.lots[a.Addr] != 0 || m.cash[a.Addr] >= 0, "step %d", step)
 			seen["withdrawal"]++
@@ -271,20 +319,22 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			if !usable {
 				seen["stale reduction"]++
 			}
-			book(buy, lots, at)
-			book(sell, lots, at)
-			if usable {
-				m.trades = append(m.trades, premium{f.ctx.BlockTime().Unix(), at - m.index})
+			paid := min(book(buy, lots, at), book(sell, lots, at))
+			if !usable {
+				paid = 0
 			}
+			m.count(premium{lots * at * tick, lots * (at - m.index) * tick, paid})
 			seen["trade"]++
 		case op < 70:
 			var who *account
 			var amount int64
+			at, lacks := m.index, new(big.Rat)
 			if fresh() {
-				at := mark()
 				for i, x := range people {
-					if s := m.lots[x.Addr]; s != 0 && m.equity(x.Addr, at)*10_000 < m.value(x.Addr, at)*int64(c.MaintenanceMarginBps) {
+					if s := m.lots[x.Addr]; s != 0 && m.lacking(x.Addr, at, c).Sign() > 0 {
 						who, amount = &people[i], max(s, -s)
+						worth := new(big.Rat).Mul(m.lenient(x.Addr, at, c), big.NewRat(amount, 10_000))
+						lacks = whole(new(big.Rat).Quo(m.lacking(x.Addr, at, c), worth))
 						if m.equity(x.Addr, at)*10_000 > m.value(x.Addr, at)*int64(c.FullMarginBps) {
 							amount = (amount*int64(c.CloseFactorBps) + 9_999) / 10_000
 						}
@@ -304,8 +354,9 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			if r.Intn(3) == 0 {
 				amount = 1 + r.Int63n(amount)
 			}
-			at, side := mark(), types.Side_SIDE_BUY
-			slip := at * int64(r.Intn(140)) / 10_000
+			side := types.Side_SIDE_BUY
+			bps, _ := lacks.Float64()
+			slip := at * int64(r.Intn(1+max(0, min(150, int(bps)-100)))) / 10_000
 			before := m.equity(who.Addr, at)
 			if m.lots[who.Addr] > 0 {
 				at -= slip
@@ -322,6 +373,7 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			}
 			l := res.Liquidation
 			f.Equal(before, l.Equity.Int64(), "step %d", step)
+			f.EqualValues(m.index, l.Index)
 			book(o, amount, at)
 			if side == types.Side_SIDE_SELL {
 				amount = -amount
@@ -341,8 +393,9 @@ func compare(t *testing.T, seed int64, steps int, seen map[string]int) {
 			m.cash[who.Addr] += short
 			m.insurance, m.deficit = m.insurance-draw, m.deficit+short-draw
 			penalty := l.InsuranceFee.Add(l.LiquidatorFee).Int64()
-			f.LessOrEqual(penalty, (max(amount, -amount)*at*tick*int64(c.LiquidationFeeBps)+9_999)/10_000)
+			f.LessOrEqual(penalty, max(amount, -amount)*m.index*tick*min(int64(c.LiquidationFeeBps), int64(bps)+1)/10_000)
 			m.cash[who.Addr] -= penalty
+			m.count(premium{})
 			m.insurance, m.keeper = m.insurance+l.InsuranceFee.Int64(), m.keeper+l.LiquidatorFee.Int64()
 			seen["liquidation"]++
 		case op < 74:

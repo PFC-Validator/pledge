@@ -24,6 +24,10 @@ const (
 	DeliveryDomain     = "pledge.payments.x402.v1.Delivery"
 )
 
+// WalletChunkDomain is for the hashes that chain a long batch of wallet
+// changes together. Validators sign the first one inside their vote extension.
+const WalletChunkDomain = "pledge.listoracle.v1.Chunk"
+
 // RouteDomain is for the commitment to a route request's terms. A CCTP burn
 // carries it as its hook data.
 const RouteDomain = "pledge.routes.v1.Terms"

@@ -154,7 +154,8 @@ enum State {
   STATE_ACCEPTED = 1;
   STATE_SETTLED = 2;
   STATE_CANCELLED = 3;
-  // STATE_REFUSED: the chain refused the request in a transaction.
+  // STATE_REFUSED: the chain refused the request in a transaction, for a
+  // reason that no later change can cure.
   STATE_REFUSED = 4;
   // STATE_EXPIRED: the deadline passed on the chain first.
   STATE_EXPIRED = 5;
@@ -169,6 +170,9 @@ message Outcome {
   string codespace = 4;
   uint32 code = 5;
   string reason = 6;
+  // refused_tx_hash is a transaction in which the chain refused the request for
+  // a reason that can pass. The gateway tried on after it.
+  string refused_tx_hash = 7;
 }
 
 message SignedReceipt {
@@ -204,6 +208,18 @@ message Flight {
   // first and last are the positions it carries.
   uint64 first = 4;
   uint64 last = 5;
+  // aside is set when it carries one request that stepped aside.
+  bool aside = 6;
+}
+
+// Aside is a request that the chain did not take for now. The queue went on
+// without it, and the gateway tries it again until its deadline.
+message Aside {
+  uint64 position = 1;
+  bytes body = 2;
+  // refused_tx_hash is empty until the chain refused it in a transaction.
+  string refused_tx_hash = 3;
+  bytes digest = 4;
 }
 
 // Inclusion proves that a committee gave a request its position.

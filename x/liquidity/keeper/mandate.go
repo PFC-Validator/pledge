@@ -147,6 +147,9 @@ func (k *Keeper) applyConfig(ctx sdk.Context, m *types.Mandate) error {
 			if p.Shares.IsPositive() {
 				return state("position %s still has shares", old.Venue)
 			}
+			if p.FeesOwed {
+				return state("venue %s still owes fees", old.Venue)
+			}
 		}
 		for _, old := range m.Config.Assets {
 			if _, ok := next.Asset(old.Denom); ok {

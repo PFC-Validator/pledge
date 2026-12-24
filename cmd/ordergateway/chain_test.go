@@ -35,6 +35,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/tap"
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
@@ -122,8 +123,8 @@ type localChain struct {
 	lost, unanswered float64
 	// lag is how many blocks the index is behind.
 	lag int64
-	// down refuses every call.
-	down bool
+	// down refuses every call, and blind only simulations.
+	down, blind bool
 }
 
 type block struct {
@@ -279,7 +280,7 @@ func (c *localChain) block() {
 		require.NoError(c, err)
 		tx := decoded.(interface{ GetProtoTx() *txtypes.Tx }).GetProtoTx()
 		r := res.TxResults[i]
-		c.index[hashOf(raw)] = &txtypes.GetTxResponse{Tx: tx, TxResponse: &sdk.TxResponse{Height: c.height, TxHash: hashOf(raw), Code: r.Code, Codespace: r.Codespace, RawLog: r.Log}}
+		c.index[hashOf(raw)] = &txtypes.GetTxResponse{Tx: tx, TxResponse: &sdk.TxResponse{Height: c.height, Timestamp: c.time.UTC().Format(time.RFC3339), TxHash: hashOf(raw), Code: r.Code, Codespace: r.Codespace, RawLog: r.Log}}
 		b.txs, b.codes = append(b.txs, tx), append(b.codes, r.Code)
 	}
 	c.blocks = append(c.blocks, b)
@@ -356,6 +357,20 @@ func (s txService) BroadcastTx(_ context.Context, r *txtypes.BroadcastTxRequest)
 	return &txtypes.BroadcastTxResponse{TxResponse: out}, nil
 }
 
+// Simulate answers as the SDK's service does.
+func (s txService) Simulate(_ context.Context, r *txtypes.SimulateRequest) (*txtypes.SimulateResponse, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	if s.c.blind {
+		return nil, errDown
+	}
+	gas, res, err := s.c.app.Simulate(r.TxBytes)
+	if err != nil {
+		return nil, status.Errorf(codes.Unknown, "%v with gas used: '%d'", err, gas.GasUsed)
+	}
+	return &txtypes.SimulateResponse{GasInfo: &gas, Result: res}, nil
+}
+
 func (s txService) GetTx(_ context.Context, r *txtypes.GetTxRequest) (*txtypes.GetTxResponse, error) {
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
@@ -378,16 +393,16 @@ func (s blockService) GetLatestBlock(context.Context, *cmtservice.GetLatestBlock
 }
 
 func (c *localChain) serve() {
-	refuse := func(ctx context.Context, req any, info *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+	refuse := func(ctx context.Context, _ *tap.Info) (context.Context, error) {
 		c.mu.Lock()
 		down := c.down
 		c.mu.Unlock()
 		if down {
 			return nil, errDown
 		}
-		return next(ctx, req)
+		return ctx, nil
 	}
-	c.server = grpc.NewServer(grpc.ForceServerCodec(c.cdc.GRPCCodec()), grpc.ChainUnaryInterceptor(refuse))
+	c.server = grpc.NewServer(grpc.ForceServerCodec(c.cdc.GRPCCodec()), grpc.InTapHandle(refuse))
 	c.app.RegisterGRPCServer(c.server)
 	txtypes.RegisterServiceServer(c.server, &txService{c: c})
 	cmtservice.RegisterServiceServer(c.server, &blockService{c: c})

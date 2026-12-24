@@ -2,9 +2,12 @@ package main
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"slices"
+	"strings"
 	"sync"
 	"time"
 
@@ -39,6 +42,10 @@ type limits struct {
 	signer  int
 }
 
+// maxAside is how many requests of one signer can wait beside a queue, because
+// the chain does not take them, before the signer has to stop.
+const maxAside = 16
+
 var (
 	errConflict = errors.New("the request ID was used for another request")
 	errMissing  = errors.New("not found")
@@ -59,10 +66,13 @@ type store struct {
 	now    func() time.Time
 
 	mu sync.Mutex
-	// pending counts the unresolved requests of each queue, and of each
-	// signer in it. The disk has the truth, and this is rebuilt from it.
+	// pending counts the unresolved requests of each queue, and signers those
+	// of each signer in it. What stepped aside counts in aside and signers
+	// only, so that it takes no room from others. The disk has the truth, and
+	// this is rebuilt from it.
 	pending map[entry.Queue]int
 	signers map[string]int
+	aside   map[string]int
 
 	// committed is how long requests waited for their outcomes.
 	committed samples
@@ -83,6 +93,9 @@ var (
 func bucketLog(q entry.Queue) []byte   { return []byte("log/" + queueNames[q]) }
 func bucketDrain(q entry.Queue) []byte { return []byte("drain/" + queueNames[q]) }
 
+// bucketAside has the requests that stepped aside, by their digests.
+func bucketAside(q entry.Queue) []byte { return []byte("aside/" + queueNames[q]) }
+
 func seqKey(n uint64) []byte { return binary.BigEndian.AppendUint64(nil, n) }
 
 func seqOf(b []byte) uint64 {
@@ -101,7 +114,7 @@ func openStore(path string, signer entry.Signer, chainID, market, ordering strin
 	}
 	// Concurrent requests share a sync.
 	db.MaxBatchDelay = 2 * time.Millisecond
-	s := &store{db: db, signer: signer, scope: chainID, market: market, now: time.Now, pending: map[entry.Queue]int{}, signers: map[string]int{}}
+	s := &store{db: db, signer: signer, scope: chainID, market: market, now: time.Now, pending: map[entry.Queue]int{}, signers: map[string]int{}, aside: map[string]int{}}
 	err = db.Update(func(tx *bolt.Tx) error {
 		for _, b := range [][]byte{bucketMeta, bucketIndex, bucketOutcomes, bucketDrained, bucketBatches, bucketPlaces} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
@@ -109,11 +122,10 @@ func openStore(path string, signer entry.Signer, chainID, market, ordering strin
 			}
 		}
 		for _, q := range queues {
-			if _, err := tx.CreateBucketIfNotExists(bucketLog(q)); err != nil {
-				return err
-			}
-			if _, err := tx.CreateBucketIfNotExists(bucketDrain(q)); err != nil {
-				return err
+			for _, b := range [][]byte{bucketLog(q), bucketDrain(q), bucketAside(q)} {
+				if _, err := tx.CreateBucketIfNotExists(b); err != nil {
+					return err
+				}
 			}
 		}
 		meta := tx.Bucket(bucketMeta)
@@ -150,9 +162,14 @@ func (s *store) count() error {
 				if err := r.Unmarshal(v); err != nil {
 					return err
 				}
-				if outcomes.Get(r.Entry.Digest) == nil {
+				if outcomes.Get(r.Entry.Digest) != nil {
+					return nil
+				}
+				s.signers[signerKey(q, r.Signer)]++
+				if tx.Bucket(bucketAside(q)).Get(r.Entry.Digest) != nil {
+					s.aside[signerKey(q, r.Signer)]++
+				} else {
 					s.pending[q]++
-					s.signers[signerKey(q, r.Signer)]++
 				}
 				return nil
 			}); err != nil {
@@ -180,7 +197,12 @@ func (s *store) admit(raw []byte, q entry.Signed, l limits) (r entry.Record, exi
 			if err := r.Unmarshal(tx.Bucket(bucketLog(entry.Queue(at[0]))).Get(at[1:])); err != nil {
 				return err
 			}
-			if !bytes.Equal(r.Entry.Digest, q.Digest) {
+			var was entry.Request
+			if err := was.Unmarshal(r.Request); err != nil {
+				return err
+			}
+			// An intent's ID does not say under which mandate it was signed.
+			if !bytes.Equal(r.Entry.Digest, q.Digest) || q.Kind == entry.KindPlace && was.Place.MandateId != q.Request.Place.MandateId {
 				return errConflict
 			}
 			existing = true
@@ -242,26 +264,63 @@ func (s *store) admit(raw []byte, q entry.Signed, l limits) (r entry.Record, exi
 func (s *store) take(q entry.Signed, l limits) (release func(), full error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	who := signerKey(q.Queue, q.Signer)
-	switch {
-	case s.pending[q.Queue] >= l.backlog[q.Queue]:
-		full = errFull{fmt.Sprintf("the %s queue is full with %d requests", queueNames[q.Queue], s.pending[q.Queue])}
-	case s.signers[who] >= l.signer:
-		full = errFull{fmt.Sprintf("%s has %d unresolved requests in the %s queue", q.Signer, s.signers[who], queueNames[q.Queue])}
-	}
+	full = s.full(q, l)
 	s.pending[q.Queue]++
-	s.signers[who]++
-	return func() { s.settled(q.Queue, q.Signer) }, full
+	s.signers[signerKey(q.Queue, q.Signer)]++
+	return func() { s.settled(q.Queue, q.Signer, false) }, full
 }
 
-func (s *store) settled(q entry.Queue, signer string) {
+// room says why there is no room for a request, or nothing.
+func (s *store) room(q entry.Signed, l limits) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.full(q, l)
+}
+
+// full lets a signer have no more than what is still free for all others. A
+// queue then has room for another signer however much a few of them send.
+func (s *store) full(q entry.Signed, l limits) error {
+	who := signerKey(q.Queue, q.Signer)
+	has, free := s.signers[who], l.backlog[q.Queue]-s.pending[q.Queue]
+	switch {
+	case s.aside[who] >= maxAside:
+		return errFull{fmt.Sprintf("the chain does not take %d requests of %s in the %s queue. They wait until their deadlines", s.aside[who], q.Signer, queueNames[q.Queue])}
+	case has >= l.signer:
+		return errFull{fmt.Sprintf("%s has %d unresolved requests in the %s queue", q.Signer, has, queueNames[q.Queue])}
+	case has >= free:
+		return errFull{fmt.Sprintf("the %s queue is full for %s, who has %d of its %d requests", queueNames[q.Queue], q.Signer, has, s.pending[q.Queue])}
+	}
+	return nil
+}
+
+func (s *store) settled(q entry.Queue, signer string, aside bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	who := signerKey(q, signer)
-	s.pending[q]--
-	if s.signers[who]--; s.signers[who] <= 0 {
-		delete(s.signers, who)
+	if aside {
+		less(s.aside, who)
+	} else {
+		s.pending[q]--
 	}
+	less(s.signers, who)
+}
+
+func less(counts map[string]int, who string) {
+	if counts[who]--; counts[who] <= 0 {
+		delete(counts, who)
+	}
+}
+
+// asides counts what stepped aside from a queue.
+func (s *store) asides(q entry.Queue) (n int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for who, has := range s.aside {
+		if strings.HasPrefix(who, queueNames[q]+"/") {
+			n += has
+		}
+	}
+	return n
 }
 
 func (s *store) depth(q entry.Queue) int {
@@ -411,12 +470,11 @@ func (s *store) setMark(q entry.Queue, name string, n uint64) error {
 }
 
 const (
-	// markPosition is the last position with an outcome before it and at it.
+	// markPosition is the last position that is done, as are those before it.
+	// What stepped aside is done as far as the queue goes.
 	markPosition = "position"
-	// markSingle is the last position to be sent in a transaction of its own.
-	markSingle = "single"
-	markPaused = "paused"
-	keyFlight  = "flight"
+	markPaused   = "paused"
+	keyFlight    = "flight"
 )
 
 // flight returns the transaction that may be on its way.
@@ -447,39 +505,129 @@ func (s *store) setFlight(q entry.Queue, f *entry.Flight) error {
 // resolved is one position of a queue that is done.
 type resolved struct {
 	position uint64
-	// signed is nil when the position never had a usable request.
+	// signed is nil when there is nothing to record for the position.
 	signed  *entry.Signed
+	body    []byte
 	outcome entry.Outcome
+}
+
+// own returns this gateway's record of a request, or nil when only another
+// gateway has it.
+func (s *store) own(tx *bolt.Tx, q entry.Signed) (*entry.Record, error) {
+	at := tx.Bucket(bucketIndex).Get([]byte(q.Key()))
+	if at == nil {
+		return nil, nil
+	}
+	var r entry.Record
+	if err := r.Unmarshal(tx.Bucket(bucketLog(entry.Queue(at[0]))).Get(at[1:])); err != nil || !bytes.Equal(r.Entry.Digest, q.Digest) {
+		return nil, err
+	}
+	return &r, nil
+}
+
+// stepAside lets the queue go on without a request. refused is a transaction
+// in which the chain refused it, if there is one. landed ends the flight.
+func (s *store) stepAside(q entry.Queue, r resolved, refused string, landed bool) error {
+	var moved *entry.Record
+	err := s.db.Update(func(tx *bolt.Tx) error {
+		moved = nil
+		b := tx.Bucket(bucketAside(q))
+		a := entry.Aside{Position: r.position, Body: r.body, Digest: r.signed.Digest, RefusedTxHash: refused}
+		if was := b.Get(r.signed.Digest); was != nil {
+			a = entry.Aside{}
+			if err := a.Unmarshal(was); err != nil {
+				return err
+			}
+			if refused != "" {
+				a.RefusedTxHash = refused
+			}
+		} else {
+			var err error
+			if moved, err = s.own(tx, *r.signed); err != nil {
+				return err
+			}
+		}
+		if landed {
+			if err := tx.Bucket(bucketDrain(q)).Delete([]byte(keyFlight)); err != nil {
+				return err
+			}
+		}
+		return put(b, r.signed.Digest, &a)
+	})
+	if err != nil || moved == nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.pending[q]--
+	s.aside[signerKey(q, moved.Signer)]++
+	return nil
+}
+
+// waiting lists what stepped aside from a queue, in its order.
+func (s *store) waiting(q entry.Queue) (out []entry.Aside, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		return tx.Bucket(bucketAside(q)).ForEach(func(_, v []byte) error {
+			var a entry.Aside
+			err := a.Unmarshal(v)
+			out = append(out, a)
+			return err
+		})
+	})
+	slices.SortFunc(out, func(a, b entry.Aside) int { return cmp.Compare(a.Position, b.Position) })
+	return out, err
+}
+
+func (s *store) isAside(q entry.Queue, digest []byte) (is bool, err error) {
+	err = s.db.View(func(tx *bolt.Tx) error {
+		is = tx.Bucket(bucketAside(q)).Get(digest) != nil
+		return nil
+	})
+	return is, err
 }
 
 // resolve records outcomes together with the drain position and the end of the
 // flight, so that a restart sees all of it or nothing.
 func (s *store) resolve(q entry.Queue, done []resolved, position uint64, landed bool) error {
-	var free []entry.Record
+	type freed struct {
+		record entry.Record
+		aside  bool
+	}
+	var free []freed
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		free = nil
-		outcomes := tx.Bucket(bucketOutcomes)
+		outcomes, asides := tx.Bucket(bucketOutcomes), tx.Bucket(bucketAside(q))
 		for _, d := range done {
 			if d.signed == nil || outcomes.Get(d.signed.Digest) != nil {
 				continue
 			}
-			var r entry.Record
-			if at := tx.Bucket(bucketIndex).Get([]byte(d.signed.Key())); at != nil {
-				if err := r.Unmarshal(tx.Bucket(bucketLog(entry.Queue(at[0]))).Get(at[1:])); err != nil {
+			waited := asides.Get(d.signed.Digest)
+			if waited != nil {
+				var a entry.Aside
+				if err := a.Unmarshal(waited); err != nil {
+					return err
+				}
+				if d.outcome.State != entry.State_STATE_REFUSED && d.outcome.RefusedTxHash == "" {
+					d.outcome.RefusedTxHash = a.RefusedTxHash
+				}
+				if err := asides.Delete(d.signed.Digest); err != nil {
 					return err
 				}
 			}
-			if !bytes.Equal(r.Entry.Digest, d.signed.Digest) {
-				// Another gateway's request is not in this one's log.
+			r, err := s.own(tx, *d.signed)
+			if err != nil {
+				return err
+			}
+			if r == nil {
 				if err := put(outcomes, d.signed.Digest, &entry.Resolution{Outcome: d.outcome}); err != nil {
 					return err
 				}
 				continue
 			}
-			if err := s.resolution(tx, r, d.outcome); err != nil {
+			if err := s.resolution(tx, *r, d.outcome); err != nil {
 				return err
 			}
-			free = append(free, r)
+			free = append(free, freed{*r, waited != nil})
 		}
 		b := tx.Bucket(bucketDrain(q))
 		if landed {
@@ -495,11 +643,41 @@ func (s *store) resolve(q entry.Queue, done []resolved, position uint64, landed 
 	if err != nil {
 		return err
 	}
-	for _, r := range free {
-		s.settled(r.Entry.Queue, r.Signer)
-		s.committed.add(time.Duration(s.now().UnixMilli()-r.Entry.UnixMs) * time.Millisecond)
+	for _, f := range free {
+		s.settled(f.record.Entry.Queue, f.record.Signer, f.aside)
+		s.committed.add(time.Duration(s.now().UnixMilli()-f.record.Entry.UnixMs) * time.Millisecond)
 	}
 	return nil
+}
+
+// friends calls know for the signers that brought something to the chain.
+func (s *store) friends(know func(string)) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		for _, q := range queues {
+			if err := tx.Bucket(bucketLog(q)).ForEach(func(_, v []byte) error {
+				var r entry.Record
+				if err := r.Unmarshal(v); err != nil {
+					return err
+				}
+				b := tx.Bucket(bucketOutcomes).Get(r.Entry.Digest)
+				if b == nil {
+					return nil
+				}
+				var o entry.Resolution
+				if err := o.Unmarshal(b); err != nil {
+					return err
+				}
+				switch o.Outcome.State {
+				case entry.State_STATE_ACCEPTED, entry.State_STATE_SETTLED, entry.State_STATE_CANCELLED:
+					know(r.Signer)
+				}
+				return nil
+			}); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 // resolution stores the outcome of a request of this gateway with its receipt.

@@ -64,9 +64,13 @@ type ledger struct {
 	next    feed.Position
 	digests [][]byte
 	stored  chan struct{}
+	// waiting counts the orders of each signer that this member's mempool
+	// took since the last block, and room is how many it can hold.
+	waiting map[string]int
+	room    int
 }
 
-func openLedger(path string, n Network, c feed.Committee, key ed25519.PrivateKey) (*ledger, error) {
+func openLedger(path string, n Network, c feed.Committee, key ed25519.PrivateKey, room int) (*ledger, error) {
 	doc, err := n.genesis()
 	if err != nil {
 		return nil, err
@@ -75,7 +79,7 @@ func openLedger(path string, n Network, c feed.Committee, key ed25519.PrivateKey
 	if err != nil {
 		return nil, err
 	}
-	l := &ledger{network: n, rules: n.rules(), key: key, at: feed.Position{Batch: n.Batch, Last: n.Position, Digest: digest}, stored: make(chan struct{}, 1)}
+	l := &ledger{network: n, rules: n.rules(), key: key, at: feed.Position{Batch: n.Batch, Last: n.Position, Digest: digest}, stored: make(chan struct{}, 1), waiting: map[string]int{}, room: room}
 	for _, e := range c {
 		if e.Epoch > n.Epoch {
 			l.until = e.FirstBatch - 1
@@ -128,16 +132,16 @@ func position(c feed.Checkpoint) (feed.Position, error) {
 func (l *ledger) closed(batch uint64) bool { return l.until != 0 && batch > l.until }
 
 // check verifies a request as every other member does.
-func (l *ledger) check(request []byte) (digest []byte, err error) {
+func (l *ledger) check(request []byte) (digest []byte, signer string, err error) {
 	_, q, err := l.rules.FromSequence(request)
 	if err != nil {
-		return nil, err
+		return nil, "", err
 	}
 	known, err := l.known(q.Digest)
 	if err == nil && known {
 		err = errKnown
 	}
-	return q.Digest, err
+	return q.Digest, q.Signer, err
 }
 
 var (
@@ -177,10 +181,31 @@ func (l *ledger) CheckTx(_ context.Context, r *abci.RequestCheckTx) (*abci.Respo
 	if l.closed(batch) {
 		return &abci.ResponseCheckTx{Code: 1, Log: errClosed.Error()}, nil
 	}
-	if _, err := l.check(r.Tx); err != nil {
+	_, signer, err := l.check(r.Tx)
+	if err == nil {
+		err = l.share(signer)
+	}
+	if err != nil {
 		return &abci.ResponseCheckTx{Code: 1, Log: err.Error()}, nil
 	}
 	return &abci.ResponseCheckTx{}, nil
+}
+
+// share gives a signer no more of the mempool than what is left for all
+// others. After each block CometBFT checks again what is still there, and the
+// count starts anew.
+func (l *ledger) share(signer string) error {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	free := l.room
+	for _, n := range l.waiting {
+		free -= n
+	}
+	if l.waiting[signer] >= free {
+		return fmt.Errorf("%s has %d orders that wait for a position", signer, l.waiting[signer])
+	}
+	l.waiting[signer]++
+	return nil
 }
 
 func (l *ledger) PrepareProposal(_ context.Context, r *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
@@ -193,7 +218,7 @@ func (l *ledger) PrepareProposal(_ context.Context, r *abci.RequestPreparePropos
 	}
 	seen := map[string]bool{}
 	for _, tx := range r.Txs {
-		if digest, err := l.check(tx); err == nil && !seen[string(digest)] {
+		if digest, _, err := l.check(tx); err == nil && !seen[string(digest)] {
 			seen[string(digest)] = true
 			out.Txs = append(out.Txs, tx)
 		}
@@ -221,7 +246,7 @@ func (l *ledger) valid(batch uint64, txs [][]byte) error {
 	}
 	seen := map[string]bool{}
 	for _, tx := range txs {
-		digest, err := l.check(tx)
+		digest, _, err := l.check(tx)
 		if err != nil {
 			return err
 		}
@@ -252,7 +277,7 @@ func (l *ledger) FinalizeBlock(_ context.Context, r *abci.RequestFinalizeBlock) 
 		}}
 		for _, tx := range r.Txs {
 			// The members refused every proposal with a request that fails.
-			digest, err := l.check(tx)
+			digest, _, err := l.check(tx)
 			if err != nil {
 				return nil, fmt.Errorf("the block of height %d: %w", r.Height, err)
 			}
@@ -288,6 +313,7 @@ func (l *ledger) Commit(context.Context, *abci.RequestCommit) (*abci.ResponseCom
 		return nil, err
 	}
 	l.at, l.pending, l.digests = l.next, nil, nil
+	clear(l.waiting)
 	select {
 	case l.stored <- struct{}{}:
 	default:

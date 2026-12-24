@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
@@ -109,9 +110,10 @@ type result struct {
 	codespace string
 	code      uint32
 	log       string
-	// tx is the committed transaction, with a number of messages.
-	tx       []byte
-	messages int
+	// unix is the time of the block, and messages what the transaction asked
+	// for. A message that this program does not know is nil.
+	unix     int64
+	messages []sdk.Msg
 }
 
 func (r result) is(errs ...*errorsmod.Error) bool {
@@ -157,18 +159,42 @@ func (n *node) find(ctx context.Context, hash string) (*result, error) {
 		return nil, nil
 	}
 	out := result{height: r.Height, codespace: r.Codespace, code: r.Code, log: r.RawLog}
+	if at, err := time.Parse(time.RFC3339, r.Timestamp); err == nil {
+		out.unix = at.Unix()
+	}
 	if res.Tx != nil && res.Tx.Body != nil {
-		out.messages = len(res.Tx.Body.Messages)
-		if out.tx, err = res.Tx.Marshal(); err != nil {
-			return nil, err
+		for _, any := range res.Tx.Body.Messages {
+			var m sdk.Msg
+			if err := entry.Codec.InterfaceRegistry().UnpackAny(any, &m); err != nil {
+				m = nil
+			}
+			out.messages = append(out.messages, m)
 		}
 	}
 	return &out, nil
 }
 
+// clock is the block that the transaction is in.
+func (r result) clock() clock { return clock{r.height, r.unix} }
+
 func missing(err error) bool {
 	s, ok := status.FromError(err)
 	return ok && err != nil && (s.Code() == codes.NotFound || strings.Contains(s.Message(), "not found"))
+}
+
+// final reports whether the chain would refuse the request for ever: a deadline
+// passed, or a nonce or a reservation was used, which happens once. In doubt a
+// request stays open, because trying it again costs nothing and giving it up
+// can cost the client a trade.
+func (r result) final(q entry.Signed) bool {
+	switch {
+	case r.is(pledgeway.ErrExpired, pledgeway.ErrConflict):
+		return true
+	// A mandate's limit can have room again, and a mandate can start later.
+	case r.is(pledgeway.ErrInsufficient, pledgeway.ErrState):
+		return q.Kind == entry.KindPlace && q.Request.Place.MandateId == ""
+	}
+	return false
 }
 
 // opened returns the height at which the chain took an intent, or zero with
@@ -201,12 +227,17 @@ func (n *node) command(ctx context.Context, topic, id string) (*topics.Command, 
 	return nil, height, err
 }
 
-// trade returns the height at which an acceptance was settled, or zero.
-func (n *node) trade(ctx context.Context, accept string) (settled, height int64, err error) {
+// trade returns the height at which an acceptance was settled with a quote, or
+// zero.
+func (n *node) trade(ctx context.Context, quote, accept string) (settled, height int64, err error) {
 	var header metadata.MD
 	res, err := n.market.Trade(ctx, &market.QueryTradeRequest{AcceptId: accept}, grpc.Header(&header))
-	if err == nil {
+	if err == nil && res.Trade.QuoteId == quote {
 		return res.Trade.Height, 0, nil
+	}
+	if err == nil {
+		height, err = heightOf(header)
+		return 0, height, err
 	}
 	if !missing(err) {
 		return 0, 0, err

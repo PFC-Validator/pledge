@@ -44,20 +44,25 @@ message Config {
   // initial_margin_bps is the part of a position's value that has to be there
   // in coins, without unrealized profit, to open it or to withdraw.
   uint32 initial_margin_bps = 2;
-  // Below maintenance_margin_bps anyone may liquidate a position in parts, and
-  // from full_margin_bps down all of it at once.
+  // A position that is below maintenance_margin_bps at the index and at the mark
+  // may be liquidated by anyone, in parts, and from full_margin_bps down all of
+  // it at once. full_margin_bps is liquidation_band_bps + liquidation_fee_bps,
+  // where selling in parts stops helping. If it were more, it would pay to push
+  // a position below it.
   uint32 maintenance_margin_bps = 3;
   uint32 full_margin_bps = 4;
   // close_factor_bps is the part of a position that one liquidation closes.
   uint32 close_factor_bps = 5;
-  // liquidation_band_bps is how far from the mark a liquidation may trade, to
-  // the disadvantage of the position.
+  // liquidation_band_bps is how far from the index a liquidation may trade, to
+  // the disadvantage of the position. Together with the fee this is never more
+  // than what the position lacks of its maintenance margin, so that nobody gains
+  // from making it fail.
   uint32 liquidation_band_bps = 6;
   // liquidation_fee_bps is taken from what margin is left, for the insurance.
   // liquidator_share_bps of it goes to the liquidator.
   uint32 liquidation_fee_bps = 7;
   uint32 liquidator_share_bps = 8;
-  // fill_band_bps is how far from the mark any other trade may be.
+  // fill_band_bps is how far from the index any other trade may be.
   uint32 fill_band_bps = 9;
   uint64 max_open_lots = 10;
   uint64 max_position_lots = 11;
@@ -69,21 +74,26 @@ message Config {
   ];
   // max_price_age_seconds is how old an index observation may be.
   int64 max_price_age_seconds = 13;
-  // max_basis_bps bounds the distance of the mark from the index. While the
-  // measured one is larger, the mark is unreliable and nobody can open.
+  // max_basis_bps bounds the distance of the mark from the index, and is at most
+  // a quarter of maintenance_margin_bps. While the trades are further away, the
+  // mark counts as unreliable. The mark can only delay a liquidation.
   uint32 max_basis_bps = 14;
   int64 funding_period_seconds = 15;
   // A window that could not be used funding_grace_seconds after its end is
   // skipped for good.
   int64 funding_grace_seconds = 16;
-  // funding_share_bps of a window's average premium is paid, and at most
-  // max_funding_bps of the index.
+  // funding_share_bps of a window's premium is paid, and at most
+  // max_funding_bps of the index, which is at most a quarter of
+  // maintenance_margin_bps.
   uint32 funding_share_bps = 17;
   uint32 max_funding_bps = 18;
-  // A trade counts as the premium for at most premium_max_age_seconds, and only
-  // when it has min_premium_lots.
+  // A market in which no trade counted for premium_max_age_seconds is reported
+  // as one without recent trades.
   int64 premium_max_age_seconds = 19;
+  // A window has a premium only for the volume beyond min_premium_lots and
+  // beyond min_volume_bps of its largest open interest.
   uint64 min_premium_lots = 20;
+  uint32 min_volume_bps = 21;
 }
 
 // Lifecycle is where a market stands. A pause is not a lifecycle: it is the
@@ -184,18 +194,40 @@ message Market {
   uint64 epoch = 20;
   // epoch_unix_time is when the current window began.
   int64 epoch_unix_time = 21;
-  // basis is the last window's average premium in ticks.
-  int64 basis = 22;
-  // premium is the last trade's distance from the index in ticks.
-  int64 premium = 23;
-  int64 premium_unix_time = 24;
-  // premium_sum adds up premium times seconds, until summed_unix_time.
-  string premium_sum = 25 [
+  // basis is the last window's premium for each of basis_lots, in quote units.
+  // With more open lots there is less of it for each.
+  string basis = 22 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
-  int64 summed_unix_time = 26;
+  uint64 basis_lots = 23;
+  // premium_unix_time is when a trade counted last.
+  int64 premium_unix_time = 24;
+  // window_premium adds up what the current window's trades were worth above the
+  // index, each within a quarter of its smaller fee. Whoever trades with
+  // themselves pays more in fees than the premium can move.
+  string window_premium = 25 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // window_value is the value that these trades paid a fee for.
+  string window_value = 26 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // window_lots is the largest open interest of the window.
+  uint64 window_lots = 35;
+  // window_distance is window_premium without the bound of the fees. When it is
+  // on average beyond max_basis_bps, unreliable is set for the next window.
+  string window_distance = 36 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool unreliable = 37;
   uint64 last_price = 27;
   uint64 last_config = 28;
   uint64 last_liquidation = 29;
@@ -349,6 +381,12 @@ message Order {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // waived is the part of value on which no fee could be taken.
+  string waived = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // Leg is one side of a fill.
@@ -395,11 +433,16 @@ message FundingEpoch {
   uint64 last = 3;
   // end_unix_time is the end of the last window.
   int64 end_unix_time = 4;
-  // reason is set for skipped windows, which pay nothing.
+  // reason is set for windows that pay nothing: those that were missed, and
+  // those with too little volume.
   string reason = 5;
   uint64 index = 6;
-  // premium is the average in ticks.
-  int64 premium = 7;
+  // premium is the basis that the window left, in quote units for a lot.
+  string premium = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
   // payment is what each long lot pays to each short lot.
   string payment = 8 [
     (cosmos_proto.scalar) = "cosmos.Int",
@@ -428,7 +471,7 @@ message Liquidation {
   uint64 lots = 7;
   uint64 price = 8;
   uint64 mark = 9;
-  // equity is the position's before, at the mark.
+  // equity is the position's before, at the index.
   string equity = 10 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
@@ -469,6 +512,7 @@ message Liquidation {
   ];
   uint64 config_version = 17;
   int64 height = 18;
+  uint64 index = 19;
 }
 
 // CancelMark keeps an order that was cancelled before it arrived from ever
@@ -486,11 +530,17 @@ message Params {
   uint64 max_notice_blocks = 3;
   // max_fills bounds the fills of one message.
   uint32 max_fills = 4;
-  // max_block_liquidations bounds the liquidations in one block, over all
-  // markets. A market's own throughput is a budget in x/operationalrisk.
+  // max_block_liquidations bounds the liquidations of one market in a block. No
+  // other market can use them. The value that a market may liquidate is a budget
+  // in x/operationalrisk.
   uint32 max_block_liquidations = 5;
   // max_block_markets and max_block_closes bound what the start of a block
   // does: markets looked at, and positions closed at a final price.
   uint32 max_block_markets = 6;
   uint32 max_block_closes = 7;
+  // max_position_liquidations bounds the liquidations of one position in a
+  // block. A sale so small that this many of them would not sell what may be
+  // sold can use only half of this and of the market's limit. So dust cannot
+  // keep a real sale out.
+  uint32 max_position_liquidations = 8;
 }

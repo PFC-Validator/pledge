@@ -116,9 +116,9 @@ func bare(t testing.TB) *fixture {
 
 func config() types.Config {
 	return types.Config{
-		InitialMarginBps: 1_000, MaintenanceMarginBps: 500, FullMarginBps: 250, CloseFactorBps: 2_500, LiquidationBandBps: 100, LiquidationFeeBps: 100,
+		InitialMarginBps: 1_000, MaintenanceMarginBps: 500, FullMarginBps: 200, CloseFactorBps: 2_500, LiquidationBandBps: 100, LiquidationFeeBps: 100,
 		LiquidatorShareBps: 5_000, FillBandBps: 1_000, MaxOpenLots: 1_000_000, MaxPositionLots: 500_000, MinInsurance: n(1_000), MaxPriceAgeSeconds: 60,
-		MaxBasisBps: 500, FundingPeriodSeconds: 3_600, FundingGraceSeconds: 600, FundingShareBps: 10_000, MaxFundingBps: 100, PremiumMaxAgeSeconds: 1_800, MinPremiumLots: 1,
+		MaxBasisBps: 125, FundingPeriodSeconds: 3_600, FundingGraceSeconds: 600, FundingShareBps: 10_000, MaxFundingBps: 100, PremiumMaxAgeSeconds: 1_800, MinPremiumLots: 1, MinVolumeBps: 1_000,
 	}
 }
 

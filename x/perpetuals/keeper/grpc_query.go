@@ -65,8 +65,8 @@ func (q queryServer) Market(c context.Context, req *types.QueryMarketRequest) (*
 	if res.Commitment, err = types.Commitment(ctx.ChainID(), m.Id, m.Terms, m.Config); err != nil {
 		return nil, err
 	}
-	res.Fee.Revision, res.Fee.Bps, err = q.k.fees.TradeFee(ctx, m.Id)
-	return market.Answer(res, err)
+	res.Fee, _ = q.k.rate(ctx, m.Id)
+	return res, nil
 }
 
 func (q queryServer) Markets(ctx context.Context, req *types.QueryMarketsRequest) (*types.QueryMarketsResponse, error) {
@@ -99,10 +99,11 @@ func (q queryServer) Position(c context.Context, req *types.QueryPositionRequest
 	}
 	p.SettleFunding(m)
 	if now, err := q.k.price(ctx, m); err == nil {
-		r := p.Risk(m.Terms, now.mark)
+		r := p.Risk(m.Terms, now.index)
 		res.Priced, res.Mark, res.Value, res.Unrealized, res.Equity = true, now.mark, r.Value, r.Unrealized, r.Equity
 		res.InitialMargin, res.MaintenanceMargin = r.Required(m.Config.InitialMarginBps), r.Required(m.Config.MaintenanceMarginBps)
-		res.Liquidatable = m.Lifecycle == types.Lifecycle_LIFECYCLE_ACTIVE && p.Lots != 0 && r.Equity.LT(res.MaintenanceMargin)
+		missing, _ := p.Lacking(m, now.index)
+		res.Liquidatable = p.Lots != 0 && missing.IsPositive() && m.Lifecycle == types.Lifecycle_LIFECYCLE_ACTIVE
 	}
 	res.Position = p
 	if free, err := q.k.free(ctx, &m, &p); err == nil {

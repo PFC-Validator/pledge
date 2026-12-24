@@ -10,8 +10,12 @@ import (
 	"os"
 	"time"
 
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
 	"github.com/terra-money/core/v2/cmd/marketreplica/feed"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
+	"github.com/terra-money/core/v2/x/pledgeway"
 )
 
 // replica is one member of the sequencing committee. No single one is
@@ -30,11 +34,14 @@ type sequencing struct {
 	rules     entry.Rules
 	store     *store
 	node      *node
-	resend    time.Duration
+	pace      pace
 	now       func() time.Time
 
-	at      feed.Position
-	offered map[string]time.Time
+	at feed.Position
+	// open has the orders up to cursor without a position, in the order of
+	// the log. A restart reads them again.
+	open   []*unplaced
+	cursor uint64
 }
 
 func loadCommittee(path string) (feed.Committee, error) {
@@ -113,53 +120,88 @@ func (s *sequencing) collect(ctx context.Context) (progress bool, trouble error)
 	return progress, trouble
 }
 
+// unplaced is an order of this gateway that has no position yet.
+type unplaced struct {
+	entry.Record
+	attempt
+	deadline pledgeway.Deadline
+}
+
 // offer hands orders without a position to every replica, and again after a
-// while, because a replica can lose or withhold them.
+// while, because a replica can lose or withhold them. One that no replica
+// wants does not hold up the others.
 func (s *sequencing) offer(ctx context.Context) error {
 	const queue = entry.Queue_QUEUE_REGULAR
 	done, err := s.store.mark(queue, markForwarded)
 	if err != nil {
 		return err
 	}
-	records, err := s.store.records(queue, done, 1000)
-	if err != nil || len(records) == 0 {
-		return err
+	s.cursor = max(s.cursor, done)
+	for {
+		records, err := s.store.records(queue, s.cursor, 1000)
+		if err != nil {
+			return err
+		}
+		if len(records) == 0 {
+			break
+		}
+		for _, r := range records {
+			q, err := s.rules.Check(r.Request)
+			if err != nil {
+				return err
+			}
+			s.cursor = r.Entry.Sequence
+			s.open = append(s.open, &unplaced{Record: r, deadline: q.Deadline})
+		}
+	}
+	if len(s.open) == 0 {
+		return nil
 	}
 	head, err := s.node.head(ctx)
 	if err != nil {
 		return err
 	}
 	var trouble error
-	front := done
-	for _, r := range records {
-		closed, err := s.closed(ctx, head, r)
+	var left []*unplaced
+	reached := true
+	for i, u := range s.open {
+		closed, err := s.closed(ctx, head, u)
 		if err != nil {
+			s.open = append(left, s.open[i:]...)
 			return err
 		}
 		if closed {
-			delete(s.offered, string(r.Entry.Digest))
-			if front == r.Entry.Sequence-1 {
-				front = r.Entry.Sequence
-			}
 			continue
 		}
-		if s.now().Sub(s.offered[string(r.Entry.Digest)]) < s.resend {
+		left = append(left, u)
+		if !reached || s.now().Before(u.next) {
 			continue
 		}
-		taken := false
+		taken, away := false, true
 		for _, p := range s.replicas {
 			ask, cancel := context.WithTimeout(ctx, 2*time.Second)
-			_, err := p.submit.Submit(ask, &entry.SubmitRequest{Request: r.Request})
+			_, err := p.submit.Submit(ask, &entry.SubmitRequest{Request: u.Request})
 			cancel()
 			if err != nil {
 				trouble = fmt.Errorf("replica %s: %w", p.name, err)
 			}
 			taken = taken || err == nil
+			// A refusal is about this order. The next ones can still go.
+			away = away && (status.Code(err) == codes.Unavailable || status.Code(err) == codes.ResourceExhausted)
 		}
-		if !taken {
-			break
+		switch {
+		case taken:
+			u.attempt = attempt{next: s.now().Add(s.pace.resend)}
+		case away:
+			reached = false
+		default:
+			u.later(s.now(), s.pace)
 		}
-		s.offered[string(r.Entry.Digest)] = s.now()
+	}
+	s.open = left
+	front := s.cursor
+	if len(left) > 0 {
+		front = left[0].Entry.Sequence - 1
 	}
 	if front > done {
 		trouble = errors.Join(trouble, s.store.setMark(queue, markForwarded, front))
@@ -168,18 +210,22 @@ func (s *sequencing) offer(ctx context.Context) error {
 }
 
 // closed reports whether an order needs no position any more.
-func (s *sequencing) closed(ctx context.Context, head clock, r entry.Record) (bool, error) {
-	if has, err := s.store.placed(r.Entry.Digest); err != nil || has {
+func (s *sequencing) closed(ctx context.Context, head clock, u *unplaced) (bool, error) {
+	digest := u.Entry.Digest
+	if has, err := s.store.placed(digest); err != nil || has {
 		return has, err
 	}
-	if o, err := s.store.outcome(r.Entry.Digest); err != nil || o != nil {
+	if o, err := s.store.outcome(digest); err != nil || o != nil {
 		return o != nil, err
 	}
-	q, err := s.rules.Check(r.Request)
-	if err != nil || !head.passed(q.Deadline) {
+	if !head.passed(u.deadline) {
+		return false, nil
+	}
+	q, err := s.rules.Check(u.Request)
+	if err != nil {
 		return false, err
 	}
-	opened, seen, err := s.node.opened(ctx, hex.EncodeToString(r.Entry.Digest))
+	opened, seen, err := s.node.opened(ctx, hex.EncodeToString(digest))
 	if err != nil {
 		return false, err
 	}

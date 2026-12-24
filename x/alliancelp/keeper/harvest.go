@@ -40,14 +40,29 @@ func (k *Keeper) collect(ctx sdk.Context, account, venue string) ([]types.Harves
 	if err != nil {
 		return nil, err
 	}
-	var fees sdk.Coins
 	switch v.FeeMode {
 	case types.FeeMode_FEE_MODE_CLAIMABLE:
-		c := custodyOf(k, account)
-		fees, err = k.receive(ctx, c, v, func() error { return adapter.Claim(ctx, c.address, v.Pool) })
+		if p.FeesOwed {
+			p.FeesOwed = false
+			if err := k.Positions.Set(ctx, collections.Join(account, venue), p); err != nil {
+				return nil, err
+			}
+		}
+		return k.claim(ctx, account, v, adapter)
 	case types.FeeMode_FEE_MODE_EMBEDDED:
-		fees, err = k.burnFees(ctx, p, v, pool, adapter)
+		fees, err := k.burnFees(ctx, p, v, pool, adapter)
+		if err != nil || fees.IsZero() {
+			return nil, err
+		}
+		return k.record(ctx, account, v, fees)
 	}
+	return nil, nil
+}
+
+// claim takes what a venue owes in fees, whether or not shares are left.
+func (k *Keeper) claim(ctx sdk.Context, account string, v types.Venue, adapter expected.LiquidityVenue) ([]types.Harvest, error) {
+	c := custodyOf(k, account)
+	fees, err := k.receive(ctx, c, v, func() error { return adapter.Claim(ctx, c.address, v.Pool) })
 	if err != nil || fees.IsZero() {
 		return nil, err
 	}

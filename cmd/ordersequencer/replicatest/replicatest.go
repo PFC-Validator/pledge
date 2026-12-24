@@ -2,6 +2,7 @@
 package replicatest
 
 import (
+	"context"
 	"fmt"
 	"math/rand/v2"
 	"net"
@@ -24,7 +25,9 @@ type Committee struct {
 	Network    replica.Network
 	Registered feed.Committee
 	Homes      []string
-	running    []*replica.Replica
+	// Check is what the members ask before they take an order.
+	Check   func(context.Context, entry.Signed) error
+	running []*replica.Replica
 }
 
 // Address returns a free address for a server that is started later, perhaps
@@ -71,6 +74,7 @@ func New(t testing.TB, chainID, market string, orders []string, previous *Commit
 func (c *Committee) Options(i int) replica.Options {
 	return replica.Options{
 		Home: c.Homes[i], Network: c.Network, Committee: c.Registered, Peer: c.Network.Members[i].Peer, Service: c.Network.Members[i].Service, Commit: 50 * time.Millisecond, Verbose: os.Getenv("REPLICA_VERBOSE") != "",
+		Check:  c.Check,
 		Client: []grpc.DialOption{grpc.WithTransportCredentials(insecure.NewCredentials())},
 	}
 }

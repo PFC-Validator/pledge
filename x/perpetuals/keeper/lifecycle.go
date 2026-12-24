@@ -60,10 +60,6 @@ func (k *Keeper) applyConfig(ctx sdk.Context, m *types.Market) (bool, error) {
 	if err := k.dropConfig(ctx, next); err != nil {
 		return false, err
 	}
-	// The last trade counts for as long as the rules said when it was made.
-	if m.Lifecycle == types.Lifecycle_LIFECYCLE_ACTIVE {
-		m.AddPremium(min(ctx.BlockTime().Unix(), m.EpochUnixTime+m.Config.FundingPeriodSeconds))
-	}
 	m.Config = next.Config
 	emit(ctx, "ConfigApplied", m.Id, attr("version", number(m.Config.Version)))
 	return true, k.Configs.Set(ctx, collections.Join(m.Id, m.Config.Version), types.ConfigRecord{Market: m.Id, Config: m.Config})
@@ -106,7 +102,10 @@ func (k *Keeper) endWindows(ctx sdk.Context, m *types.Market) (changed bool, err
 		return changed, nil
 	}
 	e := types.FundingEpoch{Market: m.Id, First: m.Epoch + 1, Index: p.index}
-	e.Payment = m.EndWindow(p.index)
+	payment, counted := m.EndWindow(p.index)
+	if e.Payment = payment; !counted {
+		e.Reason = types.ReasonVolumeLow
+	}
 	return true, k.recordWindow(ctx, *m, e)
 }
 
@@ -168,7 +167,7 @@ func (k *Keeper) closeFinal(ctx sdk.Context, m *types.Market, p *types.Position)
 		attr("shortfall", shortfall.String()))
 	if shortfall.IsPositive() {
 		l := types.Liquidation{
-			Trader: p.Trader, Lots: closed, Price: price, Mark: price, Equity: equity, Realized: realized,
+			Trader: p.Trader, Lots: closed, Price: price, Index: price, Mark: price, Equity: equity, Realized: realized,
 			Shortfall: shortfall, InsuranceFee: sdkmath.ZeroInt(), LiquidatorFee: sdkmath.ZeroInt(),
 		}
 		absorb(ctx, m, &l)
@@ -195,7 +194,7 @@ func absorb(ctx sdk.Context, m *types.Market, l *types.Liquidation) {
 // first. What is left over is done in later blocks, or when someone uses the
 // market. How many positions a crash puts under water changes nothing here.
 func (k *Keeper) BeginBlocker(ctx sdk.Context) error {
-	if err := k.BlockWork.Set(ctx, 0); err != nil {
+	if err := k.BlockWork.Clear(ctx, nil); err != nil {
 		return err
 	}
 	params, err := k.Params.Get(ctx)
@@ -332,7 +331,8 @@ func (k *Keeper) createMarket(ctx sdk.Context, msg *types.MsgCreateMarket) (*typ
 	m := types.Market{
 		Id: msg.Id, Owner: msg.Owner, Terms: msg.Terms, Config: c, Custody: k.escrow.Address(msg.Id).String(), Lifecycle: types.Lifecycle_LIFECYCLE_INACTIVE,
 		Margin: zero, Claims: zero, Pool: zero, Insurance: zero, Deficit: zero, Haircut: zero, Dust: zero, InsuranceDrawn: zero,
-		FundingIndex: zero, FundingCarry: zero, PremiumSum: zero, SettledPool: zero, SettledClaims: zero, LastConfig: 1, CreatedHeight: ctx.BlockHeight(),
+		FundingIndex: zero, FundingCarry: zero, Basis: zero, WindowPremium: zero, WindowDistance: zero, WindowValue: zero,
+		SettledPool: zero, SettledClaims: zero, LastConfig: 1, CreatedHeight: ctx.BlockHeight(),
 	}
 	commitment, err := types.Commitment(ctx.ChainID(), m.Id, m.Terms, c)
 	if err != nil {
@@ -370,7 +370,7 @@ func (k *Keeper) activateMarket(ctx sdk.Context, msg *types.MsgActivateMarket) e
 	if m.Insurance.LT(m.Config.MinInsurance) {
 		return errorsmod.Wrapf(pledgeway.ErrInsufficient, "market %s has an insurance of %s and needs %s", m.Id, m.Insurance, m.Config.MinInsurance)
 	}
-	m.Lifecycle, m.EpochUnixTime, m.SummedUnixTime = types.Lifecycle_LIFECYCLE_ACTIVE, ctx.BlockTime().Unix(), ctx.BlockTime().Unix()
+	m.Lifecycle, m.EpochUnixTime = types.Lifecycle_LIFECYCLE_ACTIVE, ctx.BlockTime().Unix()
 	emit(ctx, "MarketActivated", m.Id, attr("version", number(m.Config.Version)), attr("commitment", hex.EncodeToString(commitment)))
 	return k.save(ctx, m)
 }

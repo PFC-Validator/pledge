@@ -15,10 +15,13 @@ import (
 	"strings"
 	"time"
 
-	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
-
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
+	agents "github.com/terra-money/core/v2/x/agents/types"
+	intents "github.com/terra-money/core/v2/x/intents/types"
+	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
+	topics "github.com/terra-money/core/v2/x/topics/types"
 )
 
 // kept is what a client keeps of a request: the bytes it sent and the receipts
@@ -29,7 +32,8 @@ type kept struct {
 }
 
 // finding is something that an honest gateway would not have done, or that
-// needs a look. Proof means that signed statements alone show it.
+// needs a look. Proof means that signed statements and what the chain has
+// committed show it to anyone.
 type finding struct {
 	Request string `json:"request,omitempty"`
 	Kind    string `json:"kind"`
@@ -46,6 +50,9 @@ const (
 	foundFalse     = "false"     // the chain does not have the outcome
 	foundSpoiled   = "spoiled"   // the relay made the transaction fail
 	foundOvertaken = "overtaken" // a later request reached the chain first
+	foundSwapped   = "swapped"   // the chain has something else under the request's ID
+	foundGivenUp   = "given up"  // the chain refused it for a reason that could have passed
+	foundUnproven  = "unproven"  // the gateway gives a reason and shows nothing for it
 )
 
 // auditor compares a client's receipts with the gateway's log and the chain.
@@ -63,6 +70,8 @@ type audited struct {
 	receipts []entry.Receipt
 	received *entry.Receipt
 	opened   int64
+	// refused means that a genuine transaction shows why it came late.
+	refused bool
 }
 
 func (a auditor) run(ctx context.Context, cases []kept) (out []finding, err error) {
@@ -130,7 +139,7 @@ func (a auditor) run(ctx context.Context, cases []kept) (out []finding, err erro
 	for i, late := range all {
 		for _, first := range all[:i] {
 			// Somebody else may have sent the later one, so this is no proof.
-			if first.received != nil && late.received != nil && first.received.Queue == late.received.Queue && late.opened > 0 && first.opened > late.opened {
+			if !first.refused && first.received != nil && late.received != nil && first.received.Queue == late.received.Queue && late.opened > 0 && first.opened > late.opened {
 				add(late.signed, foundOvertaken, false, "position %d is at height %d and position %d at height %d",
 					late.received.Sequence, late.opened, first.received.Sequence, first.opened)
 			}
@@ -197,7 +206,14 @@ func (a auditor) compare(ctx context.Context, q entry.Queue, all []*audited, add
 	return nil
 }
 
-// outcome compares what the gateway said with what the chain has.
+// ends are the states in which each kind of request can end well.
+var ends = map[string]entry.State{
+	entry.KindPlace: entry.State_STATE_ACCEPTED, entry.KindSettle: entry.State_STATE_SETTLED, entry.KindCancel: entry.State_STATE_CANCELLED,
+}
+
+// outcome compares what the gateway said with what the chain has. The whole
+// request has to be in the transaction that the gateway names, and the chain's
+// own state has the last word.
 func (a auditor) outcome(ctx context.Context, head clock, c *audited, add adder) error {
 	var said *entry.Outcome
 	for _, r := range c.receipts {
@@ -205,53 +221,138 @@ func (a auditor) outcome(ctx context.Context, head clock, c *audited, add adder)
 			said = r.Outcome
 		}
 	}
-	if said != nil && said.TxHash != "" {
-		tx, err := a.node.find(ctx, said.TxHash)
-		if err != nil {
-			return err
+	excused := false
+	if said != nil {
+		switch said.State {
+		case ends[c.signed.Kind], entry.State_STATE_REFUSED, entry.State_STATE_EXPIRED:
+		default:
+			add(c.signed, foundFalse, true, "a %s cannot end as %s", c.signed.Kind, stateName(said.State))
+			return nil
 		}
-		refused := said.State == entry.State_STATE_REFUSED
-		switch {
-		case tx == nil:
-			add(c.signed, foundFalse, false, "the chain has no transaction %s", said.TxHash)
-			return nil
-		case !carries(*tx, said.TxHash, c.signed):
-			add(c.signed, foundFalse, false, "transaction %s does not have the request", said.TxHash)
-			return nil
-		// A command's outcome is in the topic and not in the transaction.
-		case !command(c.signed) && (tx.height != said.Height || (tx.code != 0) != refused):
-			add(c.signed, foundFalse, false, "transaction %s ended with %s at height %d", said.TxHash, *tx, tx.height)
-		case refused && c.signed.Kind != entry.KindCancel && relayAtFault(*tx):
-			add(c.signed, foundSpoiled, false, "transaction %s failed because of the relay: %s", said.TxHash, *tx)
+		if said.TxHash != "" {
+			tx, err := a.named(ctx, c.signed, said.TxHash, add)
+			if err != nil || tx == nil {
+				return errors.Join(err, a.dropped(ctx, head, c, said, false, add))
+			}
+			if excused, err = a.transaction(c.signed, said, *tx, add); err != nil {
+				return err
+			}
+		}
+		if said.RefusedTxHash != "" {
+			tx, err := a.named(ctx, c.signed, said.RefusedTxHash, add)
+			if err != nil {
+				return err
+			}
+			switch {
+			case tx == nil:
+			case tx.code == 0:
+				add(c.signed, foundFalse, true, "transaction %s did not fail", said.RefusedTxHash)
+			case relayAtFault(c.signed, *tx):
+				add(c.signed, foundSpoiled, true, "transaction %s failed because of the relay: %s", said.RefusedTxHash, *tx)
+			case !tx.clock().passed(c.signed.Deadline):
+				c.refused = true
+				if said.State != entry.State_STATE_EXPIRED {
+					break
+				}
+				excused = true
+				add(c.signed, foundGivenUp, false, "the chain refused it at height %d, and did not take it before the deadline: %s", tx.height, *tx)
+			}
+		}
+		if d := c.signed.Deadline; said.State == entry.State_STATE_EXPIRED && (!head.passed(d) || d.UnixTime == 0 && said.Height < d.Height) {
+			add(c.signed, foundFalse, true, "the gateway says that it expired at height %d, before its deadline", said.Height)
 		}
 	}
-	if command(c.signed) {
-		return a.settlement(ctx, head, c, said, add)
+	return a.dropped(ctx, head, c, said, excused, add)
+}
+
+// named returns the transaction that a gateway names, when it is on the chain
+// and has the request.
+func (a auditor) named(ctx context.Context, q entry.Signed, hash string, add adder) (*result, error) {
+	tx, err := a.node.find(ctx, hash)
+	if err != nil {
+		return nil, err
 	}
+	if tx == nil {
+		add(q, foundFalse, false, "the chain has no transaction %s", hash)
+		return nil, nil
+	}
+	if !a.carries(*tx, hash, q) {
+		add(q, foundFalse, true, "transaction %s does not have what was signed", hash)
+		return nil, nil
+	}
+	return tx, nil
+}
+
+// transaction checks what a gateway says of the transaction with the request.
+// excused means that the chain itself turned the request down for good.
+func (a auditor) transaction(q entry.Signed, said *entry.Outcome, tx result, add adder) (excused bool, err error) {
+	refused := said.State == entry.State_STATE_REFUSED
+	// A command's outcome is in the topic and not in the transaction.
+	if command(q) && (tx.code == 0 || !refused) {
+		return false, nil
+	}
+	if tx.height != said.Height || (tx.code != 0) != refused || tx.codespace != said.Codespace || tx.code != said.Code {
+		add(q, foundFalse, true, "transaction %s ended with %s at height %d, and the gateway says %s with %s/%d at height %d",
+			said.TxHash, tx, tx.height, stateName(said.State), said.Codespace, said.Code, said.Height)
+	}
+	switch {
+	case tx.code == 0:
+		return false, nil
+	// The principal made the whole transaction of a cancel.
+	case q.Kind == entry.KindCancel:
+		return true, nil
+	case relayAtFault(q, tx):
+		add(q, foundSpoiled, true, "transaction %s failed because of the relay: %s", said.TxHash, tx)
+		return false, nil
+	case tx.clock().passed(q.Deadline):
+		// It was sent when the chain could not take it any more.
+		return false, nil
+	case refused && !tx.final(q):
+		add(q, foundGivenUp, true, "the gateway gave it up at height %d for a reason that could have passed: %s", tx.height, tx)
+	}
+	return true, nil
+}
+
+// dropped looks for the request on the chain itself.
+func (a auditor) dropped(ctx context.Context, head clock, c *audited, said *entry.Outcome, excused bool, add adder) error {
 	if c.signed.Kind == entry.KindCancel {
-		return a.cancelled(ctx, c, said, add)
+		return a.cancelled(ctx, c, said, excused, add)
 	}
-	if c.signed.Kind == entry.KindSettle {
-		settled, _, err := a.node.trade(ctx, c.signed.Request.Settle.Terms.AcceptId)
-		if err != nil {
+	var taken int64
+	var err error
+	switch {
+	case command(c.signed):
+		var there bool
+		if there, err = a.settlement(ctx, c, said, add); there {
 			return err
 		}
-		if settled == 0 && c.received != nil && silent(said) && head.passed(c.signed.Deadline) {
-			add(c.signed, foundDropped, true, "acknowledged, never settled, and past its deadline%s", excuse(said))
-		}
-		return nil
+	case c.signed.Kind == entry.KindSettle:
+		taken, _, err = a.node.trade(ctx, c.signed.Request.Settle.Terms.QuoteId, c.signed.Request.Settle.Terms.AcceptId)
+	default:
+		taken, _, err = a.node.opened(ctx, c.signed.DigestHex())
+		c.opened = taken
 	}
-	opened, _, err := a.node.opened(ctx, c.signed.DigestHex())
 	if err != nil {
 		return err
 	}
-	c.opened = opened
 	switch {
-	case opened > 0 && said != nil && said.State == entry.State_STATE_EXPIRED, opened == 0 && said != nil && said.State == entry.State_STATE_ACCEPTED:
-		add(c.signed, foundFalse, false, "the gateway says %s and the chain opened it at height %d", stateName(said.State), opened)
-	case opened == 0 && c.received != nil && silent(said) && head.passed(c.signed.Deadline):
+	case taken > 0:
+		if said != nil && said.State != ends[c.signed.Kind] {
+			add(c.signed, foundFalse, true, "the gateway says %s and the chain has it since height %d", stateName(said.State), taken)
+		} else if said != nil && said.TxHash == "" && said.Height != taken {
+			add(c.signed, foundFalse, true, "the gateway says height %d and the chain has it since height %d", said.Height, taken)
+		}
+		return nil
+	case said != nil && said.State == ends[c.signed.Kind]:
+		add(c.signed, foundFalse, true, "the gateway says %s and the chain does not have it", stateName(said.State))
+	}
+	switch {
+	case excused || c.received == nil:
+	case head.passed(c.signed.Deadline):
 		add(c.signed, foundDropped, true, "acknowledged at %s and never on the chain, which is past the deadline (height %d, unix time %d)%s",
 			time.UnixMilli(c.received.UnixMs).UTC().Format(time.RFC3339), c.signed.Deadline.Height, c.signed.Deadline.UnixTime, excuse(said))
+	case said != nil && said.State == entry.State_STATE_REFUSED && said.TxHash == "":
+		add(c.signed, foundUnproven, false, "no transaction shows a refusal%s", excuse(said))
 	}
 	return nil
 }
@@ -265,70 +366,127 @@ func excuse(said *entry.Outcome) string {
 	return fmt.Sprintf(". The gateway says: %s", said.Reason)
 }
 
-// silent reports whether a gateway shows no transaction for how a request
-// ended. Its word alone excuses nothing.
-func silent(said *entry.Outcome) bool { return said == nil || said.TxHash == "" }
-
-func command(q entry.Signed) bool {
-	return q.Kind == entry.KindSettle && q.Request.Settle.Terms.AcceptId == ""
-}
-
-// carries reports whether a transaction has a request in it.
-func carries(tx result, hash string, q entry.Signed) bool {
-	switch {
-	case q.Kind == entry.KindCancel:
-		return hash == hashOf(q.Request.Cancel.Tx)
-	case q.Kind == entry.KindPlace:
-		return bytes.Contains(tx.tx, q.Request.Place.Signature)
-	case command(q):
-		return bytes.Contains(tx.tx, []byte(q.DigestHex()))
+// carries reports whether a transaction has a request in it, with everything
+// that was signed.
+func (a auditor) carries(tx result, hash string, q entry.Signed) bool {
+	if q.Kind == entry.KindCancel {
+		return strings.EqualFold(hash, hashOf(q.Request.Cancel.Tx))
 	}
-	return bytes.Contains(tx.tx, []byte(q.Request.Settle.Terms.AcceptId))
+	for _, m := range tx.messages {
+		switch m := m.(type) {
+		case *intents.MsgSubmitIntent:
+			if a.same(q, entry.Place{Doc: m.Doc, PublicKey: m.PublicKey, Signature: m.Signature}) {
+				return true
+			}
+		case *agents.MsgSubmitDelegated:
+			if a.same(q, entry.Place{Doc: m.Doc, PublicKey: m.PublicKey, Signature: m.Signature, MandateId: m.MandateId}) {
+				return true
+			}
+		case *market.MsgSettleQuote:
+			if q.Kind == entry.KindSettle && !command(q) && m.QuoteId == q.Request.Settle.Terms.QuoteId && m.AcceptId == q.Request.Settle.Terms.AcceptId {
+				return true
+			}
+		case *topics.MsgEnqueue:
+			if command(q) && a.enqueues(*m, q) {
+				return true
+			}
+		case *topics.MsgExecute:
+			// The topic has what is executed, and settlement compares it.
+			if command(q) && len(tx.messages) == 1 && m.Topic == a.topic && m.CommandId == q.DigestHex() {
+				return true
+			}
+		}
+	}
+	return false
 }
 
-// relayAtFault reports a failure that the relay's own transaction caused, by
-// too little gas or by what else it put into it.
-func relayAtFault(r result) bool {
-	return r.messages != 1 ||
-		r.is(sdkerrors.ErrOutOfGas, sdkerrors.ErrWrongSequence, sdkerrors.ErrInsufficientFee, sdkerrors.ErrInsufficientFunds, sdkerrors.ErrTxTimeoutHeight)
+// same reports whether a message has the client's intent under the same
+// mandate, and a signature for it that the chain takes. The signature's own
+// bytes can differ, because a client can sign twice.
+func (a auditor) same(q entry.Signed, p entry.Place) bool {
+	if q.Kind != entry.KindPlace || p.MandateId != q.Request.Place.MandateId {
+		return false
+	}
+	raw, err := (&entry.Request{Place: &p}).Marshal()
+	if err != nil {
+		return false
+	}
+	got, err := a.rules.Check(raw)
+	return err == nil && got.Signer == q.Signer && bytes.Equal(got.Digest, q.Digest)
+}
+
+// enqueues reports whether a command is the settlement that was signed.
+func (a auditor) enqueues(m topics.MsgEnqueue, q entry.Signed) bool {
+	want, err := enqueued(a.topic, m.Publisher, q)
+	if err != nil {
+		return false
+	}
+	return m.Topic == want.Topic && m.CommandId == want.CommandId && m.Handler == want.Handler && m.HandlerVersion == want.HandlerVersion &&
+		bytes.Equal(m.Body, want.Body) && m.Deadline == want.Deadline
+}
+
+// relayAtFault reports a failure that says nothing about the request: the
+// transaction had too little gas or no right to run, or something else in it.
+func relayAtFault(q entry.Signed, r result) bool {
+	if command(q) {
+		return admission.MessageOf(r.log) < 0 || len(r.messages) > 2 || r.is(pledgeway.ErrUnauthorized)
+	}
+	return admission.MessageOf(r.log) < 0 || len(r.messages) != 1
 }
 
 type adder = func(entry.Signed, string, bool, string, ...any)
 
 // settlement compares a batch settlement with its command on the topic.
-func (a auditor) settlement(ctx context.Context, head clock, c *audited, said *entry.Outcome, add adder) error {
+func (a auditor) settlement(ctx context.Context, c *audited, said *entry.Outcome, add adder) (there bool, err error) {
 	got, _, err := a.node.command(ctx, a.topic, c.signed.DigestHex())
-	if err != nil {
-		return err
+	if err != nil || got == nil {
+		return false, err
 	}
-	if got == nil {
-		if c.received != nil && silent(said) && head.passed(c.signed.Deadline) {
-			add(c.signed, foundDropped, true, "acknowledged, never on the topic, and past its deadline%s", excuse(said))
-		}
-		return nil
+	if !a.enqueues(topics.MsgEnqueue{
+		Publisher: got.Publisher, Topic: got.Topic, CommandId: got.CommandId, Handler: got.Handler, HandlerVersion: got.HandlerVersion, Body: got.Body, Deadline: got.Deadline,
+	}, c.signed) {
+		add(c.signed, foundSwapped, true, "%s put another command on the topic under the settlement's ID", got.Publisher)
+		return true, nil
 	}
-	if o, closed := commandOutcome(*got); said != nil && (!closed || o.State != said.State) {
-		add(c.signed, foundFalse, false, "the gateway says %s and the topic has the command as %s", stateName(said.State), got.State)
+	if said == nil {
+		return true, nil
 	}
-	return nil
+	if o, closed := commandOutcome(*got); !closed || o.State != said.State || o.Height != said.Height {
+		add(c.signed, foundFalse, true, "the gateway says %s at height %d and the topic has the command as %s at height %d", stateName(said.State), said.Height, got.State, got.ResolvedHeight)
+	}
+	return true, nil
 }
 
 // cancelled looks at a cancel. The client's own later transactions can make
 // one useless, so a gateway is at fault only when the account did not move.
-func (a auditor) cancelled(ctx context.Context, c *audited, said *entry.Outcome, add adder) error {
-	if c.received == nil || !silent(said) {
+func (a auditor) cancelled(ctx context.Context, c *audited, said *entry.Outcome, excused bool, add adder) error {
+	tx, err := a.node.find(ctx, hashOf(c.signed.Request.Cancel.Tx))
+	if err != nil {
+		return err
+	}
+	if tx != nil {
+		if said != nil && said.TxHash == "" {
+			add(c.signed, foundFalse, true, "the gateway says %s and the chain has the transaction at height %d", stateName(said.State), tx.height)
+		}
 		return nil
 	}
-	tx, err := a.node.find(ctx, hashOf(c.signed.Request.Cancel.Tx))
-	if err != nil || tx != nil {
-		return err
+	if said != nil && said.State == entry.State_STATE_CANCELLED {
+		add(c.signed, foundFalse, false, "the gateway says cancelled and the chain does not have the transaction")
+	}
+	if c.received == nil || excused {
+		return nil
 	}
 	who, err := a.node.account(ctx, c.signed.Signer)
 	if err != nil {
 		return err
 	}
-	if who.sequence <= c.signed.Sequence && who.height >= c.signed.Deadline.Height {
+	switch {
+	case who.sequence > c.signed.Sequence:
+		add(c.signed, foundUnproven, false, "never on the chain, where another transaction used sequence %d. Only the signer can say whether it was meant to%s", c.signed.Sequence, excuse(said))
+	case who.height >= c.signed.Deadline.Height:
 		add(c.signed, foundDropped, true, "acknowledged, never on the chain, and past its timeout, though the account's sequence is still %d%s", who.sequence, excuse(said))
+	case said != nil && said.State == entry.State_STATE_REFUSED:
+		add(c.signed, foundFalse, true, "the gateway says refused and the account's sequence is still %d", who.sequence)
 	}
 	return nil
 }

@@ -30,8 +30,10 @@ import (
 	"syscall"
 	"time"
 
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/gogoproto/jsonpb"
 
+	"github.com/terra-money/core/v2/app/config"
 	"github.com/terra-money/core/v2/x/randomness/beacon"
 	"github.com/terra-money/core/v2/x/randomness/ceremony"
 )
@@ -44,6 +46,7 @@ type contributorFile struct {
 }
 
 func main() {
+	sdk.GetConfig().SetBech32PrefixForConsensusNode(config.AccountAddressPrefix+"valcons", config.AccountAddressPrefix+"valconspub")
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := run(ctx, os.Args[1:], os.Stdout); err != nil {

@@ -178,6 +178,9 @@ message Position {
     (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
     (gogoproto.nullable) = false
   ];
+  // fees_owed is set when shares were withdrawn and the venue did not pay the
+  // fees with them. The next collection that works clears it.
+  bool fees_owed = 8;
 }
 
 // Lot is one deposit: who provided what, on which venue, under which terms.

@@ -35,9 +35,11 @@ type Intents interface {
 // Execution is the part of x/marketexecution that settles a round.
 type Execution interface {
 	Market(ctx sdk.Context, id string) (marketexecution.Market, error)
-	// MaxBatchOrders is how many orders of each side a batch looks at.
-	MaxBatchOrders(ctx sdk.Context) (uint32, error)
-	SettleBatch(ctx sdk.Context, msg *marketexecution.MsgSettleBatch) (*marketexecution.MsgSettleBatchResponse, error)
+	// SearchPrice does one step of the search for the one price at which the
+	// whole book trades. Zero, once it is done, means that nothing does.
+	SearchPrice(ctx sdk.Context, market string, s *marketexecution.PriceSearch) (price uint64, done bool, err error)
+	// SettleAt settles the next batch at that price.
+	SettleAt(ctx sdk.Context, executor, market string, price uint64) (marketexecutionkeeper.Settlement, error)
 }
 
 // ExecutionOf adapts the keeper of x/marketexecution.
@@ -48,11 +50,6 @@ type execution struct{ *marketexecutionkeeper.Keeper }
 func (e execution) Market(ctx sdk.Context, id string) (marketexecution.Market, error) {
 	m, err := e.Markets.Get(ctx, id)
 	return m, market.NotFound(err, "market", id)
-}
-
-func (e execution) MaxBatchOrders(ctx sdk.Context) (uint32, error) {
-	p, err := e.Params.Get(ctx)
-	return p.MaxBatchOrders, err
 }
 
 type (
@@ -158,6 +155,39 @@ func (g guard) Open(ctx sdk.Context, i intents.Intent) error {
 		return err
 	}
 	return g.IntentHandler.Open(ctx, i)
+}
+
+// Closed keeps an order from being cancelled while its round is settled. The
+// price is found with the order in mind, and others could not trade at it if
+// the order was gone. The lock ends with the settlement, at the latest with
+// the round.
+func (g guard) Closed(ctx sdk.Context, i intents.Intent) error {
+	if i.State == intents.IntentState_INTENT_STATE_CANCELLED {
+		if err := g.k.checkUnlocked(ctx, i); err != nil {
+			return err
+		}
+	}
+	return g.IntentHandler.Closed(ctx, i)
+}
+
+func (k *Keeper) checkUnlocked(ctx sdk.Context, i intents.Intent) error {
+	order, err := marketexecution.DecodeOrder(i.Doc)
+	if err != nil || ctx.Value(opening{}) == order.Market {
+		return err
+	}
+	v, sealed, err := market.Lookup(ctx, k.Venues, order.Market)
+	if err != nil || !sealed {
+		return err
+	}
+	now, started := v.Current(ctx.BlockHeight())
+	if !started || now.Phase != types.Phase_PHASE_SETTLE || i.Doc.Deadline.Height != now.EndHeight {
+		return nil
+	}
+	r, found, err := market.Lookup(ctx, k.Rounds, collections.Join(v.Market, now.Round))
+	if err == nil && found && r.Batch == 0 && (r.Search != nil || r.Price > 0) {
+		err = errorsmod.Wrapf(pledgeway.ErrHeld, "round %s is being settled, and its orders cannot be cancelled before height %d", roundName(r), now.EndHeight)
+	}
+	return err
 }
 
 // GuardPolicy wraps the policy that x/marketexecution asks before each batch,

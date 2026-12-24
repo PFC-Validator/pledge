@@ -26,8 +26,10 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway"
 )
 
-func sequencedOrder(t testing.TB, n int) []byte {
-	key := secp256k1.GenPrivKeyFromSecret([]byte("trader"))
+func sequencedOrder(t testing.TB, n int) []byte { return orderOf(t, "trader", n) }
+
+func orderOf(t testing.TB, trader string, n int) []byte {
+	key := secp256k1.GenPrivKeyFromSecret([]byte(trader))
 	who := sdk.AccAddress(key.PubKey().Address()).String()
 	payload, err := (&market.OrderPayload{Market: "m", Side: market.Side_SIDE_BUY, Lots: 1, Price: 1, Beneficiary: who, Vault: "v", Reservation: "r"}).Marshal()
 	require.NoError(t, err)
@@ -60,7 +62,7 @@ func TestLedgers(t *testing.T) {
 	committee := feed.Committee{{Epoch: 1, FirstBatch: 1, Quorum: 1, Keys: []string{public}}, {Epoch: 2, FirstBatch: last + 1, Quorum: 1, Keys: []string{public}}}
 	paths := []string{filepath.Join(t.TempDir(), "a"), filepath.Join(t.TempDir(), "b")}
 	open := func(i int) *ledger {
-		l, err := openLedger(paths[i], n, committee, checkpoint)
+		l, err := openLedger(paths[i], n, committee, checkpoint, 5_000)
 		require.NoError(t, err)
 		return l
 	}
@@ -146,7 +148,7 @@ func TestLedgers(t *testing.T) {
 	require.NoError(t, members[1].db.Close())
 	other := n
 	other.Market = "x"
-	_, err = openLedger(paths[1], other, committee, checkpoint)
+	_, err = openLedger(paths[1], other, committee, checkpoint, 5_000)
 	require.ErrorContains(t, err, "another network")
 	require.NoError(t, members[0].db.Close())
 }
@@ -193,4 +195,34 @@ func TestLateOrdersAreSentAgain(t *testing.T) {
 	r.resend(t.Context(), txs[2:], seen)
 	require.Equal(t, raws, up.received)
 	require.Equal(t, raws[2:], down.received)
+}
+
+// TestMempoolIsShared lets one signer take what it can. Others still find
+// room, and a block gives the room back.
+func TestMempoolIsShared(t *testing.T) {
+	checkpoint := ed25519.NewKeyFromSeed(pledgeway.Hash([]byte("k")))
+	n := Network{ChainID: "c", Market: "m", Epoch: 1, Start: 1, Orders: []string{"a/o"}, MaxBytes: 1 << 15}
+	l, err := openLedger(filepath.Join(t.TempDir(), "a"), n, feed.Committee{{Epoch: 1, FirstBatch: 1, Quorum: 1, Keys: []string{hex.EncodeToString(checkpoint.Public().(ed25519.PublicKey))}}}, checkpoint, 20)
+	require.NoError(t, err)
+	defer l.db.Close()
+	take := func(trader string) (taken [][]byte) {
+		for i := range 25 {
+			raw := orderOf(t, trader, i)
+			res, err := l.CheckTx(t.Context(), &abci.RequestCheckTx{Tx: raw})
+			require.NoError(t, err)
+			if res.Code == 0 {
+				taken = append(taken, raw)
+			}
+		}
+		return taken
+	}
+	greedy := take("greedy")
+	require.Len(t, greedy, 10)
+	require.NotEmpty(t, take("one"))
+	require.NotEmpty(t, take("two"))
+	_, err = l.FinalizeBlock(t.Context(), &abci.RequestFinalizeBlock{Height: 1, Txs: greedy})
+	require.NoError(t, err)
+	_, err = l.Commit(t.Context(), &abci.RequestCommit{})
+	require.NoError(t, err)
+	require.NotEmpty(t, take("three"))
 }

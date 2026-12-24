@@ -105,7 +105,8 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 	t.Run("a made-up expiry", func(t *testing.T) {
 		k := cases()
 		k[2].Receipts[1] = resign(k[2], 1, func(r *entry.Receipt) { r.Outcome = &entry.Outcome{State: entry.State_STATE_EXPIRED, Height: 5} })
-		require.Equal(t, []string{foundFalse}, kinds(g.auditOf(k, honest)))
+		// The deadline is ahead, and the chain has the order.
+		require.Equal(t, []string{foundFalse, foundFalse}, kinds(g.auditOf(k, honest)))
 	})
 	t.Run("a refusal that is another transaction's", func(t *testing.T) {
 		bad := c.relayed(relays[2], 0, 1_000_000, signedTwin(t, orders[1]))
@@ -128,7 +129,7 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		first := decodeReceipt(t, cases()[0].Receipts[0]).Receipt
 		var receipts [][]byte
 		for _, r := range []entry.Receipt{
-			{UnixMs: first.UnixMs, Outcome: &entry.Outcome{State: entry.State_STATE_REFUSED, Height: c.committed(), TxHash: tx}},
+			{UnixMs: first.UnixMs, Outcome: &entry.Outcome{State: entry.State_STATE_REFUSED, Height: c.committed(), TxHash: tx, Codespace: "sdk", Code: 11}},
 		} {
 			r.ChainId, r.Market, r.Queue, r.Sequence, r.Signer, r.RequestId, r.Digest = chainID, venue, q.Queue, 9, q.Signer, q.ID, q.Digest
 			s, err := liar.Receipt(r)
@@ -189,11 +190,11 @@ func (c *localChain) relayed(relay wallet, sequence uint64, gas uint64, orders .
 	require.NoError(c, err)
 	me.sequence = sequence
 	d := &drain{key: relay.Key, node: n}
-	var send []entry.Signed
+	var send []resolved
 	for _, raw := range orders {
 		q, err := (entry.Rules{ChainID: chainID, Market: venue, Orders: []string{orderType}, MaxBytes: 1 << 20}).Check(raw)
 		require.NoError(c, err)
-		send = append(send, q)
+		send = append(send, resolved{signed: &q})
 	}
 	messages, err := d.messages(context.Background(), send)
 	require.NoError(c, err)

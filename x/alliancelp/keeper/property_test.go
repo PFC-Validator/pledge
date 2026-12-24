@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"testing"
 
+	"cosmossdk.io/collections"
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
@@ -94,6 +95,8 @@ func runBook(t *testing.T, mode types.FeeMode, seed int64, n int) {
 			}
 		case 2:
 			f.bank.Refuse = func(sdk.AccAddress, sdk.AccAddress, sdk.Coins) error { return refuse }
+		case 3:
+			f.failClaim(func() error { return refuse })
 		}
 		op, err := "", error(nil)
 		switch k := r.Intn(20); {
@@ -111,8 +114,21 @@ func runBook(t *testing.T, mode types.FeeMode, seed int64, n int) {
 			op = "withdraw"
 			shares := 1 + r.Int63n(m.shares+2)
 			var got sdk.Coins
+			next := f.nextHarvest()
 			got, err = f.k.Withdraw(f.ctx, account, book, sdkmath.NewInt(shares))
+			for ; next < f.nextHarvest(); next++ {
+				h, err := f.k.Harvests.Get(f.ctx, collections.Join(account, next))
+				require.NoError(t, err)
+				m.harvest(types.Harvest{}, h)
+				harvests = append(harvests, h)
+				done["harvest on withdrawal"]++
+			}
 			if err == nil {
+				if f.pos().FeesOwed {
+					done["fees left behind"]++
+				} else {
+					require.Equal(t, [2]int64{}, f.uncollected())
+				}
 				for _, c := range got {
 					m.idle[c.Denom] += c.Amount.Int64()
 				}
@@ -228,14 +244,22 @@ func runBook(t *testing.T, mode types.FeeMode, seed int64, n int) {
 	for _, op := range []string{"provide", "withdraw", "collect", "trade", "convert", "fund", "gift", "sweep", "terms", "collect refused", "provide refused"} {
 		require.True(t, done[op] > 0 || op == "collect refused" && mode == none, op)
 	}
+	for _, op := range []string{"harvest on withdrawal", "fees left behind"} {
+		require.Equal(t, mode == claimable, done[op] > 0, op)
+	}
 
 	// Whatever happened, all of it comes home.
 	f.bank.Refuse, f.incentives.fail = nil, nil
 	f.ok(f.msg.WindDown(f.ctx, &types.MsgWindDown{Signer: owner, Account: account}))
-	if f.pos().Shares.IsPositive() {
+	next := f.nextHarvest()
+	if p := f.pos(); p.Shares.IsPositive() || p.FeesOwed {
 		f.ok(f.msg.Unwind(f.ctx, &types.MsgUnwind{Signer: stranger, Account: account, Venue: book}))
 	}
-	f.ok(f.k.Collect(f.ctx, account, book))
+	require.Equal(t, [2]int64{}, f.uncollected())
+	require.False(t, f.pos().FeesOwed)
+	for ; next < f.nextHarvest(); next++ {
+		harvests = append(harvests, types.Harvest{Sequence: next})
+	}
 	for _, h := range harvests {
 		f.ok(f.msg.SettleHarvest(f.ctx, &types.MsgSettleHarvest{Signer: stranger, Account: account, Sequence: h.Sequence}))
 	}

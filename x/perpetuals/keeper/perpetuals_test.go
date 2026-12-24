@@ -185,12 +185,12 @@ func TestCancelOrder(t *testing.T) {
 // windows on the record.
 func TestPP2Funding(t *testing.T) {
 	f := setup(t)
-	f.pair(alice, bob, mkt, 10, 300_000)
+	f.pair(alice, bob, mkt, 10, 900_000)
 	f.pair(carol, dave, mkt, 7, 300_000)
-	// The last trade is 1 percent above the index. It counts for half of the
-	// window, so each long lot pays 0.5 percent of 100,000 less the seconds
-	// before it.
-	f.NoError(f.trade(alice, bob, mkt, 1, 10_100))
+	// 13 of 30 lots trade 1 percent above the index. That is worth 13,000, and a
+	// quarter of a fee of 1,313 is less: 328. Of the volume of 3,013,000 what is
+	// beyond 3 lots counts, so 30 long lots pay 295.3 together.
+	f.NoError(f.trade(alice, bob, mkt, 13, 10_100))
 	accrue := func() *types.MsgAccrueFundingResponse {
 		res, err := f.msg.AccrueFunding(f.ctx, &types.MsgAccrueFunding{Signer: keep, Market: mkt})
 		f.NoError(err)
@@ -201,14 +201,14 @@ func TestPP2Funding(t *testing.T) {
 	f.quote(10_000)
 	f.advance(1)
 	f.EqualValues(1, accrue().Epoch)
-	f.EqualValues(500, accrue().FundingIndex.Int64())
+	f.EqualValues(9, accrue().FundingIndex.Int64())
 	f.restart()
-	f.EqualValues(500, accrue().FundingIndex.Int64(), "a retry pays nothing")
+	f.EqualValues(9, accrue().FundingIndex.Int64(), "a retry pays nothing")
 	due := func(a account) int64 { return f.position(a, mkt).OutstandingFunding.Int64() }
-	f.EqualValues(11*500, due(alice))
-	f.EqualValues(-11*500, due(bob))
-	f.EqualValues(7*500, due(carol))
-	f.EqualValues(-7*500, due(dave))
+	f.EqualValues(23*9, due(alice))
+	f.EqualValues(-23*9, due(bob))
+	f.EqualValues(7*9, due(carol))
+	f.EqualValues(-7*9, due(dave))
 	f.Zero(due(alice) + due(bob) + due(carol) + due(dave))
 	f.sound()
 
@@ -227,7 +227,7 @@ func TestPP2Funding(t *testing.T) {
 	f.EqualValues(22, accrue().Epoch, "and is paid when a price arrives in time")
 	f.advance(2_000)
 	f.quote(10_000)
-	f.NoError(f.trade(alice, bob, mkt, 1, 9_900))
+	f.NoError(f.trade(alice, bob, mkt, 10, 9_900))
 	f.advance(1_000)
 	f.quote(10_000)
 	f.EqualValues(23, accrue().Epoch)
@@ -238,7 +238,7 @@ func TestPP2Funding(t *testing.T) {
 		first, last uint64
 		reason      string
 		pays        bool
-	}{{1, 1, "", true}, {2, 2, market.ReasonPriceStale, false}, {3, 21, types.ReasonWindowMissed, false}, {22, 22, "", false}, {23, 23, "", true}} {
+	}{{1, 1, "", true}, {2, 2, market.ReasonPriceStale, false}, {3, 21, types.ReasonWindowMissed, false}, {22, 22, types.ReasonVolumeLow, false}, {23, 23, "", true}} {
 		e := res.Epochs[i]
 		f.Equal(want.first, e.First)
 		f.Equal(want.last, e.Last)
@@ -402,73 +402,54 @@ func TestLiquidation(t *testing.T) {
 	f.NoError(f.deposit(carol, mkt, 3_000_000))
 	f.refused(pledgeway.ErrState, func() error { _, err := f.liquidate(alice, carol, mkt, 1, 10_000); return err })
 	// Alice has 1,090,000 for 100 lots. At 9,350 that leaves 440,000 of
-	// 9,350,000, which is less than 5 percent and more than 2.5.
+	// 9,350,000, which is 29 basis points less than 5 percent. The sale may cost
+	// no more than that, and the fee comes first.
 	f.quote(9_350)
 	f.refused(pledgeway.ErrLimit, func() error { _, err := f.liquidate(alice, carol, mkt, 26, 9_350); return err })
-	f.refused(pledgeway.ErrNotAllowed, func() error { _, err := f.liquidate(alice, carol, mkt, 25, 9_256); return err })
+	f.refused(pledgeway.ErrNotAllowed, func() error { _, err := f.liquidate(alice, carol, mkt, 25, 9_349); return err })
 	f.refused(pledgeway.ErrInsufficient, func() error { _, err := f.liquidate(alice, dave, mkt, 25, 9_350); return err })
+	// At 9,250 it is 132 less, and the fee leaves 32 for the price.
+	f.quote(9_250)
+	f.refused(pledgeway.ErrNotAllowed, func() error { _, err := f.liquidate(alice, carol, mkt, 25, 9_219); return err })
 	before := f.balance(keep)
-	l, err := f.liquidate(alice, carol, mkt, 25, 9_350)
+	l, err := f.liquidate(alice, carol, mkt, 25, 9_250)
 	f.NoError(err)
 	f.Zero(l.Shortfall.Int64())
-	f.EqualValues(23_375, l.InsuranceFee.Add(l.LiquidatorFee).Int64(), "1 percent of 2,337,500")
+	f.EqualValues(23_125, l.InsuranceFee.Add(l.LiquidatorFee).Int64(), "1 percent of 2,312,500")
 	f.Equal(l.LiquidatorFee.Int64(), f.balance(keep)-before)
 	f.EqualValues(75, f.lots(alice, mkt))
-	// Below 2.5 percent all of it can go.
+	// Below 2 percent all of it can go.
 	f.quote(9_000)
 	_, err = f.liquidate(alice, carol, mkt, 75, 9_000)
 	f.NoError(err)
 	f.Equal(types.Lifecycle_LIFECYCLE_ACTIVE, f.market(mkt).Market.Lifecycle)
 	f.sound()
-
-	// No more than the limit in one block, whatever the crash.
-	params := types.DefaultParams()
-	params.MaxBlockLiquidations = 2
-	_, err = f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: gov, Params: params})
-	f.NoError(err)
-	f.advance(1)
-	f.NoError(f.deposit(dave, mkt, 50_000_000))
-	f.quote(6_300)
-	for range 2 {
-		_, err = f.liquidate(carol, dave, mkt, 1, 6_300)
-		f.NoError(err)
-	}
-	err = f.refused(pledgeway.ErrLimit, func() error { _, err := f.liquidate(carol, dave, mkt, 1, 6_300); return err })
-	f.Contains(pledgeway.Reasons(err), types.ReasonThroughput)
-	f.advance(1)
-	_, err = f.liquidate(carol, dave, mkt, 1, 6_300)
-	f.NoError(err)
-	f.sound()
 }
 
-// TestUnreliableMark has trades far from the index. The mark stays within its
-// bound and nobody can open until a window is close again.
+// TestUnreliableMark has a large volume far from the index. The mark stays
+// within what the fees paid for, and since no margin is measured at it, trading goes on.
 func TestUnreliableMark(t *testing.T) {
 	f := setup(t)
-	f.pair(alice, bob, mkt, 10, 900_000)
+	f.pair(alice, bob, mkt, 10, 5_000_000)
 	f.NoError(f.deposit(carol, mkt, 900_000))
-	for range 5 {
-		f.quote(10_000)
-		f.NoError(f.trade(alice, bob, mkt, 1, 10_900))
-		f.advance(720)
+	for range 15 {
+		f.NoError(f.trade(bob, alice, mkt, 10, 10_900))
+		f.NoError(f.trade(alice, bob, mkt, 10, 10_900))
 	}
-	f.quote(10_000)
-	f.advance(0)
+	f.advanceWith(3_600, func() { f.quote(10_000) })
 	m := f.market(mkt)
-	f.EqualValues(10_500, m.Prices.Mark, "the bound is 5 percent")
+	f.EqualValues(10_002, m.Prices.Mark, "a quarter of the fee is 2.5 basis points")
 	f.EqualValues(10_000, m.Prices.Index)
 	f.EqualValues(10_900, m.Prices.Last)
 	f.Contains(m.Prices.Problems, types.ReasonMarkUnreliable)
-	f.reasoned(types.ReasonMarkUnreliable, f.refused(pledgeway.ErrHeld, func() error { return f.trade(carol, bob, mkt, 1, 10_000) }))
-	f.reasoned(types.ReasonMarkUnreliable, f.refused(pledgeway.ErrHeld, func() error { _, err := f.withdraw(alice, mkt, 1); return err }))
-	f.NoError(f.trade(bob, alice, mkt, 1, 10_000), "closing goes on")
-	f.advance(3_600)
-	f.quote(10_000)
-	f.advance(0)
+	f.EqualValues(24, m.Market.FundingIndex.Int64())
+	f.NoError(f.trade(carol, bob, mkt, 1, 10_000))
+	_, err := f.withdraw(alice, mkt, 1)
+	f.NoError(err)
+	f.advanceWith(3_600, func() { f.quote(10_000) })
 	m = f.market(mkt)
 	f.Equal([]string{types.ReasonNoRecentTrade}, m.Prices.Problems, "no depth is not the same as no price")
 	f.EqualValues(m.Prices.Index, m.Prices.Mark)
-	f.NoError(f.trade(carol, bob, mkt, 1, 10_000))
 	f.sound()
 }
 
@@ -556,7 +537,7 @@ func TestConfigChange(t *testing.T) {
 	}
 	f.refused(pledgeway.ErrUnauthorized, func() error { _, err := propose(alice.Addr, next); return err })
 	bad := next
-	bad.FullMarginBps = 150
+	bad.FullMarginBps = 250
 	f.refused(nil, func() error { _, err := propose(owner, bad); return err })
 	res, err := propose(owner, next)
 	f.NoError(err)
@@ -722,6 +703,7 @@ func TestTransfersThatFail(t *testing.T) {
 	f.refused(f.bank.Fail[alice.Addr], func() error { _, err := f.withdraw(alice, mkt, 1); return err })
 	f.bank.Fail[community] = errors.New("refused")
 	f.refused(f.bank.Fail[community], func() error { return f.trade(alice, bob, mkt, 1, 10_000) })
+	f.refused(f.bank.Fail[community], func() error { return f.trade(bob, alice, mkt, 1, 10_000) })
 	clear(f.bank.Fail)
 	f.bank.Short = 1
 	f.refused(pledgeway.ErrInsufficient, func() error { return f.deposit(alice, mkt, 10) })
@@ -787,6 +769,9 @@ func TestGenesisRefusesDisagreement(t *testing.T) {
 		"position twice":  func(g *types.GenesisState) { g.Positions = append(g.Positions, g.Positions[0]) },
 		"no epoch":        func(g *types.GenesisState) { g.Epochs = nil },
 		"no liquidation":  func(g *types.GenesisState) { g.Liquidations = nil },
+		"fee":             func(g *types.GenesisState) { g.Orders[0].Fee = g.Orders[0].Fee.Add(one) },
+		"waived":          func(g *types.GenesisState) { g.Orders[0].Waived = g.Orders[0].Value.Add(one) },
+		"window premium":  func(g *types.GenesisState) { g.Markets[0].WindowPremium = g.Markets[0].WindowValue.Add(one) },
 		"no fill":         func(g *types.GenesisState) { g.Fills = g.Fills[1:] },
 		"no order":        func(g *types.GenesisState) { g.Orders = g.Orders[1:] },
 		"no config":       func(g *types.GenesisState) { g.Configs = nil },

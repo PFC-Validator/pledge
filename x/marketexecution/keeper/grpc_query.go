@@ -149,21 +149,24 @@ func (q queryServer) Preview(c context.Context, req *types.QueryPreviewRequest) 
 	}
 	// The next block can settle what is in this one.
 	ctx = ctx.WithBlockHeight(ctx.BlockHeight() + 1)
-	params, err := q.k.Params.Get(ctx)
-	if err != nil {
-		return nil, err
-	}
-	b := newBook(params)
-	r, err := q.k.propose(ctx, m, b)
-	if err != nil {
-		return nil, err
-	}
-	res := &types.QueryPreviewResponse{Result: r, NextHeight: ctx.BlockHeight()}
-	if m.LastBatch > 0 {
-		res.NextHeight = max(res.NextHeight, m.LastBatchHeight+int64(m.BatchBlocks))
-	}
-	for _, r := range b.removals() {
-		res.Unsettleable = append(res.Unsettleable, r.order)
+	res := &types.QueryPreviewResponse{NextHeight: ctx.BlockHeight()}
+	for i, newest := range m.Waves(max(ctx.BlockHeight(), m.NextBatch())) {
+		b, err := q.k.newBook(ctx, newest)
+		if err != nil {
+			return nil, err
+		}
+		if res.Result, err = q.k.propose(ctx, m, b); err != nil {
+			return nil, err
+		}
+		for _, r := range b.removals() {
+			res.Unsettleable = append(res.Unsettleable, r.order)
+		}
+		if i > 0 || m.RunSequence == 0 {
+			res.NextHeight = max(res.NextHeight, m.NextBatch())
+		}
+		if res.Result.Lots > 0 || len(res.Unsettleable) > 0 {
+			break
+		}
 	}
 	res.Digest, err = res.Result.Hash()
 	return answer(res, err)

@@ -87,20 +87,24 @@ func cross(bids, asks []Entry) (c crossing) {
 // price is between what the last pair agreed to and what the first orders left
 // over want. An order that is left over in part counts there too.
 func (c crossing) price(bids, asks []Entry) uint64 {
-	low, high := asks[c.asks-1].Price, bids[c.bids-1].Price
-	next := c.bids
-	if c.bidPart < bids[c.bids-1].Lots {
-		next--
+	return middle(asks[c.asks-1].Price, bids[c.bids-1].Price, rest(bids, c.bids, c.bidPart), rest(asks, c.asks, c.askPart))
+}
+
+// rest is what a side has left after its first n orders traded, the last of
+// them the given part.
+func rest(side []Entry, n int, part uint64) []Entry {
+	if n > 0 && part < side[n-1].Lots {
+		n--
 	}
-	if next < len(bids) {
-		low = max(low, bids[next].Price)
+	return side[n:]
+}
+
+func middle(low, high uint64, bids, asks []Entry) uint64 {
+	if len(bids) > 0 {
+		low = max(low, bids[0].Price)
 	}
-	next = c.asks
-	if c.askPart < asks[c.asks-1].Lots {
-		next--
-	}
-	if next < len(asks) {
-		high = min(high, asks[next].Price)
+	if len(asks) > 0 {
+		high = min(high, asks[0].Price)
 	}
 	return low + (high-low)/2
 }

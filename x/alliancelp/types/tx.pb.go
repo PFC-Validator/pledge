@@ -361,7 +361,8 @@ type MsgUnwind struct {
 	Signer  string `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	Account string `protobuf:"bytes,2,opt,name=account,proto3" json:"account,omitempty"`
 	Venue   string `protobuf:"bytes,3,opt,name=venue,proto3" json:"venue,omitempty"`
-	// shares to withdraw. Zero means all of them.
+	// shares to withdraw. Zero means all of them. Without any left it collects
+	// the fees that an earlier withdrawal had to leave behind.
 	Shares cosmossdk_io_math.Int `protobuf:"bytes,4,opt,name=shares,proto3,customtype=cosmossdk.io/math.Int" json:"shares"`
 	// return sends the proceeds on. They stay idle in the account when that
 	// fails, so a blocked destination never keeps funds in a pool. An account

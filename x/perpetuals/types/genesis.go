@@ -13,14 +13,14 @@ import (
 
 // DefaultParams returns the starting limits.
 func DefaultParams() Params {
-	return Params{MaxIdLength: 64, MaxPageSize: 100, MaxNoticeBlocks: 432_000, MaxFills: 50, MaxBlockLiquidations: 100, MaxBlockMarkets: 50, MaxBlockCloses: 200}
+	return Params{MaxIdLength: 64, MaxPageSize: 100, MaxNoticeBlocks: 432_000, MaxFills: 50, MaxBlockLiquidations: 100, MaxBlockMarkets: 50, MaxBlockCloses: 200, MaxPositionLiquidations: 10}
 }
 
 // Ceilings are the highest limits governance can set. Genesis is checked
 // against them and not against the current parameters, because a record
 // accepted before a limit was lowered must still import.
 func Ceilings() Params {
-	return Params{MaxIdLength: 128, MaxPageSize: 1_000, MaxNoticeBlocks: 5_000_000, MaxFills: 1_000, MaxBlockLiquidations: 10_000, MaxBlockMarkets: 1_000, MaxBlockCloses: 10_000}
+	return Params{MaxIdLength: 128, MaxPageSize: 1_000, MaxNoticeBlocks: 5_000_000, MaxFills: 1_000, MaxBlockLiquidations: 10_000, MaxBlockMarkets: 1_000, MaxBlockCloses: 10_000, MaxPositionLiquidations: 1_000}
 }
 
 // Validate checks every limit for a usable range.
@@ -37,10 +37,15 @@ func (p Params) Validate() error {
 		{"max_block_liquidations", uint64(p.MaxBlockLiquidations), uint64(c.MaxBlockLiquidations)},
 		{"max_block_markets", uint64(p.MaxBlockMarkets), uint64(c.MaxBlockMarkets)},
 		{"max_block_closes", uint64(p.MaxBlockCloses), uint64(c.MaxBlockCloses)},
+		{"max_position_liquidations", uint64(p.MaxPositionLiquidations), uint64(c.MaxPositionLiquidations)},
 	} {
 		if l.value == 0 || l.value > l.max {
 			return invalid("%s must be 1 to %d", l.name, l.max)
 		}
+	}
+	// Otherwise one position could use up what its market has.
+	if p.MaxPositionLiquidations > p.MaxBlockLiquidations/2 {
+		return invalid("max_position_liquidations must be at most half of max_block_liquidations")
 	}
 	return nil
 }
@@ -83,18 +88,17 @@ func (m Market) validate() error {
 	if err := m.Config.Validate(); err != nil {
 		return err
 	}
-	if err := amounts(what, m.Margin, m.Claims, m.Pool, m.Insurance, m.Deficit, m.Haircut, m.Dust, m.InsuranceDrawn, m.SettledPool, m.SettledClaims); err != nil {
+	if err := amounts(what, m.Margin, m.Claims, m.Pool, m.Insurance, m.Deficit, m.Haircut, m.Dust, m.InsuranceDrawn, m.SettledPool, m.SettledClaims, m.WindowValue); err != nil {
 		return err
 	}
-	if err := signed(what, m.FundingIndex, m.FundingCarry, m.PremiumSum); err != nil {
+	if err := signed(what, m.FundingIndex, m.FundingCarry, m.WindowPremium, m.WindowDistance, m.Basis); err != nil {
 		return err
 	}
-	const most = 2 * int64(MaxPrice)
-	if m.LongLots > MaxLots || m.ShortLots > MaxLots || m.LastPrice > MaxPrice || m.Basis > most || m.Basis < -most || m.Premium > most || m.Premium < -most ||
-		m.FundingCarry.Abs().GTE(carryScale) {
+	if m.LongLots > MaxLots || m.ShortLots > MaxLots || m.LastPrice > MaxPrice || m.BasisLots > MaxLots || m.WindowLots > MaxLots ||
+		m.WindowPremium.Abs().GT(m.WindowValue) || m.FundingCarry.Abs().GTE(carryScale) {
 		return invalid("%s has an impossible size or price", what)
 	}
-	for _, t := range []int64{m.EpochUnixTime, m.PremiumUnixTime, m.SummedUnixTime, m.EndedUnixTime} {
+	for _, t := range []int64{m.EpochUnixTime, m.PremiumUnixTime, m.EndedUnixTime} {
 		if t < 0 || t > MaxTime {
 			return invalid("%s has an impossible time", what)
 		}
@@ -111,6 +115,8 @@ func (m Market) validate() error {
 		return invalid("%s was never active and has positions", what)
 	case m.Lifecycle != Lifecycle_LIFECYCLE_INACTIVE && m.EpochUnixTime == 0:
 		return invalid("%s has no funding window", what)
+	case m.Lifecycle == Lifecycle_LIFECYCLE_ACTIVE && m.WindowLots < m.LongLots:
+		return invalid("%s has more open lots than its funding window", what)
 	case ended != (m.EndedUnixTime > 0) || ended != (m.Reason != "") || !ended && m.Deficit.IsPositive():
 		return invalid("%s must have ended if it has a deficit, and then have a reason and a time", what)
 	case final != (m.FinalPrice != nil) || final && (m.FinalPrice.Price == 0 || m.FinalPrice.Price > MaxPrice):
@@ -204,7 +210,7 @@ func (g GenesisState) Validate() error {
 	}
 	for _, e := range g.Epochs {
 		t, ok := markets[e.Market]
-		if !ok || e.First != t.epochs+1 || e.Last < e.First || e.Payment.IsNil() || e.FundingIndex.IsNil() || e.Reason != "" && !e.Payment.IsZero() {
+		if !ok || e.First != t.epochs+1 || e.Last < e.First || e.Payment.IsNil() || e.Premium.IsNil() || e.FundingIndex.IsNil() || e.Reason != "" && !e.Payment.IsZero() {
 			return invalid("the funding windows of market %s are not complete and in order", e.Market)
 		}
 		t.epochs, t.funding = e.Last, t.funding.Add(e.Payment)
@@ -350,15 +356,19 @@ func (g GenesisState) validateOrders(markets map[string]*tally) error {
 		if _, err := pledgeway.Address("trader", o.Trader); err != nil {
 			return err
 		}
-		if err := amounts("order "+o.Id, o.Value, o.Fee); err != nil {
+		if err := amounts("order "+o.Id, o.Value, o.Fee, o.Waived); err != nil {
 			return err
 		}
 		d, ok := receipts[o.Id]
 		if !ok {
 			d.value = sdkmath.ZeroInt()
 		}
-		if markets[o.Terms.Market] == nil || o.Lots == 0 || o.Lots > MaxLots || o.Filled > o.Lots || o.Filled != d.lots || !o.Value.Equal(d.value) {
+		t := markets[o.Terms.Market]
+		if t == nil || o.Lots == 0 || o.Lots > MaxLots || o.Filled > o.Lots || o.Filled != d.lots || !o.Value.Equal(d.value) {
 			return invalid("order %s is of an unknown market or does not match its fills", o.Id)
+		}
+		if o.Waived.GT(o.Value) || !o.Fee.Equal(o.Due(t.Terms)) {
+			return invalid("order %s did not pay the fee it was signed for", o.Id)
 		}
 		delete(receipts, o.Id)
 	}

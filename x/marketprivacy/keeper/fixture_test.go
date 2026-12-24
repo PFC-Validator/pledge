@@ -151,7 +151,25 @@ func (f *fixture) finish(round uint64) types.Round {
 	f.toSettle()
 	require.Equal(f, f.height(), f.mustAdvance(round).LoadedHeight)
 	f.Block()
-	return f.mustAdvance(round)
+	return f.trade(round)
+}
+
+// trade settles a loaded round in as many batches as it takes.
+func (f *fixture) trade(round uint64) types.Round {
+	f.Helper()
+	r := f.mustAdvance(round)
+	for r.Batch == 0 {
+		r = f.mustAdvance(round)
+	}
+	return r
+}
+
+func (f *fixture) limitBatch(orders uint32) {
+	f.Helper()
+	params, err := f.Exec.Params.Get(f.Ctx)
+	require.NoError(f, err)
+	params.MaxBatchOrders = orders
+	require.NoError(f, f.Exec.Params.Set(f.Ctx, params))
 }
 
 func (f *fixture) order(id string) marketexecution.Order {

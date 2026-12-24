@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
 	"github.com/stretchr/testify/require"
@@ -358,6 +359,71 @@ func TestConvertNeedsItsOwnLimit(t *testing.T) {
 }
 
 // A send hook that calls back in the middle of a move gets nowhere.
+// The fees leave with the shares, and those of a part too.
+func TestAWithdrawalCollectsTheFees(t *testing.T) {
+	f := newFixture(t, claimable)
+	f.ok(nil, f.k.SetTerms(f.ctx, account, types.Terms{TreasuryBps: 10_000}))
+	f.provide("10000uaa,40000ubb")
+	pool := f.pool.Address().String()
+	for _, shares := range []int64{1_000, 0} {
+		f.trade(5)
+		owed, a, b := f.uncollected(), f.held(pool, "uaa"), f.held(pool, "ubb")
+		require.Positive(t, owed[0])
+		require.Positive(t, owed[1])
+		idle := f.balance("uaa").Idle
+		res, err := f.msg.Unwind(f.ctx, &types.MsgUnwind{Signer: owner, Account: account, Venue: book, Shares: sdkmath.NewInt(shares)})
+		f.ok(res, err)
+		require.Equal(t, owed, [2]int64{f.held(pool, "uaa") - a, f.held(pool, "ubb") - b})
+		require.Equal(t, [2]int64{}, f.uncollected())
+		require.Equal(t, res.Received.AmountOf("uaa"), f.balance("uaa").Idle.Sub(idle), "fees are no capital")
+	}
+	require.True(t, f.pos().Shares.IsZero())
+	require.False(t, f.pos().FeesOwed)
+}
+
+func TestAFailedClaimWaitsAndTheExitDoesNot(t *testing.T) {
+	for name, fail := range map[string]func() error{
+		"error": func() error { return errors.New("no") },
+		"panic": func() error { panic("no") },
+		"gas":   func() error { panic(storetypes.ErrorOutOfGas{Descriptor: "claim"}) },
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t, claimable)
+			f.provide("10000uaa,40000ubb")
+			f.trade(5)
+			owed := f.uncollected()
+			unwind := func(who string, shares int64) func() (any, error) {
+				return func() (any, error) {
+					return f.msg.Unwind(f.ctx, &types.MsgUnwind{Signer: who, Account: account, Venue: book, Shares: sdkmath.NewInt(shares)})
+				}
+			}
+			f.failClaim(fail)
+			f.ok(unwind(owner, 1_000)())
+			require.True(t, f.pos().FeesOwed)
+			f.failClaim(fail)
+			f.ok(unwind(owner, 0)())
+			require.True(t, f.pos().Shares.IsZero())
+			require.True(t, f.pos().FeesOwed)
+			require.Equal(t, owed, f.uncollected())
+			require.Zero(t, f.held(treasury, "uaa"))
+			require.Equal(t, uint64(1), f.nextHarvest())
+			f.reimport()
+
+			f.refused(pledgeway.ErrUnauthorized, unwind(stranger, 0))
+			f.ok(f.msg.WindDown(f.ctx, &types.MsgWindDown{Signer: owner, Account: account}))
+			if name == "error" {
+				f.failClaim(fail)
+				f.refused(nil, unwind(stranger, 0))
+			}
+			f.bank.Refuse = nil
+			f.ok(unwind(stranger, 0)())
+			require.Equal(t, owed, [2]int64{f.held(treasury, "uaa"), f.held(treasury, "ubb")})
+			require.False(t, f.pos().FeesOwed)
+			f.refused(nil, unwind(stranger, 0))
+		})
+	}
+}
+
 func TestHookCannotReenter(t *testing.T) {
 	f := newFixture(t, claimable)
 	f.provide("10000uaa,40000ubb")
@@ -478,8 +544,16 @@ func TestGenesisRefusesInconsistentState(t *testing.T) {
 		spoil(g)
 		require.Error(t, f.load(*g), name)
 	}
+	// Only a claimable venue can owe fees.
+	e := newFixture(t, embedded)
+	g, err := e.k.ExportGenesis(e.ctx)
+	require.NoError(t, err)
+	require.NoError(t, e.load(*g))
+	g.Positions[0].FeesOwed = true
+	require.Error(t, e.load(*g))
+
 	// Custody that lacks the money is refused as well.
-	g, err := f.k.ExportGenesis(f.ctx)
+	g, err = f.k.ExportGenesis(f.ctx)
 	require.NoError(t, err)
 	require.NoError(t, f.load(*g))
 	require.NoError(t, f.bank.SendCoins(f.ctx, types.CustodyAddress(account), incentiveAddress, coins("1ubb")))

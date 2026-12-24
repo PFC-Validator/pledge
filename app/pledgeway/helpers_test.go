@@ -73,6 +73,7 @@ var pledgewayModules = []string{
 	"policy", "attestation", "intents", "collateral", "obligations", "topics", "operationalrisk", "agents",
 	"payments", "jobs", "routes", "dispatch", "randomness", "voteext", "priceoracle", "listoracle",
 	"fees", "marketdata", "ticker", "vaults", "marketexecution", "marketprivacy", "marketapps",
+	"liquidationqueue", "marketrisk", "poolguard", "perpetuals", "lpbook", "incentives", "liquidity",
 }
 
 // actors are the accounts of the fixture. The rich ones start with Wealth of

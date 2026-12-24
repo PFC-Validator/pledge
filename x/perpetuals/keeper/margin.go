@@ -106,14 +106,7 @@ func (k *Keeper) free(ctx sdk.Context, m *types.Market, p *types.Position) (sdkm
 	if err != nil {
 		return sdkmath.Int{}, err
 	}
-	if !q.reliable {
-		return sdkmath.Int{}, unreliable(*m)
-	}
-	return p.Withdrawable(p.Risk(m.Terms, q.mark), m.Config.InitialMarginBps), nil
-}
-
-func unreliable(m types.Market) error {
-	return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrHeld, "trades in market %s are too far from its index", m.Id), types.ReasonMarkUnreliable)
+	return p.Withdrawable(p.Risk(m.Terms, q.index), m.Config.InitialMarginBps), nil
 }
 
 // payOut saves the records, asks the scope and the chain's policy, and pays.
@@ -151,7 +144,7 @@ func (k *Keeper) settleLoss(ctx sdk.Context, msg *types.MsgSettleLoss) (sdkmath.
 		return fail(err)
 	}
 	p.SettleFunding(m)
-	loss := sdkmath.MinInt(p.Risk(m.Terms, q.mark).Unrealized.Neg(), sdkmath.MinInt(m.Claims.Sub(m.Pool), p.Funds()))
+	loss := sdkmath.MinInt(p.Risk(m.Terms, q.index).Unrealized.Neg(), sdkmath.MinInt(m.Claims.Sub(m.Pool), p.Funds()))
 	if p.Lots == 0 || !loss.IsPositive() {
 		return fail(errorsmod.Wrap(pledgeway.ErrState, "the position has no loss that a claim is waiting for"))
 	}
@@ -159,6 +152,6 @@ func (k *Keeper) settleLoss(ctx sdk.Context, msg *types.MsgSettleLoss) (sdkmath.
 		return fail(errors.New("a loss within the position's funds left a shortfall"))
 	}
 	p.Cost = p.Cost.Sub(loss)
-	emit(ctx, "LossSettled", m.Id, attr("trader", p.Trader), attr("mark", number(q.mark)), attr("amount", loss.String()))
+	emit(ctx, "LossSettled", m.Id, attr("trader", p.Trader), attr("index", number(q.index)), attr("amount", loss.String()))
 	return loss, k.save(ctx, m, p)
 }

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -16,6 +17,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/gogoproto/proto"
 
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	topics "github.com/terra-money/core/v2/x/topics/types"
@@ -32,6 +34,11 @@ type server struct {
 	// topic is the one that /v1/stream follows.
 	topic string
 	poll  time.Duration
+	// checker asks the node whether the chain would take a new request.
+	checker *admission.Checker
+	// blocks and ahead are how far away a deadline can be.
+	blocks int64
+	ahead  time.Duration
 
 	mu   sync.Mutex
 	seen clock
@@ -156,8 +163,8 @@ func (s *server) answer(key string) (answer, error) {
 	return a, nil
 }
 
-// clock follows the chain, so that a dead request is refused before it is
-// acknowledged. It never makes a client wait for the node.
+// setClock follows the chain, so that a dead request is refused before it is
+// acknowledged.
 func (s *server) setClock(c clock) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -186,12 +193,18 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusUnprocessableEntity, err)
 		return
 	}
-	if s.clock().passed(q.Deadline) {
-		// A retry still gets its receipt.
-		if _, err := s.store.find(q.Key()); errors.Is(err, errMissing) {
-			refuse(w, http.StatusUnprocessableEntity, errors.New("the deadline has passed"))
+	// A retry gets its receipt whatever became of the request.
+	if _, err := s.store.find(q.Key()); errors.Is(err, errMissing) {
+		if code, err := s.check(r.Context(), q); err != nil {
+			if code != http.StatusUnprocessableEntity {
+				w.Header().Set("Retry-After", "5")
+			}
+			refuse(w, code, err)
 			return
 		}
+	} else if err != nil {
+		internal(w, err)
+		return
 	}
 	_, existing, err := s.store.admit(raw, q, s.limits)
 	var full errFull
@@ -218,6 +231,42 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 		s.received.add(time.Since(began))
 	}
 	reply(w, code, a)
+}
+
+// check refuses what would only take the room of others. It comes before the
+// receipt, because after it the gateway owes the client an attempt.
+func (s *server) check(ctx context.Context, q entry.Signed) (code int, err error) {
+	if err := s.store.room(q, s.limits); err != nil {
+		return http.StatusTooManyRequests, err
+	}
+	if now := s.clock(); now.height > 0 {
+		if now.passed(q.Deadline) {
+			return http.StatusUnprocessableEntity, errors.New("the deadline has passed")
+		}
+		d := q.Deadline
+		near := d.Height > 0 && d.Height-now.height <= s.blocks || d.UnixTime > 0 && d.UnixTime-now.unix <= int64(s.ahead/time.Second)
+		if !near {
+			return http.StatusUnprocessableEntity, fmt.Errorf("the deadline is more than %d blocks and %s away", s.blocks, s.ahead)
+		}
+	}
+	// The queue may have brought it here from another gateway before.
+	if o, err := s.store.outcome(q.Digest); err != nil || o != nil {
+		if err != nil {
+			log.Print(err)
+			return http.StatusServiceUnavailable, errors.New("the gateway cannot answer now")
+		}
+		return 0, nil
+	}
+	err = s.checker.Check(ctx, q)
+	switch {
+	case errors.As(err, new(admission.Refused)):
+		return http.StatusUnprocessableEntity, err
+	case errors.Is(err, admission.ErrBusy):
+		return http.StatusServiceUnavailable, err
+	case err != nil:
+		return http.StatusUnprocessableEntity, err
+	}
+	return 0, nil
 }
 
 func (s *server) status(w http.ResponseWriter, r *http.Request) {
@@ -288,6 +337,9 @@ type report struct {
 	// be.
 	Depth int `json:"depth"`
 	Limit int `json:"limit"`
+	// Aside counts those that the chain does not take for now. They do not
+	// count in Depth.
+	Aside int `json:"aside"`
 	// OldestSeconds is the age of the first unresolved request.
 	OldestSeconds int64  `json:"oldest_seconds"`
 	Paused        bool   `json:"paused"`
@@ -318,7 +370,7 @@ func (s *server) queues(w http.ResponseWriter, _ *http.Request) {
 			internal(w, err)
 			return
 		}
-		r := report{Queue: queueNames[q], Depth: s.store.depth(q), Limit: s.limits.backlog[q], Paused: paused != 0, Position: strconv.FormatUint(position, 10)}
+		r := report{Queue: queueNames[q], Depth: s.store.depth(q), Limit: s.limits.backlog[q], Aside: s.store.asides(q), Paused: paused != 0, Position: strconv.FormatUint(position, 10)}
 		if first != nil {
 			r.OldestSeconds = (s.store.now().UnixMilli() - first.Entry.UnixMs) / 1000
 		}

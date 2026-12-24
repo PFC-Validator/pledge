@@ -111,24 +111,33 @@ import (
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
 	agentskeeper "github.com/terra-money/core/v2/x/agents/keeper"
+	alliancelpkeeper "github.com/terra-money/core/v2/x/alliancelp/keeper"
+	alliancelptypes "github.com/terra-money/core/v2/x/alliancelp/types"
 	attestationkeeper "github.com/terra-money/core/v2/x/attestation/keeper"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	dispatchkeeper "github.com/terra-money/core/v2/x/dispatch/keeper"
 	feeskeeper "github.com/terra-money/core/v2/x/fees/keeper"
 	feestypes "github.com/terra-money/core/v2/x/fees/types"
+	incentiveskeeper "github.com/terra-money/core/v2/x/incentives/keeper"
+	incentivestypes "github.com/terra-money/core/v2/x/incentives/types"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
 	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
+	liquidationqueuekeeper "github.com/terra-money/core/v2/x/liquidationqueue/keeper"
+	liquiditykeeper "github.com/terra-money/core/v2/x/liquidity/keeper"
 	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
 	marketappskeeper "github.com/terra-money/core/v2/x/marketapps/keeper"
 	marketdatakeeper "github.com/terra-money/core/v2/x/marketdata/keeper"
 	marketexecutionkeeper "github.com/terra-money/core/v2/x/marketexecution/keeper"
 	marketprivacykeeper "github.com/terra-money/core/v2/x/marketprivacy/keeper"
+	marketriskkeeper "github.com/terra-money/core/v2/x/marketrisk/keeper"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
 	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
 	paymentskeeper "github.com/terra-money/core/v2/x/payments/keeper"
+	perpetualskeeper "github.com/terra-money/core/v2/x/perpetuals/keeper"
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
+	poolguardkeeper "github.com/terra-money/core/v2/x/poolguard/keeper"
 	priceoraclekeeper "github.com/terra-money/core/v2/x/priceoracle/keeper"
 	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
 	"github.com/terra-money/core/v2/x/routes"
@@ -159,6 +168,11 @@ var maccPerms = map[string][]string{
 	feestypes.ModuleName: nil,
 	// It mints and burns the denoms of issuers. It stays blocked.
 	vaultstypes.ModuleName: {authtypes.Minter, authtypes.Burner},
+	// It issues the shares of simulated pools, on test chains only.
+	alliancelptypes.SimulatedAccount: {authtypes.Minter, authtypes.Burner},
+	// The budgets of reward programs. It stays blocked, because coins sent to
+	// it directly would belong to none of them.
+	incentivestypes.ModuleName: nil,
 	// Payments of a job pass through its account within one message.
 	jobstypes.ModuleName:                nil,
 	ibcfeetypes.ModuleName:              nil,
@@ -196,53 +210,60 @@ type TerraAppKeepers struct {
 	memKeys map[string]*storetypes.MemoryStoreKey
 
 	// keepers
-	AccountKeeper         authkeeper.AccountKeeper
-	BankKeeper            custombankkeeper.Keeper
-	StakingKeeper         *stakingkeeper.Keeper
-	SlashingKeeper        slashingkeeper.Keeper
-	MintKeeper            mintkeeper.Keeper
-	DistrKeeper           distrkeeper.Keeper
-	GovKeeper             govkeeper.Keeper
-	CrisisKeeper          crisiskeeper.Keeper
-	UpgradeKeeper         *upgradekeeper.Keeper
-	ParamsKeeper          paramskeeper.Keeper
-	ConsensusParamsKeeper consensusparamkeeper.Keeper
-	IBCKeeper             *ibckeeper.Keeper // IBC Keeper must be a pointer in the app, so we can SetRouter on it correctly
-	EvidenceKeeper        evidencekeeper.Keeper
-	TransferKeeper        *ibctransferkeeper.Keeper
-	AuthzKeeper           authzkeeper.Keeper
-	FeeGrantKeeper        feegrantkeeper.Keeper
-	ICAControllerKeeper   *icacontrollerkeeper.Keeper
-	ICAHostKeeper         *icahostkeeper.Keeper
-	PacketForwardKeeper   *packetforwardkeeper.Keeper
-	RatelimitKeeper       *ratelimitkeeper.Keeper
-	TokenFactoryKeeper    tokenfactorykeeper.Keeper
-	AllianceKeeper        alliancekeeper.Keeper
-	FeeShareKeeper        feesharekeeper.Keeper
-	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
-	PolicyKeeper          *policykeeper.Keeper
-	MarketAppsKeeper      *marketappskeeper.Keeper
-	MarketPrivacyKeeper   *marketprivacykeeper.Keeper
-	VaultsKeeper          *vaultskeeper.Keeper
-	MarketExecutionKeeper *marketexecutionkeeper.Keeper
-	FeesKeeper            *feeskeeper.Keeper
-	MarketDataKeeper      *marketdatakeeper.Keeper
-	TickerKeeper          *tickerkeeper.Keeper
-	RoutesKeeper          *routeskeeper.Keeper
-	OperationalRiskKeeper *operationalriskkeeper.Keeper
-	VoteExtKeeper         *voteextkeeper.Keeper
-	PriceOracleKeeper     *priceoraclekeeper.Keeper
-	ListOracleKeeper      *listoraclekeeper.Keeper
-	RandomnessKeeper      *randomnesskeeper.Keeper
-	AgentsKeeper          *agentskeeper.Keeper
-	AttestationKeeper     *attestationkeeper.Keeper
-	IntentsKeeper         *intentskeeper.Keeper
-	CollateralKeeper      *collateralkeeper.Keeper
-	ObligationsKeeper     *obligationskeeper.Keeper
-	TopicsKeeper          *topicskeeper.Keeper
-	DispatchKeeper        *dispatchkeeper.Keeper
-	PaymentsKeeper        *paymentskeeper.Keeper
-	JobsKeeper            *jobskeeper.Keeper
+	AccountKeeper          authkeeper.AccountKeeper
+	BankKeeper             custombankkeeper.Keeper
+	StakingKeeper          *stakingkeeper.Keeper
+	SlashingKeeper         slashingkeeper.Keeper
+	MintKeeper             mintkeeper.Keeper
+	DistrKeeper            distrkeeper.Keeper
+	GovKeeper              govkeeper.Keeper
+	CrisisKeeper           crisiskeeper.Keeper
+	UpgradeKeeper          *upgradekeeper.Keeper
+	ParamsKeeper           paramskeeper.Keeper
+	ConsensusParamsKeeper  consensusparamkeeper.Keeper
+	IBCKeeper              *ibckeeper.Keeper // IBC Keeper must be a pointer in the app, so we can SetRouter on it correctly
+	EvidenceKeeper         evidencekeeper.Keeper
+	TransferKeeper         *ibctransferkeeper.Keeper
+	AuthzKeeper            authzkeeper.Keeper
+	FeeGrantKeeper         feegrantkeeper.Keeper
+	ICAControllerKeeper    *icacontrollerkeeper.Keeper
+	ICAHostKeeper          *icahostkeeper.Keeper
+	PacketForwardKeeper    *packetforwardkeeper.Keeper
+	RatelimitKeeper        *ratelimitkeeper.Keeper
+	TokenFactoryKeeper     tokenfactorykeeper.Keeper
+	AllianceKeeper         alliancekeeper.Keeper
+	FeeShareKeeper         feesharekeeper.Keeper
+	LiquidStakingKeeper    *liquidstakingkeeper.Keeper
+	PolicyKeeper           *policykeeper.Keeper
+	LiquidationQueueKeeper *liquidationqueuekeeper.Keeper
+	MarketRiskKeeper       *marketriskkeeper.Keeper
+	PoolGuardKeeper        *poolguardkeeper.Keeper
+	PerpetualsKeeper       *perpetualskeeper.Keeper
+	AllianceLPKeeper       *alliancelpkeeper.Keeper
+	IncentivesKeeper       *incentiveskeeper.Keeper
+	LiquidityKeeper        *liquiditykeeper.Keeper
+	MarketAppsKeeper       *marketappskeeper.Keeper
+	MarketPrivacyKeeper    *marketprivacykeeper.Keeper
+	VaultsKeeper           *vaultskeeper.Keeper
+	MarketExecutionKeeper  *marketexecutionkeeper.Keeper
+	FeesKeeper             *feeskeeper.Keeper
+	MarketDataKeeper       *marketdatakeeper.Keeper
+	TickerKeeper           *tickerkeeper.Keeper
+	RoutesKeeper           *routeskeeper.Keeper
+	OperationalRiskKeeper  *operationalriskkeeper.Keeper
+	VoteExtKeeper          *voteextkeeper.Keeper
+	PriceOracleKeeper      *priceoraclekeeper.Keeper
+	ListOracleKeeper       *listoraclekeeper.Keeper
+	RandomnessKeeper       *randomnesskeeper.Keeper
+	AgentsKeeper           *agentskeeper.Keeper
+	AttestationKeeper      *attestationkeeper.Keeper
+	IntentsKeeper          *intentskeeper.Keeper
+	CollateralKeeper       *collateralkeeper.Keeper
+	ObligationsKeeper      *obligationskeeper.Keeper
+	TopicsKeeper           *topicskeeper.Keeper
+	DispatchKeeper         *dispatchkeeper.Keeper
+	PaymentsKeeper         *paymentskeeper.Keeper
+	JobsKeeper             *jobskeeper.Keeper
 
 	// IBC hooks
 	IBCHooksKeeper      *ibchookskeeper.Keeper

@@ -20,12 +20,14 @@ import (
 	"google.golang.org/grpc/credentials/insecure"
 
 	"github.com/terra-money/core/v2/app/config"
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
+	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 	"github.com/terra-money/core/v2/cmd/ordersequencer/replica"
 )
 
 const usage = `ordersequencer init  -home DIR -name NAME -peer HOST:PORT -service HOST:PORT
 	makes this member's keys and prints its entry for the network file
-ordersequencer start -home DIR -network FILE -committee FILE
+ordersequencer start -home DIR -network FILE -committee FILE -node HOST:PORT
 	joins the other members of the network`
 
 func main() {
@@ -71,13 +73,15 @@ func start(args []string) error {
 	f.StringVar(&o.Peer, "listen-peer", "0.0.0.0:26656", "address to listen on for consensus")
 	f.StringVar(&o.Service, "listen-service", "0.0.0.0:9095", "address to listen on for gRPC")
 	f.DurationVar(&o.Commit, "commit", 200*time.Millisecond, "least time between two batches")
+	target := f.String("node", "", "gRPC address of a node of the chain that you trust. It says which orders the chain would take")
+	nodeTLS := f.Bool("node-tls", false, "use TLS to the node")
 	f.BoolVar(&o.Verbose, "verbose", false, "log what CometBFT does")
 	cert := f.String("tls-cert", "", "certificate file for the gRPC service. With it, the other members need TLS too")
 	key := f.String("tls-key", "", "key file of the certificate")
 	if err := f.Parse(args); err != nil {
 		return err
 	}
-	if o.Home == "" || *network == "" || *committee == "" || (*cert == "") != (*key == "") {
+	if o.Home == "" || *network == "" || *committee == "" || *target == "" || (*cert == "") != (*key == "") {
 		return errors.New(usage)
 	}
 	var err error
@@ -93,6 +97,17 @@ func start(args []string) error {
 		o.Server = []grpc.ServerOption{grpc.Creds(server)}
 		o.Client = []grpc.DialOption{grpc.WithTransportCredentials(credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12}))}
 	}
+	secure := insecure.NewCredentials()
+	if *nodeTLS {
+		secure = credentials.NewTLS(&tls.Config{MinVersion: tls.VersionTLS12})
+	}
+	// gRPC's own encoding panics on a message with a math.Int.
+	conn, err := grpc.NewClient(*target, grpc.WithTransportCredentials(secure), grpc.WithDefaultCallOptions(grpc.ForceCodec(entry.Codec.GRPCCodec())))
+	if err != nil {
+		return err
+	}
+	defer conn.Close()
+	o.Check = admission.New(conn, nil).Check
 	secret, err := replica.LoadKey(o.Home)
 	if err != nil {
 		return err

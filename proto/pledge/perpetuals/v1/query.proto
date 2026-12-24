@@ -123,8 +123,9 @@ message QueryPositionResponse {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
-  // priced says whether a mark could be used. Without one the rest is zero,
-  // except that everything is withdrawable without a position.
+  // priced says whether an index could be used. Without one the rest is zero,
+  // except that everything is withdrawable without a position. The amounts are
+  // at the index.
   bool priced = 3;
   uint64 mark = 4;
   string value = 5 [
@@ -157,6 +158,7 @@ message QueryPositionResponse {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // liquidatable is whether it lacks margin at the index and at the mark.
   bool liquidatable = 11;
 }
 

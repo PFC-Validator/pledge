@@ -73,7 +73,7 @@ func (k *Keeper) creditTrade(ctx sdk.Context, from sdk.AccAddress, c types.Charg
 		return used(c)
 	}
 	key := collections.Join(c.Module, c.Operation)
-	series, continued, err := find(ctx, k.Series, key)
+	series, continued, err := k.series(ctx, c)
 	if err != nil {
 		return err
 	}

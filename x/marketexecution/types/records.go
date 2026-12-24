@@ -98,6 +98,45 @@ func (m Market) SameTerms(o Market) bool {
 		m.Lot.Equal(o.Lot) && m.Tick.Equal(o.Tick) && m.MinLots == o.MinLots && m.BatchBlocks == o.BatchBlocks
 }
 
+// NextSequence numbers an order that enters the book.
+func (m *Market) NextSequence(height int64) uint64 {
+	if m.SequenceHeight != height {
+		m.SequenceHeight, m.PriorSequence = height, m.LastSequence
+	}
+	m.LastSequence++
+	return m.LastSequence
+}
+
+// Eligible is the last sequence that can trade at a height. An order takes part
+// from the block after the one it arrived in, so that nobody can answer an
+// order in front of a batch.
+func (m Market) Eligible(height int64) uint64 {
+	if m.SequenceHeight == height {
+		return m.PriorSequence
+	}
+	return m.LastSequence
+}
+
+// Waves are the orders that the next batch looks at, by their last sequence:
+// those of the run, if one goes on, and then, once batch_blocks are over, all.
+func (m Market) Waves(height int64) (newest []uint64) {
+	if m.RunSequence > 0 {
+		newest = append(newest, m.RunSequence)
+	}
+	if height >= m.NextBatch() {
+		newest = append(newest, m.Eligible(height))
+	}
+	return newest
+}
+
+// NextBatch is the first height for a batch that belongs to no run.
+func (m Market) NextBatch() int64 {
+	if m.LastBatch == 0 {
+		return 0
+	}
+	return m.LastBatchHeight + int64(m.BatchBlocks)
+}
+
 // Exchange is what lots are worth at a price: the base and the quote coins.
 func (m Market) Exchange(lots, price uint64) (base, quote sdk.Coin, err error) {
 	b, err := product(whole(lots), m.Lot.BigInt())

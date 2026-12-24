@@ -155,7 +155,9 @@ type LiquidityBook interface {
 	// funds and returns what arrived. Both need a grant and a limit in x/policy.
 	Provide(ctx sdk.Context, move LiquidityMove, max sdk.Coins) (alliancelp.Lot, error)
 	Convert(ctx sdk.Context, move LiquidityMove, in sdk.Coin, denom string) (sdk.Coin, error)
-	// Withdraw takes shares back in kind into the idle balance.
+	// Withdraw takes shares back in kind into the idle balance. Before that it
+	// collects the fees of a venue that pays them on a claim. When that fails it
+	// goes on, and the position's fees_owed asks for a Collect later.
 	Withdraw(ctx sdk.Context, account, venue string, shares sdkmath.Int) (sdk.Coins, error)
 	// Collect takes the fees that can be proven, splits them under the current
 	// terms and pays each part, or leaves it pending.

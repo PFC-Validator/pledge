@@ -32,6 +32,9 @@ func TestRandomRounds(t *testing.T) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			rng := rand.New(rand.NewSource(seed))
 			f := newFixture(t)
+			if rng.Intn(2) == 0 {
+				f.limitBatch(uint32(1 + rng.Intn(3)))
+			}
 			traders := []appstest.Account{alice, bob, carol}
 			for n := uint64(1); n <= 6; n++ {
 				require.Equal(t, n, f.now().Round)
@@ -134,12 +137,27 @@ func (f *fixture) play(rng *rand.Rand, n uint64, orders []*sealedOrder) bool {
 		return false
 	}
 	r := f.mustAdvance(n)
-	batch := must(f.Exec.Batches.Get(f.Ctx, collections.Join(sealed, r.Batch)))
-	require.Equal(f, []uint64{price, lots, uint64(len(fills))}, []uint64{batch.Price, batch.Lots, uint64(batch.Fills)})
-	for _, fill := range fills {
-		got := must(f.Exec.Fills.Get(f.Ctx, collections.Join3(sealed, r.Batch, fill.OrderId)))
-		require.Equal(f, fill.Lots, got.Lots)
+	for r.Batch == 0 {
+		f.maybeRestart(rng)
+		r = f.mustAdvance(n)
 	}
+	require.Equal(f, price, r.Price)
+	want, got, traded := map[string]uint64{}, map[string]uint64{}, uint64(0)
+	for _, fill := range fills {
+		want[fill.OrderId] = fill.Lots
+	}
+	for i := range r.Batches {
+		batch := must(f.Exec.Batches.Get(f.Ctx, collections.Join(sealed, r.Batch-i)))
+		require.Equal(f, price, batch.Price, "a round has one price")
+		traded += batch.Lots
+	}
+	for _, o := range orders {
+		if o.good && f.order(o.id).Filled > 0 {
+			got[o.id] = f.order(o.id).Filled
+		}
+	}
+	require.Equal(f, lots, traded)
+	require.Equal(f, want, got)
 	return true
 }
 

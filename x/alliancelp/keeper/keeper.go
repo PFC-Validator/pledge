@@ -11,6 +11,7 @@ import (
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/codec"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
@@ -203,6 +204,28 @@ func nested(ctx sdk.Context, do func(sdk.Context) error) error {
 	}
 	write()
 	return nil
+}
+
+// claimGas is far more than a claim and the payments of its harvests need.
+const claimGas = 2_000_000
+
+// contained is nested with a gas limit of its own. A failure, a panic or a
+// lack of gas stays inside. The caller pays for the gas and cannot choose a
+// limit that makes only this part fail.
+func contained(ctx sdk.Context, gas uint64, do func(sdk.Context) error) (err error) {
+	meter := storetypes.NewGasMeter(gas)
+	defer func() { ctx.GasMeter().ConsumeGas(meter.GasConsumedToLimit(), "liquidity fees") }()
+	defer func() {
+		switch r := recover().(type) {
+		case nil:
+		case storetypes.ErrorOutOfGas, storetypes.ErrorGasOverflow:
+			err = errorsmod.Wrapf(pledgeway.ErrLimit, "more than %d gas", gas)
+		default:
+			ctx.Logger().Error("a venue panicked", "module", "x/"+types.ModuleName, "panic", r)
+			err = errorsmod.Wrap(pledgeway.ErrState, "the venue panicked")
+		}
+	}()
+	return nested(ctx.WithGasMeter(meter), do)
 }
 
 // change adds to an account's balance of a denom and refuses to go below zero.

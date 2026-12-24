@@ -28,6 +28,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/terra-money/core/v2/cmd/marketreplica/feed"
+	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 )
 
@@ -44,6 +45,9 @@ type Options struct {
 	Peer, Service string
 	// Commit is the least time between two batches.
 	Commit time.Duration
+	// Check asks a node whether the chain would take an order, before this
+	// member hands it to the others. Everything is taken when it is nil.
+	Check func(context.Context, entry.Signed) error
 	// Verbose logs what CometBFT does, and not only its errors.
 	Verbose bool
 	// Server and Client are the gRPC transports to and from the others.
@@ -55,6 +59,7 @@ type Options struct {
 type Replica struct {
 	name   string
 	epoch  feed.Epoch
+	vouch  func(context.Context, entry.Signed) error
 	ledger *ledger
 	node   *node.Node
 	server *grpc.Server
@@ -124,7 +129,7 @@ func Start(o Options, key ed25519.PrivateKey) (r *Replica, err error) {
 	c.Consensus.PeerQueryMaj23SleepDuration = pollPeers
 	c.Mempool.MaxTxBytes = o.Network.MaxBytes + 1024
 
-	r = &Replica{name: me.Name, peers: map[string]entry.SequencerClient{}}
+	r = &Replica{name: me.Name, vouch: o.Check, peers: map[string]entry.SequencerClient{}}
 	defer func() {
 		if err != nil {
 			r.close()
@@ -136,7 +141,7 @@ func Start(o Options, key ed25519.PrivateKey) (r *Replica, err error) {
 			r.epoch = e
 		}
 	}
-	if r.ledger, err = openLedger(filepath.Join(o.Home, "data", "ledger.db"), o.Network, o.Committee, key); err != nil {
+	if r.ledger, err = openLedger(filepath.Join(o.Home, "data", "ledger.db"), o.Network, o.Committee, key, c.Mempool.Size); err != nil {
 		return r, err
 	}
 	for _, m := range o.Network.Members {
@@ -229,6 +234,13 @@ func (r *Replica) Submit(ctx context.Context, q *entry.SubmitRequest) (*entry.Su
 	}
 	if known, err := r.ledger.known(signed.Digest); err != nil || known {
 		return &entry.SubmitResponse{Known: known}, err
+	}
+	if r.vouch != nil {
+		if err := r.vouch(ctx, signed); errors.Is(err, admission.ErrBusy) {
+			return nil, status.Error(codes.Aborted, err.Error())
+		} else if err != nil {
+			return nil, status.Error(codes.FailedPrecondition, err.Error())
+		}
 	}
 	answer := make(chan *abci.ResponseCheckTx, 1)
 	err = r.node.Mempool().CheckTx(request, func(res *abci.ResponseCheckTx) { answer <- res }, mempool.TxInfo{})
