@@ -71,6 +71,10 @@ dollars = dict(buyer=0, funder=95_000, supplier=0, servicer=0, collection=100_00
 ounces = dict(operator=100, provider=110, borrower=10, bear=20, swapper=3)
 dollars |= dict(operator=10_100, provider=13_000, borrower=0, bidder=1_000, keeper=0, riskdesk=0, settler=0, strategist=0, treasurer=0,
                 bull=2_000, bear=0, swapper=1_000, long=120, short=150, taker=60, investor=200, gate=0, gatetrade=0)
+# Eight accounts that send each other nothing but gas, to fill the blocks. A block has room for four of their transactions.
+crowd = [f"crowd-{n}" for n in range(1, 9)]
+dollars |= dict.fromkeys(crowd, 0)
+block_gas = 100 * million
 gold_feed = "gold-usd"
 trading = ["fees", "incentives", "liquidationqueue", "liquidity", "lpbook", "marketdata", "marketexecution", "marketprivacy", "marketrisk",
            "operationalrisk", "perpetuals", "poolguard", "vaults"]
@@ -99,10 +103,15 @@ def run(*argv, **more):
     return call.stdout.strip()
 
 
-def wait(what, test, seconds=90):
+def wait(what, test, seconds=400):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
-        result = test()
+        try:
+            result = test()
+        except HTTPError:
+            raise
+        except OSError:  # a busy node may answer the next time
+            result = None
         if result:
             return result
         time.sleep(0.2)
@@ -210,13 +219,13 @@ class Validator:
         return run(here / "localnet", command, "--home", self.home, *argv)
 
     def call(self, method, **parameters):
-        with urlopen(f"{self.rpc}/{method}?{urlencode(parameters)}", timeout=10) as response:
+        with urlopen(f"{self.rpc}/{method}?{urlencode(parameters)}", timeout=60) as response:
             return json.load(response)["result"]
 
     def get(self, path, height=None, **parameters):
         request = Request(f"{self.rest}{path}?{urlencode(parameters)}",
                           headers={"x-cosmos-block-height": str(height)} if height else {})
-        with urlopen(request, timeout=10) as response:
+        with urlopen(request, timeout=60) as response:
             return json.load(response)
 
     def height(self):
@@ -275,7 +284,7 @@ class Rehearsal:
         except (OSError, KeyError, ValueError):
             return None
 
-    def blocks(self, count, seconds=90):
+    def blocks(self, count, seconds=400):
         goal = self.first.height() + count
         wait(f"height {goal}", lambda: self.first.height() >= goal, seconds)
 
@@ -289,17 +298,24 @@ class Rehearsal:
 
     # Transactions
 
-    def broadcast(self, title, signer, *messages, also=None):
-        """Send messages that one account signs, or two. The second also pays the gas."""
+    def signed(self, signer, *messages, also=None, amino=False):
+        """A transaction that one account signs, or two. The first pays the gas.
+
+        Two sign the amino JSON of it, as hardware wallets do."""
         rpc = self.first.rpc.replace("http:", "tcp:")
         path = self.work / f"tx-{signer}.json"
         write(path, dict(
             body=dict(messages=list(messages), memo="", timeout_height="0", extension_options=[], non_critical_extension_options=[]),
-            auth_info=dict(signer_infos=[], fee=dict(amount=[dict(denom=gas, amount="60000")], gas_limit="4000000", payer=self.addresses[also] if also else "", granter="")),
+            auth_info=dict(signer_infos=[], fee=dict(amount=[dict(denom=gas, amount="60000")], gas_limit="4000000", payer="", granter="")),
             signatures=[]))
         for name in filter(None, (signer, also)):
             write(path, run(self.binary, "tx", "sign", path, "--from", name, "--home", self.client.home, "--keyring-backend", "test",
-                            "--chain-id", chain, "--node", rpc, "--output", "json", *(["--sign-mode", "direct-aux"] if also and name == signer else [])))
+                            "--chain-id", chain, "--node", rpc, "--output", "json", *(["--sign-mode", "amino-json"] if also or amino else [])))
+        return path
+
+    def broadcast(self, title, signer, *messages, **how):
+        rpc = self.first.rpc.replace("http:", "tcp:")
+        path = self.signed(signer, *messages, **how)
         sent = json.loads(run(self.binary, "tx", "broadcast", path, "--node", rpc, "--output", "json"))
         if sent["code"]:
             raise Failed(f"{title}: {sent['raw_log']}")
@@ -317,8 +333,8 @@ class Rehearsal:
         print(f"{tx['height']:>6} {txhash[:12]} {title}", flush=True)
         return tx
 
-    def send(self, title, signer, *messages, also=None):
-        tx = self.result(title, signer, self.broadcast(title, signer, *messages, also=also))
+    def send(self, title, signer, *messages, **how):
+        tx = self.result(title, signer, self.broadcast(title, signer, *messages, **how))
         if tx["code"]:
             raise Failed(f"{title}: {tx['raw_log']}")
         return tx
@@ -404,7 +420,8 @@ class Rehearsal:
             description=f"{name}s of Pledgeway-1. Worth nothing.", base=base, display=base[1:], name=name, symbol=base[1:].upper(),
             denom_units=[dict(denom=base, exponent=0), dict(denom=base[1:], exponent=6)])
             for base, name in ((metal, "Test ounce"), (dollar, "Test dollar"))]
-        genesis["app_state"]["gov"]["params"].update(voting_period="15s", expedited_voting_period="5s")
+        genesis["app_state"]["gov"]["params"].update(voting_period="20s", expedited_voting_period="5s")
+        genesis["consensus"]["params"]["block"]["max_gas"] = str(block_gas)
         if options.markets:
             genesis["consensus"]["params"]["abci"] = dict(vote_extensions_enable_height="2")
         write(path, genesis)
@@ -455,7 +472,7 @@ class Rehearsal:
         def level():
             top = max(v.height() for v in self.validators)
             return all(not v.call("status")["sync_info"]["catching_up"] and v.height() >= top - 2 for v in validators)
-        wait("the validators caught up", level, 120)
+        wait("the validators caught up", level)
         height = min(v.height() for v in self.validators) - 1
         check(f"{everyone} have the same block and state at height {height}", len({v.block(height) for v in self.validators}), 1)
 
@@ -502,11 +519,11 @@ class Rehearsal:
 
     def upgrade(self):
         versions = {m["name"]: m["version"] for m in self.first.get("/cosmos/upgrade/v1beta1/module_versions")["module_versions"]}
-        plan = self.ahead(40)
+        plan = self.ahead(60)
         self.govern(("Upgrade to v2.24", [{"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": governance,
                                            "plan": dict(name="v2.24", height=str(plan), info="rehearsal")}]))
         # The time until the old binaries stop is enough for the ceremony.
-        self.activation = plan + 90
+        self.activation = plan + 150
         self.epoch = self.ceremony(self.activation)
         self.prepare_sidecars()
         wait("all seven reach the upgrade", lambda: all((v.home / "data/upgrade-info.json").exists() for v in self.validators))
@@ -542,7 +559,7 @@ class Rehearsal:
                  "evidence": consensus["evidence"], "validator": consensus["validator"], "abci": dict(vote_extensions_enable_height=height)}]),
             ("Turn the price feed on", [{"@type": "/pledge.priceoracle.v1.MsgSetFeed", "authority": governance, "feed": dict(
                 id=price_feed, version="1", base="LUNA", quote="USD", decimals=6, min_value="1", max_value="10000000", max_age_seconds=10,
-                max_ahead_seconds=5, stale_after_blocks=30, stale_after_seconds=60, activation_height=height, source="fixture/1", simulated=True)}]),
+                max_ahead_seconds=5, stale_after_blocks=20, stale_after_seconds=60, activation_height=height, source="fixture/1", simulated=True)}]),
             ("Turn the wallet list on", [
                 {"@type": "/pledge.listoracle.v1.MsgUpdateParams", "authority": governance, "params": lists},
                 {"@type": "/pledge.listoracle.v1.MsgSetSource", "authority": governance, "source": dict(
@@ -563,7 +580,7 @@ class Rehearsal:
         def agreed():
             price, last = self.price(), self.source()["last_complete"]
             return price["state"] == "PRICE_STATE_FRESH" and int(price["price"]["power"]) == int(last["power"]) == sum(powers)
-        wait(title, agreed, 120)
+        wait(title, agreed)
         check(title, True)
         check("The price is 0.5", self.price()["price"]["value"], "500000")
 
@@ -712,7 +729,7 @@ class Rehearsal:
         last.localnet("stop")
         self.hold_share(last)
         self.start([last])
-        ready = wait("the fifth share arrives", lambda: state() if state()["round"]["status"] == "ROUND_STATUS_READY" else None, 120)
+        ready = wait("the fifth share arrives", lambda: state() if state()["round"]["status"] == "ROUND_STATUS_READY" else None)
         check("The fifth share finishes it", ready["round"]["contributors"], [0, 1, 2, 3, 6])
         proof = write(self.work / "proof.json", run(new, "q", "randomness", "proof", draw, "--node", self.validators[1].rpc.replace("http:", "tcp:"), "--output", "json"))
         key = base64.b64decode(self.epoch["key"]["commitments"][0]).hex()
@@ -798,7 +815,7 @@ class Rehearsal:
         def agreed():
             found = self.price(gold_feed)
             return found["state"] == "PRICE_STATE_FRESH" and found["price"]["value"] == str(small(price)) and found["price"]["power"] == str(sum(powers))
-        wait(f"gold is at {price}", agreed, 120)
+        wait(f"gold is at {price}", agreed)
         check(f"{everyone} report gold at {price}", True)
 
     def tell(self, title, signer, *messages, event):
@@ -844,7 +861,7 @@ class Rehearsal:
 
     def open_markets(self):
         """Governance prices gold and sets the trade fee. Then the markets open."""
-        who, soon = self.addresses, self.ahead(30)
+        who, soon = self.addresses, self.ahead(50)
 
         def asset(denom):
             return hashlib.sha256("\0".join(("pledge.marketdata.v1.Asset", chain, "1", denom)).encode()).hexdigest()
@@ -855,7 +872,7 @@ class Rehearsal:
         self.govern(
             ("Turn the gold price on", [message("priceoracle.v1.MsgSetFeed", authority=governance, feed=dict(
                 id=gold_feed, version="1", base="GOLD", quote="USD", decimals=6, min_value="1", max_value=str(small(10_000)), max_age_seconds=10,
-                max_ahead_seconds=5, stale_after_blocks=60, stale_after_seconds=60, activation_height=str(soon), source="fixture/1", simulated=True))]),
+                max_ahead_seconds=5, stale_after_blocks=20, stale_after_seconds=60, activation_height=str(soon), source="fixture/1", simulated=True))]),
             ("Price test gold in test dollars", [
                 message("marketdata.v1.MsgUpdateParams", authority=governance, params=data),
                 *[message("marketdata.v1.MsgSetAsset", authority=governance, asset=dict(
@@ -890,7 +907,8 @@ class Rehearsal:
                                             denoms=[metal, dollar], backend="BACKEND_ESCROW"),
                                     message("collateral.v1.MsgDeposit", depositor=who[name], operation_id=self.operation(), vault=f"{name}/vault",
                                             amount=coin(2_000) if name == "bull" else coin(20, metal))), ["bull", "bear"])
-        # A lot of the perpetual is an ounce, and its tick is a cent.
+        # A lot of the perpetual is an ounce, and its tick is a cent. The keeper
+        # gets 0.5% of a sale, so one lot at 50 pays 0.25 and the gas is 0.1.
         wait("the gold price arrives", lambda: self.price(gold_feed).get("state") == "PRICE_STATE_FRESH")
         self.gold_is("100")
         perp = "bourse/perp"
@@ -901,7 +919,8 @@ class Rehearsal:
                           initial_margin_bps=1000, maintenance_margin_bps=500, full_margin_bps=200, close_factor_bps=5000, liquidation_band_bps=100,
                           liquidation_fee_bps=100, liquidator_share_bps=5000, fill_band_bps=1000, max_open_lots="1000", max_position_lots="500",
                           min_insurance=str(small(100)), max_price_age_seconds="60", max_basis_bps=125, funding_period_seconds="15", funding_grace_seconds="14",
-                          funding_share_bps=10000, max_funding_bps=100, premium_max_age_seconds="60", min_premium_lots="1", min_volume_bps=1, min_position_lots="1")),
+                          funding_share_bps=10000, max_funding_bps=100, premium_max_age_seconds="60", min_premium_lots="1", min_volume_bps=1, min_position_lots="1",
+                          liquidation_cost="100000")),
                   self.limit("operator", f"market/{perp}", "perpetuals", [
                       permit("perpetuals.open", "NORMAL"), permit("perpetuals.reduce", "RESTRICTED"), permit("perpetuals.liquidate", "RESTRICTED"),
                       permit("perpetuals.withdraw_margin", "NORMAL"), permit("perpetuals.exit", "EXIT_ONLY")]),
@@ -925,7 +944,7 @@ class Rehearsal:
         def now():
             found, height = self.first.get("/pledge/marketprivacy/v1/venue", market=market)["schedule"], self.first.height()
             return {key: int(value) for key, value in found.items() if key != "phase"} | dict(phase=found["phase"], left=int(found["reveal_height"]) - height)
-        wait("a round has time for orders", lambda: now()["phase"] == "PHASE_COMMIT" and now()["left"] >= 25, 120)
+        wait("a round has time for orders", lambda: now()["phase"] == "PHASE_COMMIT" and now()["left"] >= 25)
         at = now()
         self.round = dict(number=at["round"], end=at["end_height"])
 
@@ -979,7 +998,7 @@ class Rehearsal:
         listen, admin = (f"127.0.0.1:{port + options.port_offset}" for port in (8095, 8096))
         terms = "-chain-id", chain, "-market", market, "-topic", topic, "-orders", "bourse/spot-order"
         service = subprocess.Popen([self.tools / "ordergateway", *terms, "-listen", listen, "-admin", admin, "-node", self.first.grpc, "-dir", home / "queue",
-                                    "-receipt-key", home / "receipt.key", "-keys", keys, "-relay-keys", home / "relay.keys"],
+                                    "-receipt-key", home / "receipt.key", "-keys", keys, "-relay-keys", home / "relay.keys", "-matchers", who["keeper"]],
                                    stdin=subprocess.DEVNULL, stderr=(home / "log").open("a"))
         self.services.append(service)
 
@@ -987,7 +1006,7 @@ class Rehearsal:
             if service.poll() is not None:
                 raise Failed("ordergateway stopped: " + (home / "log").read_text()[-500:])
             try:
-                with urlopen(Request(f"http://{listen}/v1/{path}", data=body), timeout=30) as response:
+                with urlopen(Request(f"http://{listen}/v1/{path}", data=body), timeout=60) as response:
                     return json.load(response)
             except HTTPError as error:
                 raise Failed(f"ordergateway: {error.read().decode()[:500]}") from error
@@ -1000,24 +1019,30 @@ class Rehearsal:
         check("The gateway publishes its receipt key", wait("the gateway answers", answers)["keys"][0]["public_key"], pair[32:].hex())
         kept = []
 
-        def request(title, name, kind, number, body, end):
+        def request(title, name, kind, number, what, end):
+            """Send a request that has to be on the chain within 200 blocks."""
+            domain, body = what
+            signature = self.signature(name, domain, body)
+            latest = self.first.height() + 200
+            terms = encode(1, chain, market, hashlib.sha256(domain.encode() + b"\0" + body).digest(), latest)
+            asked = encode(body, base64.b64decode(self.public(name)), signature)
+            body = encode(*([asked, None] if kind == "place" else [None, asked]), None, encode(
+                latest, self.signature(name, "pledge.ordergateway.v1.LatestTerms", terms)))
             first = ask("requests", body)
             done = wait(title, lambda: (lambda a: a if a["status"] not in ("received", "queued") else None)(ask(f"requests/{who[name]}/{kind}/{number}")))
             print(f"       {title}: {done['status']}")
             check(title, done["status"], end)
+            promise = first["receipts"][0]["json"]["receipt"]["received"]["promise"]
+            check("Its receipt repeats the latest block", promise["latest"], str(latest))
             kept.append(dict(request=b64(body), receipts=list(dict.fromkeys(r["bytes"] for r in first["receipts"] + done["receipts"]))))
         height = self.first.height() + 1000
         for name, side in (("bull", 1), ("bear", 2)):
             doc, body = self.spot_order(name, market, "bourse/spot-order", side, 2, 100, height)
-            signature = self.signature(name, "pledge.intents.v1.IntentDoc", body)
-            request(f"The gateway places the order of {name}", name, "place", doc["nonce"],
-                    encode(encode(body, base64.b64decode(self.public(name)), signature)), "accepted")
+            request(f"The gateway places the order of {name}", name, "place", doc["nonce"], ("pledge.intents.v1.IntentDoc", body), "accepted")
         preview = ask("market")["preview"]
         check("The next batch is 2 ounces at 100", (preview["result"]["lots"], preview["result"]["price"]), ("2", "100"))
         settle = encode(1, chain, market, who["keeper"], "settle-1", encode(height), int(preview["result"]["number"]), base64.b64decode(preview["digest"]))
-        signature = self.signature("keeper", "pledge.ordergateway.v1.SettleTerms", settle)
-        request("The gateway settles the batch", "keeper", "settle", "settle-1",
-                encode(None, encode(settle, base64.b64decode(self.public("keeper")), signature)), "settled")
+        request("The gateway settles the batch", "keeper", "settle", "settle-1", ("pledge.ordergateway.v1.SettleTerms", settle), "settled")
         self.book("The orders of the gateway paid", dollars={"bear": 200, "community pool": "0.2"}, gold={"bull": 2, "community pool": "0.002"})
         self.vault_has("bull's vault has 778.78 left", "bull/vault", dollar, "778.78")
         self.vault_has("bear's vault has 7.988 left", "bear/vault", metal, "7.988")
@@ -1025,6 +1050,9 @@ class Rehearsal:
         audit = json.loads(run(self.tools / "ordergateway", "audit", *terms, "-node", self.validators[1].grpc, "-gateway", f"http://{listen}",
                                "-keys", keys, "-receipts", write(home / "mine.json", kept)))
         check("The audit finds nothing against the gateway", audit["findings"], [])
+        check("The gateway needs no excuse", audit["excuses"], [])
+        check("The audit saw all three requests", {k: v for k, v in audit["totals"].items() if isinstance(v, int)}, dict(
+            requests=3, findings=0, proved=0, excused=0, false_excuses=0, unknown=0, full_blocks=0))
         evidence["gateway"] = dict(audit=audit, keys=json.loads(keys.read_text()), requests=kept)
 
     def tick_epoch(self, number):
@@ -1219,7 +1247,8 @@ class Rehearsal:
         liquidate = dict(min_repay="0", max_collateral="0")
         self.refuse("A good loan cannot be liquidated", "keeper", "", lend("MsgLiquidate", "keeper", "liquidator", borrower=who["borrower"], **liquidate))
         self.gold_is("75")
-        self.send("The keeper liquidates half of the loan", "keeper", lend("MsgLiquidate", "keeper", "liquidator", borrower=who["borrower"], **liquidate))
+        self.overtake("The keeper liquidates half of the loan", "keeper",
+                      lend("MsgLiquidate", "keeper", "liquidator", borrower=who["borrower"], **liquidate))
         found = self.first.get("/pledge/marketrisk/v1/position", market=market, borrower=who["borrower"])["position"]
         check("The borrower still owes 307.8 on 5.5 ounces", (found["debt"], found["collateral"]), (str(small("307.8")), str(small("5.5"))))
         self.book("The liquidation paid", dollars={"keeper": "9.61875", "loan market": "311.00625", "bids": "-320.625"}, gold={"loan market": "-4.5", "bids": "4.5"})
@@ -1234,6 +1263,65 @@ class Rehearsal:
             "borrower": "-307.8", "provider": 2_000, "bidder": "679.375", "loan market": "-1692.2", "bids": "-679.375"},
             gold={"borrower": "5.5", "loan market": "-5.5", "bidder": "4.5", "bids": "-4.5"})
         evidence["loan"] = self.first.get("/pledge/marketrisk/v1/liquidations", market=market)["liquidations"]
+
+    def crowded(self, count):
+        """So many transactions from each account of the crowd to the next one."""
+        def prepare(name):
+            address, to = self.addresses[name], self.addresses[crowd[(crowd.index(name) + 1) % len(crowd)]]
+            account = self.first.get(f"/cosmos/auth/v1beta1/accounts/{address}")["account"]
+            key = encode("/cosmos.crypto.secp256k1.PubKey", encode(base64.b64decode(self.public(name))))
+            body = encode(encode("/cosmos.bank.v1beta1.MsgSend", encode(address, to, encode(gas, "1"))))
+            out, secret = [], self.secret(name)
+            for sequence in range(int(account["sequence"]), int(account["sequence"]) + count):
+                direct = encode(encode(1))
+                info = encode(encode(key, direct, sequence or None), encode(encode(gas, "500000"), block_gas // 4))
+                signature = sign(secret, encode(body, info, chain, int(account["account_number"])))
+                out.append(encode(body, info, signature))
+            return out
+        return each(prepare, crowd)
+
+    def overtake(self, title, signer, liquidation):
+        """Send a liquidation behind enough transactions to fill 40 blocks.
+
+        Four of them fill a block, and they pay more for their gas. The
+        liquidation takes 4 of the 100 million gas, so its own block has room
+        for three of them."""
+        raw = base64.b64decode(run(self.binary, "tx", "encode", self.signed(signer, liquidation)))
+        batches = self.crowded(20)
+        sent = {hashlib.sha256(tx).hexdigest().upper() for batch in batches for tx in batch}
+
+        def push(v, tx):
+            answer = v.call("broadcast_tx_sync", tx="0x" + tx.hex())
+            if answer["code"]:
+                raise Failed(f"{title}: {answer['log']}")
+            return answer["hash"]
+
+        def hashes(height):
+            return [hashlib.sha256(base64.b64decode(t)).hexdigest().upper() for t in self.first.call("block", height=height)["block"]["data"]["txs"] or []]
+        start = self.first.height()
+        each(lambda n: [push(self.validators[n % len(self.validators)], tx) for tx in batches[n]], range(len(batches)))
+        flooded = wait("the crowd fills a block", lambda: next((h for h in range(start + 1, self.first.height() + 1) if len(sent.intersection(hashes(h))) == 4), None))
+        tx = self.result(title, signer, push(self.first, raw))
+        if tx["code"]:
+            raise Failed(f"{title}: {tx['raw_log']}")
+        height = int(tx["height"])
+        wait("the block after the liquidation", lambda: self.first.height() > height)
+        blocks = {h: hashes(h) for h in range(start + 1, height + 2)}
+        filled = {h: len(sent.intersection(txs)) for h, txs in blocks.items()}
+        check("The crowd fills the blocks around the liquidation", {h: n for h, n in filled.items() if h >= flooded},
+              {h: 3 if h == height else 4 for h in range(flooded, height + 2)})
+        check("The liquidation goes first in its block", len(sent.intersection(blocks[height][:blocks[height].index(tx["txhash"])])), 0)
+        behind = len(sent) - sum(n for h, n in filled.items() if h <= height)
+        check("Transactions from before the liquidation wait behind it", behind > 0)
+        print(f"       It waited {height - flooded} blocks and overtook {behind} of {len(sent)} transactions", flush=True)
+        evidence["crowded_liquidation"] = dict(transactions=len(sent), first_full_height=flooded, liquidated_at_height=height, overtaken=behind,
+                                               crowd_transactions_per_block=filled)
+
+        def drained():
+            for h in range(max(blocks) + 1, self.first.height() + 1):
+                blocks[h] = hashes(h)
+            return sum(len(sent.intersection(txs)) for txs in blocks.values()) == len(sent)
+        wait("the crowd is served too", drained)
 
     def pool_trip(self):
         """A pool of 100 ounces and 10,000 dollars stops trading by itself.
@@ -1275,8 +1363,8 @@ class Rehearsal:
         check("Gold at 75 trips the pool", observe("The keeper observes the pool at 75")["state"], "STATE_RESTRICTED")
         self.gold_is("100")
         self.refuse("The pool stays shut when the price is back", "swapper", "risk", swap("0.1"))
-        self.send("The operator still leaves with half", "operator", message(
-            "poolguard.v1.MsgExit", owner=operator, operation_id=self.operation(), pool=pool, shares=str(small(500)), min_amounts=["1", "1"]))
+        self.send("The operator still leaves with half, as from a hardware wallet", "operator", message(
+            "poolguard.v1.MsgExit", owner=operator, operation_id=self.operation(), pool=pool, shares=str(small(500)), min_amounts=["1", "1"]), amino=True)
         self.book("The exit paid half", dollars={"operator": "4883.164062", "guarded pool": "-4883.164062"}, gold={"operator": "51.2", "guarded pool": "-51.2"})
         evidence["pool_trip"] = self.first.get("/pledge/operationalrisk/v1/incidents", scope=f"pool/{pool}")["incidents"]
         # The sealed round is long over, so its orders can go.
@@ -1304,7 +1392,7 @@ class Rehearsal:
 
         # With every sidecar gone the feeds run out, and the vault stops paying.
         each(Validator.silence, self.validators)
-        wait("the feeds are stale", lambda: self.price()["state"] == "PRICE_STATE_STALE" and self.source()["coverage"] == "COVERAGE_STALE", 120)
+        wait("the feeds are stale", lambda: self.price()["state"] == "PRICE_STATE_STALE" and self.source()["coverage"] == "COVERAGE_STALE")
         self.refuse("Without a fresh list the clean wallet waits too", "payer", "feed_stale", self.settle("payer", self.intent("clean", 10)))
         self.paid("clean", 0)
         stale = self.first.height()
@@ -1326,11 +1414,24 @@ class Rehearsal:
 
         stopped[0].localnet("stop")
         running = [v for v in self.validators if v not in stopped]
-        time.sleep(3)  # what was already being decided
+        rest = sum(v.power for v in running)
+
+        def stuck():
+            """The height at which every node has all the votes that can come, and too few."""
+            found = [v.call("consensus_state")["round_state"] for v in running]
+            for state in found:
+                votes = state["height_vote_set"][int(state["height/round/step"].split("/")[1])]
+                have = [int(re.search(r" (\d+)/\d+ = ", votes[f"{kind}_bit_array"])[1]) for kind in ("prevotes", "precommits")]
+                if rest not in have or have[1] > rest:
+                    return None
+            heights = {int(state["height/round/step"].split("/")[0]) for state in found}
+            return heights.pop() if len(heights) == 1 else None
+        stopped_at = wait("the four that run have too few votes", stuck)
         before = [v.height() for v in running]
         payment = self.broadcast("A payment sent to the halted chain", "payer", self.settle("payer", self.intent("clean", 10)))
         began = time.monotonic()
-        time.sleep(10)
+        wait("the four that run have the payment", lambda: all(int(v.call("num_unconfirmed_txs")["total"]) for v in running))
+        check("They still wait for votes of the same block", stuck(), stopped_at)
         after = [v.height() for v in running]
         check("Without 48 of 100 power nobody makes a block", after, before)
         halted = min(after)
