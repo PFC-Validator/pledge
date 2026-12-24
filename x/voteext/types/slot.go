@@ -55,12 +55,27 @@ type Votes struct {
 	// TotalPower is the power of the whole validator set at that height,
 	// including validators that were absent or sent nothing.
 	TotalPower int64
-	// Unseen is the power of the validators whose extensions the block does not
-	// show, because they were absent or because the proposer left them out.
+	// Unseen is the power of the validators whose extensions the block may hide.
+	// It leaves out a missing validator that is known to be absent, because
+	// proposers with more than a third of the power did not show its vote either.
+	// A block that shows no more than two thirds surely hides votes, so there it
+	// is all that is missing.
 	Unseen int64
+	// Proposer is the consensus address of the block's proposer, and Validators
+	// the whole validator set at that height. Together they let a module tell
+	// what one proposer does from what most of them see.
+	Proposer   []byte
+	Validators []Validator
 	// Votes has at most one entry for each validator, in the order of the
 	// validator set. Validators without data for the slot are left out.
 	Votes []Vote
+}
+
+// Validator is a member of the validator set.
+type Validator struct {
+	// Address is the consensus address.
+	Address []byte
+	Power   int64
 }
 
 // Vote is one validator's data for one slot.

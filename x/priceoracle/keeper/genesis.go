@@ -31,6 +31,15 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 			return err
 		}
 	}
+	for _, id := range g.Held {
+		p, _, err := k.lastPrice(ctx, id, ctx.BlockHeight())
+		if err != nil {
+			return err
+		}
+		if err := k.Held.Set(ctx, id, p.AppliedHeight); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -49,5 +58,22 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 		return nil, err
 	}
 	prices, err := it.Values()
-	return &types.GenesisState{Params: params, Feeds: feeds, Prices: prices}, err
+	if err != nil {
+		return nil, err
+	}
+	g := &types.GenesisState{Params: params, Feeds: feeds, Prices: prices}
+	for _, f := range feeds {
+		held, err := k.held(ctx, f.Id)
+		if err != nil {
+			return nil, err
+		}
+		last, found, err := k.lastPrice(ctx, f.Id, ctx.BlockHeight())
+		if err != nil {
+			return nil, err
+		}
+		if found && held == last.AppliedHeight {
+			g.Held = append(g.Held, f.Id)
+		}
+	}
+	return g, nil
 }

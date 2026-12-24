@@ -63,6 +63,38 @@ func TestProposerHidesPrices(t *testing.T) {
 	}
 }
 
+// Validators that are known to be absent do not make a block harmless that shows
+// too few votes. Two are away, and come back when the proposer hides them again
+// together with a third one.
+func TestNothingShownWithAbsentValidators(t *testing.T) {
+	n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
+	next := func(value string) types.PriceState {
+		for _, v := range n.Validators {
+			see(v, "LUNA", value, n.Height+1)
+		}
+		n.Next()
+		_, state := price(t, n, "LUNA")
+		return state
+	}
+	next("100")
+	n.Validators[0].Absent, n.Validators[1].Absent = true, true
+	for range 7 {
+		next("100")
+	}
+	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, next("100"))
+	n.Tamper = func(_ *voteexttest.Validator, txs [][]byte) [][]byte { return txs[1:] }
+	require.Equal(t, types.PriceState_PRICE_STATE_STALE, next("100"))
+	n.Tamper = nil
+	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, next("100"))
+	n.Validators[0].Absent, n.Validators[1].Absent = false, false
+	next("100")
+	next("50")
+	hide(t, n, n.Validators[:3]...)
+	require.Equal(t, types.PriceState_PRICE_STATE_STALE, next("50"))
+	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, next("50"))
+	n.Replay()
+}
+
 // Without vote extensions in the consensus parameters no block hides anything.
 func TestNothingIsHeldWithoutExtensions(t *testing.T) {
 	n := network(t, []int64{10, 10, 10, 10}, feed("LUNA"))

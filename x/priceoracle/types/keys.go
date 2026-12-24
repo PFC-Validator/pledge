@@ -12,4 +12,5 @@ var (
 	FeedsKey  = collections.NewPrefix(2)
 	PricesKey = collections.NewPrefix(3)
 	HeldKey   = collections.NewPrefix(4)
+	WideKey   = collections.NewPrefix(5)
 )

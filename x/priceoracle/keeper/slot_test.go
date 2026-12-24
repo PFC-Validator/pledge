@@ -101,6 +101,10 @@ func TestMinorityCannotHoldBackThePrice(t *testing.T) {
 				liar[i], bad = true, bad+powers[i]
 			}
 		}
+		set := make([]voteext.Validator, size)
+		for i := range set {
+			set[i] = voteext.Validator{Address: []byte{byte(i)}, Power: powers[i]}
+		}
 		age, every := make([]int64, size), make([]int64, size)
 		for i := range age {
 			age[i] = []int64{0, r.Int63n(apart + 1), apart}[r.Intn(3)]
@@ -131,9 +135,13 @@ func TestMinorityCannotHoldBackThePrice(t *testing.T) {
 			if tactic == 5 {
 				lie = r.Intn(5)
 			}
-			hides := h > 1 && r.Int63n(total) < bad
+			proposer := 0
+			for turn := r.Int63n(total); turn >= powers[proposer]; proposer++ {
+				turn -= powers[proposer]
+			}
+			hides := h > 1 && liar[proposer]
 			var honest, shown []report
-			votes := voteext.Votes{Height: h, SignedTime: now, TotalPower: total}
+			votes := voteext.Votes{Height: h, SignedTime: now, TotalPower: total, Proposer: set[proposer].Address, Validators: set}
 			honestPower, hiddenPower := int64(0), int64(0)
 			hideAll := r.Intn(4) == 0
 			for _, i := range r.Perm(size) {

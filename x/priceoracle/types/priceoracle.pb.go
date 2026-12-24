@@ -36,7 +36,8 @@ const (
 	PriceState_PRICE_STATE_FRESH         PriceState = 2
 	// PRICE_STATE_STALE means that the price is too old, or that this block leaves
 	// out so many votes that they may have moved the price by more than
-	// hidden_move_bps. The latter is known only for the last such block.
+	// hidden_move_bps. The price of such a block does not count later either. For
+	// a past height only the last such block is known.
 	PriceState_PRICE_STATE_STALE PriceState = 3
 )
 
@@ -97,7 +98,8 @@ type Feed struct {
 	Shadow bool `protobuf:"varint,15,opt,name=shadow,proto3" json:"shadow,omitempty"`
 	// hidden_move_bps is how far, in hundredths of a percent, the votes that a
 	// block leaves out may at worst have moved the price. If it could be more,
-	// the price does not count in that block. Zero means 50. The most is 75: a
+	// the price does not count, unless the last blocks of proposers with more than
+	// a third of the power leave as much open. Zero means 50. The most is 75: a
 	// perpetual market with a maintenance margin of 500, a full margin of 200, a
 	// basis of 125 and funding of 100 has that much left. A feed for markets with
 	// less needs less.

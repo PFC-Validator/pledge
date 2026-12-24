@@ -101,9 +101,33 @@ Known limits, for validators with less than a third of the power:
   block, or does not count in it (`hidden_move_bps`). Several in a row do this
   for as many blocks.
 - When they are absent, the block looks as if votes were hidden. If honest
-  reports are further apart than `hidden_move_bps` too, the price can be held
-  for as long as that lasts. It is new, but nobody can use it. Readers with
-  quotes of about the same age prevent this.
+  reports are further apart than `hidden_move_bps` too, the price is new but does
+  not count. Quotes of the same age are not enough against this: the sources must
+  agree too.
+- Such a pause ends. A validator is absent, and its vote not hidden, when
+  proposers with more than a third of the power did not show it, each in its
+  latest block. And when the latest blocks of such proposers all left the price
+  as open, it counts, whoever was missing. Otherwise the minority could take
+  turns at being away and hold the price for ever.
+- The longest pause is the blocks of honest proposers with a third of the power
+  and the minority's own blocks. These add up when their turns follow each other:
+  4 blocks with 7 equal validators, 6 with 10 and 66 with 100. Without that it is
+  2 and 33 with 7 and 100. With powers from 1 to 20 it is at most 2 and 29. By
+  showing themselves to some proposers they can do this again and again, for about
+  a third of all blocks.
+- While the latest blocks of proposers with more than a third of the power left
+  the price open, a proposer among them can hide votes and the last price still
+  counts in its block. For that honest reports must have been that far apart
+  within one turn of all proposers. It cannot make a price that is not between
+  the last one and the median of all votes.
+- Nobody can be liquidated during a pause, and the market moves on. In a test the
+  insurance paid 2.8% of a position when the price fell by 12% in it, and 10.7%
+  at 20%. The holder of a failing position gains that. Meanwhile people can add
+  margin or collateral, repay, and close against someone who closes too. They
+  cannot close against a new trader, borrow or withdraw. Set margins for such a
+  gap, and raise an alarm at several `PriceHeld` events in a row.
+- A price that did not count in its block does not count later either. If more
+  than a third then has no quote, there is no price until a new one comes.
 - They can move the median within the honest reports, so it can be off by as much
   as those differ. `max_age_seconds` limits how old a quote can be.
 - They can make `observed_at` as young as the youngest honest quote.

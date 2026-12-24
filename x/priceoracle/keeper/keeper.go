@@ -33,9 +33,13 @@ type Keeper struct {
 	Feeds  collections.Map[string, types.Feed]
 	// Prices is keyed by feed and the height that accepted the price.
 	Prices collections.Map[collections.Pair[string, int64], types.Price]
-	// Held has the last block that may hide a newer price, for each feed. It has
-	// a meaning only in that block, so an export leaves it out.
+	// Held has the last block that may hide a newer price, for each feed. The
+	// price does not count in that block, nor does the price of that block later.
 	Held collections.Map[string, int64]
+	// Wide has the proposers whose last block left out votes that could have
+	// moved the price far, for each feed. An export leaves it out, because the
+	// next blocks tell it again.
+	Wide collections.KeySet[collections.Pair[string, []byte]]
 }
 
 // NewKeeper returns a keeper that abstains until SetObservations is called.
@@ -49,6 +53,7 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, authority 
 		Prices: collections.NewMap(sb, types.PricesKey, "prices",
 			collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.Price](cdc)),
 		Held: collections.NewMap(sb, types.HeldKey, "held", collections.StringKey, collections.Int64Value),
+		Wide: collections.NewKeySet(sb, types.WideKey, "wide", collections.PairKeyCodec(collections.StringKey, collections.BytesKey)),
 	}
 	schema, err := sb.Build()
 	if err != nil {
@@ -123,15 +128,25 @@ func (k *Keeper) priceAt(ctx sdk.Context, id string, height, blockTime int64) (t
 		price = types.Price{}
 	}
 	if state == types.PriceState_PRICE_STATE_FRESH {
-		held, err := k.Held.Get(ctx, id)
-		if err != nil && !errors.Is(err, collections.ErrNotFound) {
+		held, err := k.held(ctx, id)
+		if err != nil {
 			return types.Price{}, none, err
 		}
-		if err == nil && held == height {
+		// A price that did not count in its own block does not count later.
+		if held == height || held == price.AppliedHeight {
 			state = types.PriceState_PRICE_STATE_STALE
 		}
 	}
 	return price, state, nil
+}
+
+// held returns the last block that a feed's price did not count in, or zero.
+func (k *Keeper) held(ctx sdk.Context, feed string) (int64, error) {
+	height, err := k.Held.Get(ctx, feed)
+	if errors.Is(err, collections.ErrNotFound) {
+		return 0, nil
+	}
+	return height, err
 }
 
 // lastPrice returns the price in force after a block.
