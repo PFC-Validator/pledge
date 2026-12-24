@@ -150,6 +150,9 @@ message Receipt {
   Queued queued = 13;
   Outcome outcome = 14;
   SteppedAside stepped_aside = 15;
+  // signed_digest is the SHA-256 of the bytes that the client's signature is
+  // over. The digest above does not say under which mandate an order is.
+  bytes signed_digest = 16;
 }
 
 // Promise is by when a gateway brings a request to the chain. It is in the
@@ -283,6 +286,7 @@ message Aside {
   bytes body = 2;
   // refused_tx_hash is empty until the chain refused it in a transaction.
   string refused_tx_hash = 3;
+  // digest is the signed_digest of the request.
   bytes digest = 4;
   // on_record means that the chain has the request or its refusal.
   bool on_record = 5;

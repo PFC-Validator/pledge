@@ -171,7 +171,7 @@ func (s *store) count() error {
 				if err := r.Unmarshal(v); err != nil {
 					return err
 				}
-				if outcomes.Get(r.Entry.Digest) != nil {
+				if outcomes.Get(signedDigest(r)) != nil {
 					return nil
 				}
 				s.signers[signerKey(q, r.Signer)]++
@@ -180,7 +180,7 @@ func (s *store) count() error {
 					return err
 				}
 				signed := entry.Signed{Request: body, Queue: q, Signer: r.Signer, Digest: r.Entry.Digest}
-				if tx.Bucket(bucketAside(q)).Get(r.Entry.Digest) != nil {
+				if tx.Bucket(bucketAside(q)).Get(signedDigest(r)) != nil {
 					s.asideOf(signed, 1)
 					return nil
 				}
@@ -221,12 +221,7 @@ func (s *store) admit(raw []byte, q entry.Signed, l limits) (r entry.Record, exi
 			if err := r.Unmarshal(tx.Bucket(bucketLog(entry.Queue(at[0]))).Get(at[1:])); err != nil {
 				return err
 			}
-			var was entry.Request
-			if err := was.Unmarshal(r.Request); err != nil {
-				return err
-			}
-			// An intent's ID does not say under which mandate it was signed.
-			if !bytes.Equal(r.Entry.Digest, q.Digest) || q.Kind == entry.KindPlace && was.Place.MandateId != q.Request.Place.MandateId {
+			if !bytes.Equal(signedDigest(r), q.SignedDigest) {
 				return errConflict
 			}
 			existing = true
@@ -266,6 +261,7 @@ func (s *store) admit(raw []byte, q entry.Signed, l limits) (r entry.Record, exi
 			return err
 		}
 		receipt := s.receipt(r)
+		receipt.SignedDigest = q.SignedDigest
 		receipt.UnixMs, receipt.Received = r.Entry.UnixMs, &entry.Received{Entry: hash, Promise: promise}
 		if r.Received, err = s.signer.Receipt(receipt); err != nil {
 			return err
@@ -274,7 +270,7 @@ func (s *store) admit(raw []byte, q entry.Signed, l limits) (r entry.Record, exi
 			return err
 		}
 		// The queue may have brought it here from another gateway before.
-		if v := tx.Bucket(bucketOutcomes).Get(q.Digest); v != nil {
+		if v := tx.Bucket(bucketOutcomes).Get(q.SignedDigest); v != nil {
 			var o entry.Resolution
 			if err := o.Unmarshal(v); err != nil {
 				return err
@@ -426,10 +422,14 @@ func (s *store) stamp() int64 {
 	return now
 }
 
+// signedDigest is what outcomes and what stepped aside are found by. By the
+// intent's ID one order would get what became of another mandate's.
+func signedDigest(r entry.Record) []byte { return r.Received.Receipt.SignedDigest }
+
 func (s *store) receipt(r entry.Record) entry.Receipt {
 	return entry.Receipt{
 		ChainId: s.scope, Market: s.market, Queue: r.Entry.Queue, Sequence: r.Entry.Sequence,
-		Signer: r.Signer, RequestId: r.RequestId, Digest: r.Entry.Digest,
+		Signer: r.Signer, RequestId: r.RequestId, Digest: r.Entry.Digest, SignedDigest: signedDigest(r),
 	}
 }
 
@@ -468,7 +468,7 @@ func (s *store) find(key string) (progress, error) {
 			}
 			st.proof = &proof
 		}
-		if v := tx.Bucket(bucketOutcomes).Get(r.Entry.Digest); v != nil {
+		if v := tx.Bucket(bucketOutcomes).Get(signedDigest(r)); v != nil {
 			var o entry.Resolution
 			if err := o.Unmarshal(v); err != nil {
 				return err
@@ -480,7 +480,7 @@ func (s *store) find(key string) (progress, error) {
 				st.receipts = append(st.receipts, *o.SteppedAside)
 			}
 			st.outcome, st.receipts = &o.Outcome, append(st.receipts, *o.Receipt)
-		} else if v := tx.Bucket(bucketAside(r.Entry.Queue)).Get(r.Entry.Digest); v != nil {
+		} else if v := tx.Bucket(bucketAside(r.Entry.Queue)).Get(signedDigest(r)); v != nil {
 			var a entry.Aside
 			if err := a.Unmarshal(v); err != nil {
 				return err
@@ -643,7 +643,7 @@ func (s *store) own(tx *bolt.Tx, q entry.Signed) (*entry.Record, error) {
 		return nil, nil
 	}
 	var r entry.Record
-	if err := r.Unmarshal(tx.Bucket(bucketLog(entry.Queue(at[0]))).Get(at[1:])); err != nil || !bytes.Equal(r.Entry.Digest, q.Digest) {
+	if err := r.Unmarshal(tx.Bucket(bucketLog(entry.Queue(at[0]))).Get(at[1:])); err != nil || !bytes.Equal(signedDigest(r), q.SignedDigest) {
 		return nil, err
 	}
 	return &r, nil
@@ -666,8 +666,8 @@ func (s *store) stepAside(q entry.Queue, r resolved, p passing) error {
 	err := s.db.Update(func(tx *bolt.Tx) error {
 		added, own, unrecorded = false, false, 0
 		b := tx.Bucket(bucketAside(q))
-		a := entry.Aside{Position: r.position, Body: r.body, Digest: r.signed.Digest}
-		if was := b.Get(r.signed.Digest); was != nil {
+		a := entry.Aside{Position: r.position, Body: r.body, Digest: r.signed.SignedDigest}
+		if was := b.Get(r.signed.SignedDigest); was != nil {
 			if err := a.Unmarshal(was); err != nil {
 				return err
 			}
@@ -696,7 +696,7 @@ func (s *store) stepAside(q entry.Queue, r resolved, p passing) error {
 				return err
 			}
 		}
-		return put(b, r.signed.Digest, &a)
+		return put(b, r.signed.SignedDigest, &a)
 	})
 	if err != nil {
 		return err
@@ -764,10 +764,10 @@ func (s *store) resolve(q entry.Queue, done []resolved, position uint64, landed 
 		free, unrecorded = nil, 0
 		outcomes, asides := tx.Bucket(bucketOutcomes), tx.Bucket(bucketAside(q))
 		for _, d := range done {
-			if d.signed == nil || outcomes.Get(d.signed.Digest) != nil {
+			if d.signed == nil || outcomes.Get(d.signed.SignedDigest) != nil {
 				continue
 			}
-			waited := asides.Get(d.signed.Digest)
+			waited := asides.Get(d.signed.SignedDigest)
 			var a entry.Aside
 			if waited != nil {
 				if err := a.Unmarshal(waited); err != nil {
@@ -779,7 +779,7 @@ func (s *store) resolve(q entry.Queue, done []resolved, position uint64, landed 
 				if d.outcome.State != entry.State_STATE_REFUSED && d.outcome.RefusedTxHash == "" {
 					d.outcome.RefusedTxHash = a.RefusedTxHash
 				}
-				if err := asides.Delete(d.signed.Digest); err != nil {
+				if err := asides.Delete(d.signed.SignedDigest); err != nil {
 					return err
 				}
 			}
@@ -788,7 +788,7 @@ func (s *store) resolve(q entry.Queue, done []resolved, position uint64, landed 
 				return err
 			}
 			if r == nil {
-				if err := put(outcomes, d.signed.Digest, &entry.Resolution{Outcome: d.outcome}); err != nil {
+				if err := put(outcomes, d.signed.SignedDigest, &entry.Resolution{Outcome: d.outcome}); err != nil {
 					return err
 				}
 				continue
@@ -831,7 +831,7 @@ func (s *store) friends(know func(string)) error {
 				if err := r.Unmarshal(v); err != nil {
 					return err
 				}
-				b := tx.Bucket(bucketOutcomes).Get(r.Entry.Digest)
+				b := tx.Bucket(bucketOutcomes).Get(signedDigest(r))
 				if b == nil {
 					return nil
 				}
@@ -860,10 +860,10 @@ func (s *store) resolution(tx *bolt.Tx, r entry.Record, o entry.Outcome, aside *
 	if err != nil {
 		return err
 	}
-	return put(tx.Bucket(bucketOutcomes), r.Entry.Digest, &entry.Resolution{Outcome: o, Receipt: &signed, SteppedAside: aside})
+	return put(tx.Bucket(bucketOutcomes), signedDigest(r), &entry.Resolution{Outcome: o, Receipt: &signed, SteppedAside: aside})
 }
 
-// outcome returns what is recorded for a digest, or nil.
+// outcome returns what is recorded for a signed digest, or nil.
 func (s *store) outcome(digest []byte) (o *entry.Outcome, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
 		v := tx.Bucket(bucketOutcomes).Get(digest)
@@ -905,7 +905,7 @@ func (s *store) oldest(q entry.Queue) (first *entry.Record, err error) {
 			if err := r.Unmarshal(v); err != nil {
 				return err
 			}
-			if outcomes.Get(r.Entry.Digest) == nil {
+			if outcomes.Get(signedDigest(r)) == nil {
 				first = &r
 				break
 			}

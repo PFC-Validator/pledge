@@ -153,7 +153,7 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		for _, r := range []entry.Receipt{
 			{UnixMs: first.UnixMs, Outcome: &entry.Outcome{State: entry.State_STATE_REFUSED, Height: c.committed(), TxHash: tx, Codespace: "sdk", Code: 11}},
 		} {
-			r.ChainId, r.Market, r.Queue, r.Sequence, r.Signer, r.RequestId, r.Digest = chainID, venue, q.Queue, 9, q.Signer, q.ID, q.Digest
+			r.ChainId, r.Market, r.Queue, r.Sequence, r.Signer, r.RequestId, r.Digest, r.SignedDigest = chainID, venue, q.Queue, 9, q.Signer, q.ID, q.Digest, q.SignedDigest
 			s, err := liar.Receipt(r)
 			require.NoError(t, err)
 			b, err := s.Marshal()

@@ -505,6 +505,52 @@ func TestDelegatedOrderNamesItsMandate(t *testing.T) {
 	require.NoError(t, err)
 	_, _, err = s.admit(encodeRequest(t, two.Request), two, most)
 	require.ErrorIs(t, err, errConflict)
+
+	// What became of one says nothing about the principal's own signature for
+	// the same intent, though both have its ID.
+	require.NoError(t, s.resolve(one.Queue, []resolved{{position: 1, signed: &one, outcome: entry.Outcome{State: entry.State_STATE_ACCEPTED, Height: 5, TxHash: "AB"}}}, 1, false))
+	raw := encodeRequest(t, q)
+	direct, err := g.rules().Check(raw)
+	require.NoError(t, err)
+	require.Equal(t, one.Digest, direct.Digest)
+	_, _, err = s.admit(raw, direct, most)
+	require.NoError(t, err)
+	st, err := s.find(direct.Key())
+	require.NoError(t, err)
+	require.Nil(t, st.outcome)
+	st, err = s.find(one.Key())
+	require.NoError(t, err)
+	require.Len(t, st.receipts, 2)
+	for _, r := range st.receipts {
+		require.NoError(t, one.Matches(r.Receipt))
+		require.Error(t, two.Matches(r.Receipt))
+	}
+}
+
+// TestReceiptsAreForOneMandate shows an honest gateway's receipts with the same
+// order as the client signed it under a mandate.
+func TestReceiptsAreForOneMandate(t *testing.T) {
+	c := newChain(t)
+	g := newOperated(c, "gateway-a", relays)
+	g.start()
+	sent := c.orders(order{who: alice, side: 1, lots: 1, price: 10})[0]
+	var q entry.Request
+	require.NoError(t, q.Unmarshal(sent))
+	b, err := (agents.DelegatedIntent{MandateId: "m-1", Doc: q.Place.Doc}).SigningBytes()
+	require.NoError(t, err)
+	q.Place.MandateId, q.Place.Signature = "m-1", sign(t, alice, b)
+	g.accept(sent)
+	g.blocksTo(c, "accepted", 20, sent)
+	other := kept{Request: encodeRequest(t, q)}
+	for _, r := range g.status(sent).Receipts {
+		other.Receipts = append(other.Receipts, r.Bytes)
+	}
+	require.Len(t, other.Receipts, 2)
+	found := g.auditOf([]kept{other}, logOf("http://"+g.listen))
+	require.Equal(t, []string{foundAltered, foundAltered}, kinds(found)[:2])
+	for _, f := range found {
+		require.False(t, f.Proof, "%v", f)
+	}
 }
 
 // TestNobodyFillsAQueue has many signers that each take what they can.

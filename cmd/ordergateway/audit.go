@@ -694,7 +694,7 @@ func (a auditor) carries(tx result, hash string, q entry.Signed) bool {
 // mandate, and a signature for it that the chain takes. The signature's own
 // bytes can differ, because a client can sign twice.
 func (a auditor) same(q entry.Signed, p entry.Place) bool {
-	if q.Kind != entry.KindPlace || p.MandateId != q.Request.Place.MandateId {
+	if q.Kind != entry.KindPlace {
 		return false
 	}
 	raw, err := (&entry.Request{Place: &p}).Marshal()
@@ -702,7 +702,7 @@ func (a auditor) same(q entry.Signed, p entry.Place) bool {
 		return false
 	}
 	got, err := a.rules.Check(raw)
-	return err == nil && got.Signer == q.Signer && bytes.Equal(got.Digest, q.Digest)
+	return err == nil && got.Signer == q.Signer && bytes.Equal(got.SignedDigest, q.SignedDigest)
 }
 
 // relayAtFault reports a failure that says nothing about the request: the

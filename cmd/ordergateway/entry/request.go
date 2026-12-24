@@ -62,13 +62,16 @@ type Rules struct {
 
 // Signed is what a checked request says, and who said it.
 type Signed struct {
-	Request  Request
-	Queue    Queue
-	Kind     string
-	Signer   string
-	ID       string
-	Digest   []byte
-	Deadline pledgeway.Deadline
+	Request Request
+	Queue   Queue
+	Kind    string
+	Signer  string
+	ID      string
+	Digest  []byte
+	// SignedDigest is the SHA-256 of all that the signature is over. Two orders
+	// that differ in the mandate only have one Digest.
+	SignedDigest []byte
+	Deadline     pledgeway.Deadline
 	// Sequence is the account sequence that a cancel uses up.
 	Sequence uint64
 	// Order is the order a cancel is about.
@@ -76,7 +79,8 @@ type Signed struct {
 	// Latest is the last block that the signer accepts, or zero.
 	Latest int64
 
-	key []byte
+	key           []byte
+	chain, market string
 }
 
 // Key is what a request is found by. A signer uses each key for one request.
@@ -107,6 +111,7 @@ func (r Rules) Check(raw []byte) (Signed, error) {
 	default:
 		return Signed{}, errors.New("a request has exactly one of place, settle and cancel")
 	}
+	s.chain, s.market = r.ChainID, r.Market
 	if err != nil || q.Latest == nil {
 		return s, err
 	}
@@ -194,7 +199,7 @@ func (r Rules) place(q Request) (Signed, error) {
 		return Signed{}, fmt.Errorf("%s signed for %s without a mandate", who, p.Doc.Principal)
 	}
 	digest, err := hex.DecodeString(id)
-	return Signed{Request: q, Queue: queue, Kind: KindPlace, Signer: who, ID: p.Doc.Nonce, Digest: digest, Deadline: p.Doc.Deadline, key: p.PublicKey}, err
+	return Signed{Request: q, Queue: queue, Kind: KindPlace, Signer: who, ID: p.Doc.Nonce, Digest: digest, SignedDigest: pledgeway.Hash(signed), Deadline: p.Doc.Deadline, key: p.PublicKey}, err
 }
 
 // terms reads the payload of an intent. A quote and an acceptance name no
@@ -272,7 +277,8 @@ func (r Rules) settle(q Request) (Signed, error) {
 	if !allowed {
 		return Signed{}, fmt.Errorf("%s is not a matcher of this venue", who)
 	}
-	return Signed{Request: q, Queue: queue, Kind: KindSettle, Signer: who, ID: t.Id, Digest: pledgeway.Hash(signed), Deadline: t.Deadline, key: q.Settle.PublicKey}, nil
+	digest := pledgeway.Hash(signed)
+	return Signed{Request: q, Queue: queue, Kind: KindSettle, Signer: who, ID: t.Id, Digest: digest, SignedDigest: digest, Deadline: t.Deadline, key: q.Settle.PublicKey}, nil
 }
 
 func (r Rules) cancel(q Request) (Signed, error) {
@@ -327,7 +333,7 @@ func (r Rules) cancel(q Request) (Signed, error) {
 	}
 	digest := pledgeway.Hash(q.Cancel.Tx)
 	return Signed{
-		Request: q, Queue: Queue_QUEUE_CANCEL, Kind: KindCancel, Signer: who, ID: hex.EncodeToString(digest), Digest: digest,
+		Request: q, Queue: Queue_QUEUE_CANCEL, Kind: KindCancel, Signer: who, ID: hex.EncodeToString(digest), Digest: digest, SignedDigest: pledgeway.Hash(signed),
 		Deadline: pledgeway.Deadline{Height: int64(body.TimeoutHeight)}, Sequence: info.Sequence, Order: m.OrderId, key: key.Key,
 	}, nil
 }

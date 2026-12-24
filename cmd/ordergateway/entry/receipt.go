@@ -97,7 +97,7 @@ func (s KeySet) VerifyReceipt(r SignedReceipt) error {
 			set++
 		}
 	}
-	if r.Receipt.Version != ReceiptVersion || set != 1 || len(r.Receipt.Digest) != sha256.Size || r.Receipt.Sequence == 0 {
+	if r.Receipt.Version != ReceiptVersion || set != 1 || len(r.Receipt.Digest) != sha256.Size || len(r.Receipt.SignedDigest) != sha256.Size || r.Receipt.Sequence == 0 {
 		return errors.New("the receipt has a wrong form")
 	}
 	return s.verify(r.Receipt.Gateway, r.Receipt.KeyId, r.Receipt.UnixMs, pledgeway.OrderReceiptDomain, &r.Receipt, r.Signature)
@@ -177,9 +177,10 @@ func (r Receipt) Promise() *Promise {
 	return nil
 }
 
-// Matches checks a receipt against the request that a client signed.
+// Matches checks a receipt against the request that a client signed. It
+// compares all that a proof is about, so that the gateway signed each part.
 func (s Signed) Matches(r Receipt) error {
-	if r.Queue != s.Queue || r.Signer != s.Signer || r.RequestId != s.ID || !bytes.Equal(r.Digest, s.Digest) {
+	if r.ChainId != s.chain || r.Market != s.market || r.Queue != s.Queue || r.Signer != s.Signer || r.RequestId != s.ID || !bytes.Equal(r.Digest, s.Digest) || !bytes.Equal(r.SignedDigest, s.SignedDigest) {
 		return errors.New("the receipt is for another request")
 	}
 	return nil
@@ -191,7 +192,7 @@ func Contradicts(a, b Receipt) bool {
 	if a.Gateway != b.Gateway || a.ChainId != b.ChainId || a.Market != b.Market || a.Queue != b.Queue {
 		return false
 	}
-	request := a.Signer == b.Signer && a.RequestId == b.RequestId && bytes.Equal(a.Digest, b.Digest)
+	request := a.Signer == b.Signer && a.RequestId == b.RequestId && bytes.Equal(a.Digest, b.Digest) && bytes.Equal(a.SignedDigest, b.SignedDigest)
 	switch {
 	case a.Sequence != b.Sequence:
 		return request

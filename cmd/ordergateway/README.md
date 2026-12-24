@@ -47,6 +47,18 @@ must never be convicted, so only three things are proof:
 - **A malformed promise:** it ends before it starts, starts after the receipt was
   made, or is later than its own `latest`.
 
+A receipt counts only for the exact request that it was given for. It has the
+digest of all that the client signed (`signed_digest`), because the ID of an order
+does not say under which mandate it was signed. Each proof compares only what the
+gateway signed with other things that it signed, or with bytes of a block:
+
+| Proof | Signed by the gateway | Compared with |
+| --- | --- | --- |
+| Altered order | Chain, market, queue, signer, both digests, and the outcome's transaction hash | The transaction's bytes in the block: the signer, and the order with its mandate, the settlement's quote and acceptance, or the whole cancel |
+| Conflict | Gateway, chain, market, queue, position, signer, request ID, both digests, and what the receipt says | The same fields of another receipt |
+| Conflict with the log | The receipt's position and the hash of its log entry | The entry at that position, whose hash leads to a signed head |
+| Malformed promise | The promise's heights, its `latest`, and the time of the receipt | Each other, and the time in the block's header |
+
 A record signed in the millisecond in which a key's window begins or ends proves
 nothing, because either key can have signed then.
 

@@ -301,7 +301,7 @@ func (d *drain) front(ctx context.Context, head clock) (progress bool, err error
 			return false, err
 		}
 		if open {
-			away, err := d.store.isAside(d.queue, r.signed.Digest)
+			away, err := d.store.isAside(d.queue, r.signed.SignedDigest)
 			if err != nil {
 				return false, err
 			}
@@ -602,7 +602,7 @@ func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error
 	})
 	for _, r := range due[:min(len(due), asideTries)] {
 		progress, err := d.attend(ctx, head, r, recorded[r.position])
-		if err != nil || progress || !d.tries[string(r.signed.Digest)].next.After(d.now()) {
+		if err != nil || progress || !d.tries[string(r.signed.SignedDigest)].next.After(d.now()) {
 			return progress, err
 		}
 	}
@@ -613,7 +613,7 @@ func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error
 // something. Without a transaction left for this block it has its turn again at
 // once.
 func (d *drain) attend(ctx context.Context, head clock, r resolved, recorded bool) (progress bool, err error) {
-	key := string(r.signed.Digest)
+	key := string(r.signed.SignedDigest)
 	if d.tries[key] == nil {
 		d.tries[key] = new(attempt)
 	}
@@ -665,7 +665,7 @@ func (d *drain) look(ctx context.Context, head clock, i item) (r resolved, open 
 		return r, false, nil
 	}
 	r.signed = &q
-	if o, err := d.store.outcome(q.Digest); err != nil || o != nil {
+	if o, err := d.store.outcome(q.SignedDigest); err != nil || o != nil {
 		if o != nil {
 			r.outcome = *o
 		}
@@ -904,7 +904,7 @@ func (d *drain) land(ctx context.Context, f *entry.Flight) (bool, error) {
 func (d *drain) done(f *entry.Flight, sent []resolved) error {
 	for _, r := range sent {
 		d.note(*r.signed, "")
-		delete(d.tries, string(r.signed.Digest))
+		delete(d.tries, string(r.signed.SignedDigest))
 	}
 	position := f.Last
 	if f.Aside {
@@ -940,7 +940,7 @@ func (d *drain) carried(ctx context.Context, f *entry.Flight) (sent []resolved, 
 		if err != nil {
 			return nil, fmt.Errorf("position %d changed: %w", i.position, err)
 		}
-		if !left[string(q.Digest)] {
+		if !left[string(q.SignedDigest)] {
 			sent = append(sent, resolved{position: i.position, body: i.body, signed: &q})
 		}
 	}
@@ -1101,7 +1101,7 @@ func (d *drain) round() []*openCancel {
 
 func (d *drain) cancel(ctx context.Context, head clock, c *openCancel, paused bool) (ended bool, err error) {
 	q := *c.signed
-	if o, err := d.store.outcome(q.Digest); err != nil || o != nil {
+	if o, err := d.store.outcome(q.SignedDigest); err != nil || o != nil {
 		return o != nil, err
 	}
 	hash := hashOf(q.Request.Cancel.Tx)

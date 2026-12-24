@@ -262,7 +262,7 @@ func (s *server) check(ctx context.Context, q entry.Signed) (code int, err error
 		}
 	}
 	// The queue may have brought it here from another gateway before.
-	if o, err := s.store.outcome(q.Digest); err != nil || o != nil {
+	if o, err := s.store.outcome(q.SignedDigest); err != nil || o != nil {
 		if err != nil {
 			log.Print(err)
 			return http.StatusServiceUnavailable, errors.New("the gateway cannot answer now")

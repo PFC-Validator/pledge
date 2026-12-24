@@ -141,6 +141,8 @@ func TestADelegateSignsTheMandate(t *testing.T) {
 	q, err := rules.Check(encode(t, &entry.Request{Place: &p}))
 	require.NoError(t, err)
 	require.Equal(t, address(bob), q.Signer)
+	require.Equal(t, pledgeway.Hash(signed), q.SignedDigest)
+	require.NotEqual(t, q.Digest, q.SignedDigest)
 	p.MandateId = "mandate-2"
 	_, err = rules.Check(encode(t, &entry.Request{Place: &p}))
 	require.Error(t, err)
@@ -164,7 +166,7 @@ func TestReceiptsAreTheGateways(t *testing.T) {
 	set := entry.KeySet{Gateway: "gateway-a", Keys: []entry.Key{oldKey, nowKey}}
 	require.NoError(t, set.Validate())
 	require.True(t, set.Rotates(1_000) && set.Rotates(900) && !set.Rotates(950))
-	receipt := entry.Receipt{ChainId: chainID, Market: venue, Queue: q.Queue, Sequence: 4, Signer: q.Signer, RequestId: q.ID, Digest: q.Digest, UnixMs: 950, Received: &entry.Received{Entry: pledgeway.Hash([]byte("e"))}}
+	receipt := entry.Receipt{ChainId: chainID, Market: venue, Queue: q.Queue, Sequence: 4, Signer: q.Signer, RequestId: q.ID, Digest: q.Digest, SignedDigest: q.SignedDigest, UnixMs: 950, Received: &entry.Received{Entry: pledgeway.Hash([]byte("e"))}}
 	for _, s := range []entry.Signer{old, now} {
 		signed, err := s.Receipt(receipt)
 		require.NoError(t, err)
@@ -180,6 +182,24 @@ func TestReceiptsAreTheGateways(t *testing.T) {
 			}
 		}
 	}
+	for name, change := range map[string]func(*entry.Receipt){
+		"chain":     func(r *entry.Receipt) { r.ChainId = "other-1" },
+		"market":    func(r *entry.Receipt) { r.Market = "desk/other" },
+		"queue":     func(r *entry.Receipt) { r.Queue = entry.Queue_QUEUE_TRADE },
+		"signer":    func(r *entry.Receipt) { r.Signer = address(bob) },
+		"request":   func(r *entry.Receipt) { r.RequestId = "n-2" },
+		"digest":    func(r *entry.Receipt) { r.Digest = pledgeway.Hash([]byte("d")) },
+		"signature": func(r *entry.Receipt) { r.SignedDigest = pledgeway.Hash([]byte("d")) },
+	} {
+		other := receipt
+		change(&other)
+		require.Error(t, q.Matches(other), name)
+	}
+	short := receipt
+	short.SignedDigest = nil
+	bare, err := now.Receipt(short)
+	require.NoError(t, err)
+	require.ErrorContains(t, set.VerifyReceipt(bare), "wrong form")
 	// Outside their windows the keys say nothing.
 	receipt.UnixMs = 1_001
 	late, err := old.Receipt(receipt)
@@ -200,6 +220,7 @@ func TestContradictions(t *testing.T) {
 	for name, change := range map[string]func(*entry.Receipt){
 		"two positions for a request": func(r *entry.Receipt) { r.Sequence = 5 },
 		"two requests at a position":  func(r *entry.Receipt) { r.Digest = []byte{9} },
+		"two mandates at a position":  func(r *entry.Receipt) { r.SignedDigest = []byte{9} },
 		"two logs":                    func(r *entry.Receipt) { r.Received = &entry.Received{Entry: []byte{3}} },
 	} {
 		other := base
