@@ -41,6 +41,7 @@ func TestGenesisRefusesWhatCannotBe(t *testing.T) {
 		"too many reveals":      func(g *types.GenesisState) { g.Rounds[0].Reveals = 3 },
 		"uncounted load":        func(g *types.GenesisState) { g.Rounds[0].LoadedBuys = 0 },
 		"batch without load":    func(g *types.GenesisState) { g.Rounds[0].Batch, g.Rounds[0].LoadedHeight = 1, 0 },
+		"load without orders":   func(g *types.GenesisState) { g.Rounds[0].LastSequence = 0 },
 		"price without load":    func(g *types.GenesisState) { g.Rounds[0].Price, g.Rounds[0].LoadedHeight = 1, 0 },
 		"batches without price": func(g *types.GenesisState) { g.Rounds[0].Batches = 1 },
 		"batch without batches": func(g *types.GenesisState) { g.Rounds[0].Batch, g.Rounds[0].Price = 1, 1 },

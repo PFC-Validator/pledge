@@ -105,7 +105,8 @@ func (g GenesisState) Validate() error {
 func (r Round) validate() error {
 	switch {
 	case r.Number == 0 || r.Number > maxRound || r.Commitments == 0 || r.Removed > r.Commitments || CheckHash(r.SetDigest) != nil,
-		r.Reveals > r.Commitments || r.LoadedHeight < 0 || r.LoadedHeight == 0 && (r.Price > 0 || r.Search != nil),
+		r.Reveals > r.Commitments || r.LoadedHeight < 0 || r.LoadedHeight == 0 && (r.Price > 0 || r.Search != nil || r.LastSequence > 0),
+		r.LoadedHeight > 0 && r.LoadedBuys+r.LoadedSells > 0 && r.LastSequence == 0,
 		r.Price > marketexecution.MaxPrice || r.Price > 0 && r.Search != nil || r.Price == 0 && r.Batches > 0 || r.Batches == 0 && r.Batch > 0 || r.Batches > r.Batch && r.Batch > 0,
 		uint64(r.LoadedBuys)+uint64(r.LoadedSells)+r.Dropped > r.Reveals:
 		return invalid("round %d of %s is not in a possible state", r.Number, r.Market)

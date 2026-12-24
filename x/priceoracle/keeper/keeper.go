@@ -29,6 +29,9 @@ type Keeper struct {
 	Feeds  collections.Map[string, types.Feed]
 	// Prices is keyed by feed and the height that accepted the price.
 	Prices collections.Map[collections.Pair[string, int64], types.Price]
+	// Held has the last block that may hide a newer price, for each feed. It has
+	// a meaning only in that block, so an export leaves it out.
+	Held collections.Map[string, int64]
 }
 
 // NewKeeper returns a keeper that abstains until SetObservations is called.
@@ -41,6 +44,7 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, authority 
 		Feeds:     collections.NewMap(sb, types.FeedsKey, "feeds", collections.StringKey, codec.CollValue[types.Feed](cdc)),
 		Prices: collections.NewMap(sb, types.PricesKey, "prices",
 			collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.Price](cdc)),
+		Held: collections.NewMap(sb, types.HeldKey, "held", collections.StringKey, collections.Int64Value),
 	}
 	schema, err := sb.Build()
 	if err != nil {
@@ -94,6 +98,15 @@ func (k *Keeper) priceAt(ctx sdk.Context, id string, height, blockTime int64) (t
 	state := feed.StateAt(price, height, blockTime)
 	if state == none {
 		price = types.Price{}
+	}
+	if state == types.PriceState_PRICE_STATE_FRESH {
+		held, err := k.Held.Get(ctx, id)
+		if err != nil && !errors.Is(err, collections.ErrNotFound) {
+			return types.Price{}, none, err
+		}
+		if err == nil && held == height {
+			state = types.PriceState_PRICE_STATE_STALE
+		}
 	}
 	return price, state, nil
 }

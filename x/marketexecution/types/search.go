@@ -1,6 +1,6 @@
 package types
 
-import "math"
+import "slices"
 
 // UsedUp reports whether a match of so many lots took all of a side. The bounds
 // of an order keep the sum from overflowing.
@@ -44,9 +44,27 @@ func (s *PriceSearch) Step(bids, asks []Entry) (r SearchStep) {
 	return r
 }
 
-// Skip goes past an order without trading it.
-func (p *SearchPosition) Skip(rank, sequence uint64) {
-	*p = SearchPosition{rank, sequence, math.MaxUint64}
+// Decisive lists the orders that the next step rests on. If rule 3 leaves an
+// order out, that is out, and the list has those that leave nothing for it.
+// Otherwise it has all that trade, and the first on each side that do not,
+// because their limits bound the price.
+func (s *PriceSearch) Decisive(bids, asks []Entry) (orders []Entry, out string) {
+	c := cross(bids, asks)
+	switch c.unmet(bids, asks) {
+	case Side_SIDE_BUY:
+		return slices.Concat(bids[:c.bids-1], asks[:c.asks]), bids[c.bids-1].ID
+	case Side_SIDE_SELL:
+		return slices.Concat(bids[:c.bids], asks[:c.asks-1]), asks[c.asks-1].ID
+	}
+	if c.lots == 0 && s.Bid == 0 {
+		return nil, ""
+	}
+	return slices.Concat(withRest(bids, c.bids, c.bidPart), withRest(asks, c.asks, c.askPart)), ""
+}
+
+// withRest is the first n orders of a side and the first that rest gives.
+func withRest(side []Entry, n int, part uint64) []Entry {
+	return side[:len(side)-max(len(rest(side, n, part))-1, 0)]
 }
 
 // Validate checks a search's form.

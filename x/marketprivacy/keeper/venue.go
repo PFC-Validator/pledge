@@ -43,6 +43,21 @@ func (k *Keeper) checkVenue(ctx sdk.Context, v types.Venue) error {
 	return nil
 }
 
+// checkTime requires a settle phase in which a round full of orders can be
+// settled with the limits of today. It is not asked of exported venues, because
+// the limits can have changed since.
+func (k *Keeper) checkTime(ctx sdk.Context, v types.Venue, p types.Params) error {
+	orders, err := k.execution.MaxBatchOrders(ctx)
+	if err != nil {
+		return err
+	}
+	if least := v.Terms.LeastSettleBlocks(p.MaxStep, orders); v.Terms.SettleBlocks < least {
+		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "after %d blocks full of reveals a round can take %d blocks to settle, and settle_blocks is %d",
+			v.Terms.RevealBlocks, least, v.Terms.SettleBlocks)
+	}
+	return nil
+}
+
 // RegisterVenue seals a market for good. The same request again changes
 // nothing.
 func (k *Keeper) RegisterVenue(ctx sdk.Context, msg *types.MsgRegisterVenue) error {
@@ -65,6 +80,9 @@ func (k *Keeper) RegisterVenue(ctx sdk.Context, msg *types.MsgRegisterVenue) err
 	if err := k.checkVenue(ctx, v); err != nil {
 		return err
 	}
+	if err := k.checkTime(ctx, v, params); err != nil {
+		return err
+	}
 	// An order that came in the open would sit in the book next to sealed ones.
 	if m, err := k.execution.Market(ctx, v.Market); err != nil {
 		return err
@@ -85,6 +103,15 @@ func (k *Keeper) SetVenueActive(ctx sdk.Context, msg *types.MsgSetVenueActive) e
 	v, err := k.venue(ctx, msg.Market)
 	if err != nil {
 		return err
+	}
+	if msg.Active {
+		params, err := k.Params.Get(ctx)
+		if err != nil {
+			return err
+		}
+		if err := k.checkTime(ctx, v, params); err != nil {
+			return err
+		}
 	}
 	v.Active = msg.Active
 	if v.Active && v.StartHeight == 0 {

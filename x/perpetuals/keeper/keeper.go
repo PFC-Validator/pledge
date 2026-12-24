@@ -68,11 +68,8 @@ type Keeper struct {
 	CancelMarks collections.Map[pairKey, types.CancelMark]
 	// Due lists the markets that the start of a block has to look at, by time,
 	// and DueTimes has each one's time.
-	Due      collections.KeySet[dueKey]
-	DueTimes collections.Map[string, int64]
-	// BlockWork counts this block's liquidations of each market, under an empty
-	// name, and of each position.
-	BlockWork  collections.Map[pairKey, uint64]
+	Due        collections.KeySet[dueKey]
+	DueTimes   collections.Map[string, int64]
 	Operations pledgeway.Operations
 }
 
@@ -103,7 +100,6 @@ func NewKeeper(
 		CancelMarks:  collections.NewMap(sb, types.CancelMarksKey, "cancel_marks", pair, codec.CollValue[types.CancelMark](cdc)),
 		Due:          collections.NewKeySet(sb, types.DueKey, "due", due),
 		DueTimes:     collections.NewMap(sb, types.DueTimesKey, "due_times", str, collections.Int64Value),
-		BlockWork:    collections.NewMap(sb, types.BlockWorkKey, "block_work", pair, collections.Uint64Value),
 		Operations:   pledgeway.NewOperations(sb, types.OperationsKey, cdc),
 	}
 	schema, err := sb.Build()

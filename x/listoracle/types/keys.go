@@ -18,6 +18,7 @@ var (
 	IndexesKey     = collections.NewPrefix(4)
 	CheckpointsKey = collections.NewPrefix(5)
 	LoadsKey       = collections.NewPrefix(6)
+	HeldKey        = collections.NewPrefix(7)
 )
 
 // WalletKey names a wallet in the store.

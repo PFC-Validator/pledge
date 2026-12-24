@@ -217,7 +217,9 @@ enum Coverage {
   // the source's current version, or that a newer publication is known and not
   // stored completely. A wallet without a match may be on it.
   COVERAGE_PARTIAL = 2;
-  // COVERAGE_STALE means that the last confirmation is too old.
+  // COVERAGE_STALE means that the last confirmation is too old, or that this
+  // block leaves out so many votes that validators may have reported something
+  // newer. The latter is known only for the last such block.
   COVERAGE_STALE = 3;
   // COVERAGE_COMPLETE means that the list was confirmed recently.
   COVERAGE_COMPLETE = 4;

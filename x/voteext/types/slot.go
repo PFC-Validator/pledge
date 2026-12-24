@@ -18,7 +18,8 @@ type Slot interface {
 	// may use what a background reader has already cached. It must not wait
 	// for anything, and it must not read a clock.
 	Extend(ctx sdk.Context) ([]byte, error)
-	// Apply uses the data that validators signed at the previous height. The
+	// Apply uses the data that validators signed at the previous height. It also
+	// runs without votes when the proposer left them out. The
 	// data is untrusted: only its size and its signature were checked. Apply
 	// runs in every node, so it must be deterministic and use only the context
 	// and the votes. An error drops its writes and events, and the block goes
@@ -54,6 +55,9 @@ type Votes struct {
 	// TotalPower is the power of the whole validator set at that height,
 	// including validators that were absent or sent nothing.
 	TotalPower int64
+	// Unseen is the power of the validators whose extensions the block does not
+	// show, because they were absent or because the proposer left them out.
+	Unseen int64
 	// Votes has at most one entry for each validator, in the order of the
 	// validator set. Validators without data for the slot are left out.
 	Votes []Vote
@@ -70,3 +74,10 @@ type Vote struct {
 // Quorum reports whether power is more than two thirds of the total. CometBFT
 // keeps the total below an eighth of the int64 range, so this cannot overflow.
 func (v Votes) Quorum(power int64) bool { return power*3 > v.TotalPower*2 }
+
+// Possible reports whether more than two thirds may have said what validators
+// with this much power are seen to say, if every unseen one said it too. A
+// proposer that hides votes makes this true. So do validators that are offline,
+// when nearly two thirds of the power is seen to say it, and a block does not
+// show which of the two it was.
+func (v Votes) Possible(power int64) bool { return v.TotalPower == 0 || v.Quorum(power+v.Unseen) }

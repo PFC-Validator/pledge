@@ -50,8 +50,9 @@ func (c Config) Validate() error {
 	if c.FullMarginBps == 0 || c.FullMarginBps > c.MaintenanceMarginBps || c.MaintenanceMarginBps >= c.InitialMarginBps || c.InitialMarginBps > BasisPoints {
 		return invalid("the margins must ascend: 0 < full_margin_bps <= maintenance_margin_bps < initial_margin_bps <= %d", BasisPoints)
 	}
-	if c.CloseFactorBps == 0 || c.CloseFactorBps > BasisPoints || c.LiquidatorShareBps > BasisPoints {
-		return invalid("close_factor_bps must be 1 to %d and liquidator_share_bps at most that", BasisPoints)
+	// With less, too many sales in a row would be needed to save a position.
+	if c.CloseFactorBps < MinCloseFactorBps || c.CloseFactorBps > BasisPoints || c.LiquidatorShareBps > BasisPoints {
+		return invalid("close_factor_bps must be %d to %d and liquidator_share_bps at most that", MinCloseFactorBps, BasisPoints)
 	}
 	// Above it, closing a part always leaves the rest with a better margin. Below
 	// it nothing is saved by closing only a part.
@@ -71,8 +72,8 @@ func (c Config) Validate() error {
 	if c.MinPremiumLots > MaxLots {
 		return invalid("min_premium_lots must be at most 2^48")
 	}
-	if c.MaxOpenLots == 0 || c.MaxOpenLots > MaxLots || c.MaxPositionLots == 0 || c.MaxPositionLots > c.MaxOpenLots {
-		return invalid("max_position_lots must be positive and at most max_open_lots, and that at most 2^48")
+	if c.MaxOpenLots == 0 || c.MaxOpenLots > MaxLots || c.MaxPositionLots == 0 || c.MaxPositionLots > c.MaxOpenLots || c.MinPositionLots > c.MaxPositionLots {
+		return invalid("min_position_lots must be at most max_position_lots, that positive and at most max_open_lots, and that at most 2^48")
 	}
 	if !exact.NotNegative(c.MinInsurance) {
 		return invalid("min_insurance must be zero or more")

@@ -46,6 +46,11 @@ message Feed {
   bool simulated = 14;
   // shadow marks a price that is published for comparison only.
   bool shadow = 15;
+  // hidden_move_bps is how far, in hundredths of a percent, the votes that a
+  // block leaves out may at worst have moved the price. If it could be more,
+  // the price does not count in that block. Zero means 50, and the most is
+  // 1000.
+  uint32 hidden_move_bps = 16;
 }
 
 // PriceSlot is the price module's part of a vote extension.
@@ -99,6 +104,9 @@ enum PriceState {
   // feed's current version.
   PRICE_STATE_UNINITIALIZED = 1;
   PRICE_STATE_FRESH = 2;
+  // PRICE_STATE_STALE means that the price is too old, or that this block leaves
+  // out so many votes that they may have moved the price by more than
+  // hidden_move_bps. The latter is known only for the last such block.
   PRICE_STATE_STALE = 3;
 }
 

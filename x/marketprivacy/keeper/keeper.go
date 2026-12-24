@@ -35,11 +35,16 @@ type Intents interface {
 // Execution is the part of x/marketexecution that settles a round.
 type Execution interface {
 	Market(ctx sdk.Context, id string) (marketexecution.Market, error)
+	// MaxBatchOrders is how many orders of one side a batch takes.
+	MaxBatchOrders(ctx sdk.Context) (uint32, error)
 	// SearchPrice does one step of the search for the one price at which the
-	// whole book trades. Zero, once it is done, means that nothing does.
-	SearchPrice(ctx sdk.Context, market string, s *marketexecution.PriceSearch) (price uint64, done bool, err error)
+	// orders up to a sequence trade. It takes the money of every order that has
+	// a say in it. Zero, once it is done, means that nothing trades.
+	SearchPrice(ctx sdk.Context, executor, market string, newest uint64, s *marketexecution.PriceSearch) (price uint64, done bool, err error)
 	// SettleAt settles the next batch at that price.
-	SettleAt(ctx sdk.Context, executor, market string, price uint64) (marketexecutionkeeper.Settlement, error)
+	SettleAt(ctx sdk.Context, executor, market string, newest, price uint64) (marketexecutionkeeper.Settlement, error)
+	// EndCollected gives back what is left of the money of an order that paid.
+	EndCollected(ctx sdk.Context, id string) error
 }
 
 // ExecutionOf adapts the keeper of x/marketexecution.
@@ -50,6 +55,11 @@ type execution struct{ *marketexecutionkeeper.Keeper }
 func (e execution) Market(ctx sdk.Context, id string) (marketexecution.Market, error) {
 	m, err := e.Markets.Get(ctx, id)
 	return m, market.NotFound(err, "market", id)
+}
+
+func (e execution) MaxBatchOrders(ctx sdk.Context) (uint32, error) {
+	p, err := e.Params.Get(ctx)
+	return p.MaxBatchOrders, err
 }
 
 type (
@@ -157,10 +167,11 @@ func (g guard) Open(ctx sdk.Context, i intents.Intent) error {
 	return g.IntentHandler.Open(ctx, i)
 }
 
-// Closed keeps an order from being cancelled while its round is settled. The
-// price is found with the order in mind, and others could not trade at it if
-// the order was gone. The lock ends with the settlement, at the latest with
-// the round.
+// Closed keeps an order from being cancelled while its round is settled, so that
+// nobody waits for what the search shows before deciding. Nobody else depends on
+// that: an order that has not paid yet has no say in the price, and one that has
+// cannot be cancelled anyway. The lock ends with the settlement, at the latest
+// with the round.
 func (g guard) Closed(ctx sdk.Context, i intents.Intent) error {
 	if i.State == intents.IntentState_INTENT_STATE_CANCELLED {
 		if err := g.k.checkUnlocked(ctx, i); err != nil {

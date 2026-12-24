@@ -247,7 +247,7 @@ func TestFailedFillLeavesNothing(t *testing.T) {
 		_, err := f.msg.Liquidate(ctx, &types.MsgLiquidate{Liquidator: keep, OperationId: "nested", Market: mkt, Borrower: alice, MinRepay: n(0), MaxCollateral: n(0)})
 		return err
 	}
-	fails(pledgeway.ErrLimit)
+	fails(pledgeway.ErrInsufficient)
 	f.policy.Refuse[pledgeway.ChainScope] = pledgeway.ErrDenied
 	fails(pledgeway.ErrDenied)
 	delete(f.policy.Refuse, pledgeway.ChainScope)
@@ -462,61 +462,18 @@ func TestObservationsTripAndRecover(t *testing.T) {
 	f.Error(f.k.CheckInvariant(f.ctx))
 }
 
-func TestLiquidationsAreBoundedByBudgetAndBlock(t *testing.T) {
+func TestOnlyGovernanceSetsTheLimits(t *testing.T) {
 	f := setup(t)
-	g, _ := f.state()
-	p := g.Params
-	p.MaxBlockLiquidations = 1
+	p := types.DefaultParams()
+	p.MaxPageSize = 7
 	_, err := f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: owner, Params: p})
 	f.ErrorIs(err, pledgeway.ErrUnauthorized)
 	_, err = f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: gov, Params: p})
 	f.NoError(err)
-	f.loan(alice, mkt, 1_000, 60_000)
-	f.loan(bob, mkt, 1_000, 60_000)
-	f.bid("acme/q1", 0, 10_000_000)
-	f.advance(delay)
-	f.quote(65)
-	_, err = f.liquidate(alice, mkt)
-	f.NoError(err)
-	_, err = f.liquidate(bob, mkt)
-	f.ErrorIs(err, pledgeway.ErrLimit)
-	f.Equal([]string{types.ReasonThroughput}, pledgeway.Reasons(err))
-	f.blocks(1)
-	_, err = f.liquidate(bob, mkt)
-	f.NoError(err)
-	f.sound()
 }
 
-// A market that is out of liquidations for the block stops no other one.
-func TestMarketsDoNotShareThroughput(t *testing.T) {
-	f := setup(t)
-	f.open("acme/m2", "acme/q2", silver, 0)
-	g, _ := f.state()
-	p := g.Params
-	p.MaxBlockLiquidations = 1
-	_, err := f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: gov, Params: p})
-	f.NoError(err)
-	f.prices.Set(f.ctx, silver, usd, 100, 0)
-	for _, id := range []string{mkt, "acme/m2"} {
-		f.loan(alice, id, 1_000, 60_000)
-		f.loan(bob, id, 1_000, 60_000)
-	}
-	f.bid("acme/q1", 0, 10_000_000)
-	f.bid("acme/q2", 0, 10_000_000)
-	f.advance(delay)
-	f.quote(65)
-	f.prices.Set(f.ctx, silver, usd, 65, 0)
-	for _, id := range []string{mkt, "acme/m2"} {
-		_, err = f.liquidate(alice, id)
-		f.NoError(err)
-		_, err = f.liquidate(bob, id)
-		f.ErrorIs(err, pledgeway.ErrLimit)
-	}
-	f.sound()
-}
-
-// A borrower who sells a little of their own position takes one place of the
-// market's, and cannot keep a full sale away with it.
+// Small sales of a position have to grow, and never keep away one as large as
+// the market sells at once.
 func TestSmallSalesDoNotShieldAPosition(t *testing.T) {
 	f := setup(t)
 	f.loan(alice, mkt, 1_000, 60_000)
@@ -527,26 +484,19 @@ func TestSmallSalesDoNotShieldAPosition(t *testing.T) {
 		_, err := f.msg.Liquidate(f.ctx, &types.MsgLiquidate{Liquidator: alice, OperationId: f.op(), Market: mkt, Borrower: alice, MinRepay: n(0), MaxCollateral: n(most)})
 		return err
 	}
-	count := 0
+	f.NoError(sell(1))
 	for range 200 {
-		if sell(1) == nil {
-			count++
-		}
+		err := sell(1)
+		f.ErrorIs(err, pledgeway.ErrLimit)
+		f.Equal([]string{types.ReasonRepeated}, pledgeway.Reasons(err))
 	}
-	f.Equal(1, count)
-	f.Error(sell(1))
-	f.Equal(uint32(1), f.market(mkt).BlockPositions)
 	_, err := f.liquidate(alice, mkt)
 	f.NoError(err)
 	f.Greater(f.last(mkt).Repaid.Int64(), int64(29_000))
-	f.Equal(uint32(1), f.market(mkt).BlockPositions)
-	// A second full sale would repay less, so it waits for the next block.
+	// It is still too much at a lower price, in the same block.
 	f.quote(65)
 	f.restart()
-	_, err = f.liquidate(alice, mkt)
-	f.ErrorIs(err, pledgeway.ErrLimit)
-	f.Equal([]string{types.ReasonThroughput}, pledgeway.Reasons(err))
-	f.blocks(1)
+	f.ErrorIs(sell(1), pledgeway.ErrLimit)
 	_, err = f.liquidate(alice, mkt)
 	f.NoError(err)
 	f.sound()

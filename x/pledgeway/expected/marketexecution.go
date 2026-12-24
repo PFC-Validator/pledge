@@ -30,6 +30,8 @@ type OrderFunds interface {
 	// Release returns a reservation's remainder to its vault, for the vault's
 	// owner. The reservation's guard has to consent.
 	Release(ctx sdk.Context, msg *collateral.MsgRelease) (sdkmath.Int, error)
+	// Deposit puts back what an order did not spend, for the vault's owner.
+	Deposit(ctx sdk.Context, msg *collateral.MsgDeposit) (*collateral.MsgDepositResponse, error)
 }
 
 // OrderIntents is the part of x/intents that a settlement uses.

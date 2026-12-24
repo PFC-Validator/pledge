@@ -16,9 +16,29 @@ const (
 	HashSize = 32
 	// MinPhaseBlocks is the shortest commit or reveal phase, and
 	// MinSettleBlocks the shortest settle phase: orders that reach the book in
-	// one block trade in a later one.
+	// one block trade in a later one. LeastSettleBlocks asks for more.
 	MinPhaseBlocks  = 1
 	MinSettleBlocks = 2
+)
+
+// What the steps of a round cost, in gas as measured on the whole app and
+// rounded against the round. Only their proportions matter.
+const (
+	// revealGas is the least that a reveal uses. It leaves out the signature and
+	// the bytes of its transaction, some tens of thousands more. That margin is
+	// for traders whose orders are dear to settle, see CollectGas in
+	// x/marketexecution.
+	revealGas = 100_000
+	// orderGas loads one order, takes its money, trades it and gives back what is
+	// left.
+	orderGas = 460_000
+	// closeGas ends one order of an earlier round that is still open.
+	closeGas = 90_000
+	// loadGas and batchGas are what a step adds however few orders it handles:
+	// one that loads, and one that searches together with one that settles. Both
+	// include the step's transaction.
+	loadGas  = 70_000
+	batchGas = 300_000
 )
 
 var (

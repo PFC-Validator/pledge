@@ -24,8 +24,8 @@ const (
 var (
 	desk, alice, bob, carol, solver, gov = appstest.Desk, appstest.Alice, appstest.Bob, appstest.Carol, appstest.Solver, appstest.Gov
 
-	// A round is 10 blocks long.
-	terms = types.VenueTerms{CommitBlocks: 3, RevealBlocks: 3, SettleBlocks: 4, IntentType: appstest.OrderType, IntentVersion: 1}
+	// A round is 21 blocks long.
+	terms = types.VenueTerms{CommitBlocks: 3, RevealBlocks: 3, SettleBlocks: 15, IntentType: appstest.OrderType, IntentVersion: 1}
 )
 
 type fixture struct {
@@ -43,7 +43,7 @@ func newFixture(t testing.TB) *fixture {
 	require.NoError(t, f.register(desk.Addr, sealed, terms))
 	require.NoError(t, f.activate(gov, true))
 	f.Block()
-	require.Equal(t, types.Schedule{Round: 1, Phase: types.Phase_PHASE_COMMIT, RevealHeight: f.height() + 3, SettleHeight: f.height() + 6, EndHeight: f.height() + 10}, f.now())
+	require.Equal(t, types.Schedule{Round: 1, Phase: types.Phase_PHASE_COMMIT, RevealHeight: f.height() + 3, SettleHeight: f.height() + 6, EndHeight: f.height() + 21}, f.now())
 	return f
 }
 
@@ -162,6 +162,22 @@ func (f *fixture) trade(round uint64) types.Round {
 		r = f.mustAdvance(round)
 	}
 	return r
+}
+
+// sound requires that every coin comes back when no round does anything more, and
+// changes nothing.
+func (f *fixture) sound() {
+	f.Helper()
+	now := f.Ctx
+	defer func() { f.Ctx = now }()
+	f.Ctx, _ = now.CacheContext()
+	f.toNext()
+	for _, r := range must(f.Privacy.ExportGenesis(f.Ctx)).Rounds {
+		for f.round(r.Number).Removed < r.Commitments {
+			f.mustAdvance(r.Number)
+		}
+	}
+	f.Sound()
 }
 
 func (f *fixture) limitBatch(orders uint32) {

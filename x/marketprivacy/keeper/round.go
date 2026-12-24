@@ -294,7 +294,11 @@ func (k *Keeper) load(ctx sdk.Context, v types.Venue, r *types.Round, executor s
 			}
 		}
 	}
-	r.LoadedHeight = ctx.BlockHeight()
+	m, err := k.execution.Market(ctx, r.Market)
+	if err != nil {
+		return handled, err
+	}
+	r.LoadedHeight, r.LastSequence = ctx.BlockHeight(), m.LastSequence
 	return handled, nil
 }
 
@@ -331,14 +335,15 @@ func reason(err error) string {
 // settle does one bounded step of trading a loaded round. It first finds the one
 // price for the whole round, and then settles batch after batch at that price
 // until nothing is left that accepts it. The first batch comes with the last
-// step of the search, so that nobody can act on the price in between.
+// step of the search. Whatever happens to an order after it has paid, the price
+// stays.
 func (k *Keeper) settle(ctx sdk.Context, r *types.Round, executor string) (uint32, error) {
 	found := r.Price == 0
 	if found {
 		if r.Search == nil {
 			r.Search = &marketexecution.PriceSearch{}
 		}
-		price, done, err := k.execution.SearchPrice(ctx, r.Market, r.Search)
+		price, done, err := k.execution.SearchPrice(ctx, executor, r.Market, r.LastSequence, r.Search)
 		if err != nil || !done {
 			return 0, err
 		}
@@ -347,7 +352,7 @@ func (k *Keeper) settle(ctx sdk.Context, r *types.Round, executor string) (uint3
 		}
 		r.Search, r.Price = nil, price
 	}
-	res, err := k.execution.SettleAt(mark(ctx, r.Market), executor, r.Market, r.Price)
+	res, err := k.execution.SettleAt(mark(ctx, r.Market), executor, r.Market, r.LastSequence, r.Price)
 	if err != nil {
 		return 0, err
 	}
@@ -355,16 +360,14 @@ func (k *Keeper) settle(ctx sdk.Context, r *types.Round, executor string) (uint3
 		r.Batches++
 	}
 	switch {
-	case res.Failed && r.Batches == 0:
-		// The price was found with the order that failed.
-		r.Price = 0
 	case res.More:
 	case r.Batches > 0:
 		return uint32(len(res.Fills)), k.settled(ctx, r)
 	case found:
 		return 0, errorsmod.Wrapf(pledgeway.ErrState, "nothing in round %s can trade", roundName(*r))
 	default:
-		// The orders that made the price are gone, and nobody has traded at it.
+		// The fee has changed. All orders that made the price are gone, and
+		// nobody has traded at it.
 		r.Price = 0
 	}
 	return uint32(len(res.Fills) + len(res.Suspended)), nil
@@ -387,9 +390,9 @@ func (k *Keeper) settled(ctx sdk.Context, r *types.Round) error {
 	return nil
 }
 
-// close ends an order whose round is over, which frees what it still
-// reserves. If that fails, anyone can still expire the intent in x/intents,
-// and nothing here waits for it.
+// close ends an order whose round is over, which frees what it still reserves or
+// has paid. If that fails, anyone can still expire the intent in x/intents, the
+// principal can claim what was paid, and nothing here waits for it.
 func (k *Keeper) close(ctx sdk.Context, key entryKey) error {
 	v, err := k.Reveals.Get(ctx, key)
 	if err != nil {
@@ -399,6 +402,8 @@ func (k *Keeper) close(ctx sdk.Context, key entryKey) error {
 		return err
 	} else if i.IsOpen() {
 		_ = market.Atomic(ctx, func(ctx sdk.Context) error { return k.intents.Expire(ctx, i.Id) })
+	} else {
+		_ = k.execution.EndCollected(ctx, i.Id)
 	}
 	v.State = types.RevealState_REVEAL_STATE_CLOSED
 	return k.setReveal(ctx, v)

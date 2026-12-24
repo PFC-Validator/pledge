@@ -284,6 +284,9 @@ message MsgLiquidate {
   string order_id = 5;
   uint64 lots = 6;
   uint64 price = 7;
+  // With min_lots the sale is as large as the position and the order allow, from
+  // min_lots to lots. Then nobody can stop it by selling a few lots first.
+  uint64 min_lots = 8;
 }
 
 // MsgLiquidateResponse is the response to MsgLiquidate.

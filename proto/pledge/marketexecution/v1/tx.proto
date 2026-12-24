@@ -128,7 +128,8 @@ message MsgSettleQuoteResponse {
   bool existing = 2;
 }
 
-// MsgCancelOrder is signed by the principal.
+// MsgCancelOrder is signed by the principal. For an order that is closed it tries
+// again to hand out what is still held or owed.
 message MsgCancelOrder {
   option (cosmos.msg.v1.signer) = "principal";
   option (amino.name) = "marketexecution/MsgCancelOrder";

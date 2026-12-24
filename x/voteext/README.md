@@ -23,7 +23,8 @@ them, and the block's first step hands each module its slot.
 | A module fails or panics | Its writes are dropped, and the others go on |
 | Proposal with a changed, moved, repeated or replayed extension | The proposal is refused |
 | Proposal with a payload that validators did not agree on before | The proposal is refused |
-| Proposal without any extensions | Accepted and counted in `Query/Status` |
+| Proposal without any extensions | Accepted and counted in `Query/Status`. Lists and prices do not count in that block |
+| Proposal without some of them | Accepted. A list does not count in that block if those left out could make it out of date, nor a price if they could have moved it by more than the feed's `hidden_move_bps` |
 
 A malformed envelope is not refused, because that would refuse the precommit
 too. If a third of the validators ran one broken reader, the chain would stop.

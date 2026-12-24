@@ -42,7 +42,10 @@ message VenueTerms {
   uint64 commit_blocks = 1;
   // reveal_blocks is how long sealed orders can be revealed.
   uint64 reveal_blocks = 2;
-  // settle_blocks is how long the round can be matched and settled.
+  // settle_blocks is how long the round can be matched and settled. It has to be
+  // enough for a round whose reveal phase was full, about five times
+  // reveal_blocks. The exact number depends on max_step and on max_batch_orders of
+  // x/marketexecution.
   uint64 settle_blocks = 3;
   // intent_type and intent_version are the only intents the venue takes.
   string intent_type = 4;
@@ -90,6 +93,9 @@ message Round {
   uint64 price = 13;
   // batches counts the market's batches that traded for the round.
   uint64 batches = 14;
+  // last_sequence is that of the round's last order in the market. Later ones
+  // do not belong to the round.
+  uint64 last_sequence = 15;
 }
 
 // Commitment is a sealed order.

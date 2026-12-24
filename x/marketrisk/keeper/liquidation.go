@@ -19,33 +19,19 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway/market"
 )
 
-// work counts a liquidation that repays an amount, or that closes its
-// position. Each market has a number of positions for every block, so that no
-// market can use up another one's. A position counts once, however often it is
-// sold. To be sold again in the same block it has to repay more than all that
-// block repaid before. That lets a full sale follow one that somebody kept
-// small, and the doubling bounds how many there can be.
-func (k *Keeper) work(ctx sdk.Context, m *types.Market, p *types.Position, repaid sdkmath.Int, closes bool) error {
-	height := ctx.BlockHeight()
-	if p.LiquidatedHeight == height {
-		if !closes && repaid.LTE(p.BlockRepaid) {
-			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already repaid %s of the position, and another sale has to repay more", p.BlockRepaid), types.ReasonThroughput)
-		}
-		p.BlockRepaid = p.BlockRepaid.Add(repaid)
+// repeat decides whether a position can be sold once more in a block. A sale
+// that somebody kept small has to repay more than all that the block repaid
+// before, so that nobody sells a position in crumbs. One as large as the market
+// sells at once is never refused, so small ones cannot keep it away.
+func repeat(ctx sdk.Context, p *types.Position, repaid sdkmath.Int, whole bool) error {
+	if height := ctx.BlockHeight(); p.LiquidatedHeight != height {
+		p.LiquidatedHeight, p.BlockRepaid = height, repaid
 		return nil
 	}
-	params, err := k.Params.Get(ctx)
-	if err != nil {
-		return err
+	if !whole && repaid.LTE(p.BlockRepaid) {
+		return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already repaid %s of the position, and another partial sale has to repay more", p.BlockRepaid), types.ReasonRepeated)
 	}
-	if m.LiquidationHeight != height {
-		m.LiquidationHeight, m.BlockPositions = height, 0
-	}
-	if m.BlockPositions >= params.MaxBlockLiquidations {
-		return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already liquidated %d positions of market %s", m.BlockPositions, m.Id), types.ReasonThroughput)
-	}
-	m.BlockPositions++
-	p.LiquidatedHeight, p.BlockRepaid = height, repaid
+	p.BlockRepaid = p.BlockRepaid.Add(repaid)
 	return nil
 }
 
@@ -116,7 +102,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	case !full && !types.Improved(owed, left, p.Debt, p.Collateral):
 		return fail(errorsmod.Wrap(pledgeway.ErrInsufficient, "the sale would leave the position worse than it is"))
 	}
-	if err := k.work(ctx, &m, &p, l.Repaid, left.IsZero() || owed.IsZero()); err != nil {
+	if err := repeat(ctx, &p, l.Repaid, left.IsZero() || l.Repaid.GTE(target)); err != nil {
 		return fail(err)
 	}
 	if err := k.gate(ctx, m, types.ActionLiquidate, operation(msg.Liquidator, msg.OperationId), false, collateral(m, l.Seized)); err != nil {

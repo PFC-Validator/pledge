@@ -36,6 +36,8 @@ type queue struct {
 	// from is where a search left off, and last is where to read on from.
 	from types.SearchPosition
 	last *bookKey
+	// begun is the order that the search was in the middle of.
+	begun string
 	// entries can take part, unsettleable cannot be settled, and passed are
 	// those whose minimum the other side cannot meet.
 	entries              []types.Entry
@@ -50,13 +52,21 @@ type book struct {
 	most       int
 	// newest is the last sequence that takes part.
 	newest uint64
-	// price is what the batch trades at, when that is already decided.
+	// price is what the batch trades at, when that is already decided. Only
+	// collected orders take part then.
 	price uint64
+	// paid tells which entries are collected.
+	paid map[string]bool
+	// executor is set for a search. handled counts the orders that it took in or
+	// out, and unfinished tells that there are more.
+	executor   string
+	handled    int
+	unfinished bool
 }
 
 func (k *Keeper) newBook(ctx sdk.Context, newest uint64) (*book, error) {
 	p, err := k.Params.Get(ctx)
-	return &book{bids: queue{side: types.Side_SIDE_BUY}, asks: queue{side: types.Side_SIDE_SELL}, most: int(p.MaxBatchOrders), newest: newest}, err
+	return &book{bids: queue{side: types.Side_SIDE_BUY}, asks: queue{side: types.Side_SIDE_SELL}, most: int(p.MaxBatchOrders), newest: newest, paid: map[string]bool{}}, err
 }
 
 // cut reports whether a match of so many lots stopped because the batch had no
@@ -65,11 +75,14 @@ func (b *book) cut(lots uint64) bool {
 	return !b.bids.done && types.UsedUp(b.bids.entries, lots) || !b.asks.done && types.UsedUp(b.asks.entries, lots)
 }
 
-// accepts reports whether an order can trade at the batch's price.
+// accepts reports whether an order can trade at the batch's price. The orders
+// behind one that cannot, cannot either.
 func (b *book) accepts(o types.Order) bool {
 	switch {
 	case b.price == 0:
 		return true
+	case !o.Collected:
+		return false
 	case o.Terms.Side == types.Side_SIDE_BUY:
 		return o.Terms.Price >= b.price
 	default:
@@ -146,6 +159,7 @@ func (k *Keeper) fill(ctx sdk.Context, m types.Market, b *book, q *queue) error 
 				return false, nil
 			}
 			e.Lots -= q.from.Used
+			q.begun = id
 		}
 		q.read++
 		reason, err := k.unsettleable(ctx, m, o)
@@ -155,7 +169,8 @@ func (k *Keeper) fill(ctx sdk.Context, m types.Market, b *book, q *queue) error 
 		switch {
 		case reason == "":
 			q.entries = append(q.entries, e)
-		case len(q.unsettleable) < b.most:
+			b.paid[id] = o.Collected
+		case len(q.unsettleable) < b.most || b.executor != "":
 			q.unsettleable = append(q.unsettleable, removal{id, reason})
 		}
 		if len(q.entries) >= b.most {
@@ -322,7 +337,7 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, b *book, msg *type
 		return nil, err
 	}
 	// No order is to blame while a denom cannot be sent at all.
-	if err := k.bank.IsSendEnabledCoins(ctx, sdk.NewCoin(m.BaseDenom, m.Lot), sdk.NewCoin(m.QuoteDenom, m.Tick)); err != nil {
+	if err := k.checkDenoms(ctx, m); err != nil {
 		return nil, err
 	}
 	res := &types.MsgSettleBatchResponse{Batch: types.Batch{
@@ -364,10 +379,8 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, b *book, msg *type
 		}
 		failed = append(failed, removal{c.order, types.ReasonSettlementFails})
 		b.drop(c.order)
-		if failures++; failures >= params.MaxFailures || b.price > 0 {
-			// Enough to let the next call start behind them. A price that was
-			// found with an order in mind may not hold without it, so there the
-			// caller decides how to go on.
+		if failures++; failures >= params.MaxFailures {
+			// Enough to let the next call start behind them.
 			failure = nil
 			res.Batch.Number, res.Batch.Digest = 0, nil
 			break
@@ -391,6 +404,10 @@ func (k *Keeper) settleBatch(ctx sdk.Context, m types.Market, b *book, msg *type
 	return res, nil
 }
 
+func (k *Keeper) checkDenoms(ctx sdk.Context, m types.Market) error {
+	return k.bank.IsSendEnabledCoins(ctx, sdk.NewCoin(m.BaseDenom, m.Lot), sdk.NewCoin(m.QuoteDenom, m.Tick))
+}
+
 func (k *Keeper) suspend(ctx sdk.Context, r removal) error {
 	o, err := k.order(ctx, r.order)
 	if err != nil {
@@ -403,7 +420,8 @@ func (k *Keeper) suspend(ctx sdk.Context, r removal) error {
 }
 
 // settleResult takes the coins of every order, then pays every order and the
-// fees. The clearing account must end as it began.
+// fees. The clearing account must end as it began, apart from what it holds for
+// collected orders.
 func (k *Keeper) settleResult(ctx sdk.Context, m types.Market, r types.BatchResult, res *types.MsgSettleBatchResponse) error {
 	base, quote, err := m.Exchange(r.Lots, r.Price)
 	if err != nil {
@@ -418,24 +436,30 @@ func (k *Keeper) settleResult(ctx sdk.Context, m types.Market, r types.BatchResu
 		return err
 	}
 	before := k.held(ctx, base.Denom, quote.Denom)
-	fills := make([]types.Fill, 0, len(r.Fills))
+	fills, orders := make([]types.Fill, 0, len(r.Fills)), make([]types.Order, 0, len(r.Fills))
 	fees := map[string]sdkmath.Int{base.Denom: sdkmath.ZeroInt(), quote.Denom: sdkmath.ZeroInt()}
+	// drawn is what the settlement takes out of what the clearing account holds
+	// for collected orders, less what it adds.
+	drawn := map[string]sdkmath.Int{base.Denom: sdkmath.ZeroInt(), quote.Denom: sdkmath.ZeroInt()}
 	id := "batch-" + number(r.Number)
 	for _, f := range r.Fills {
-		fill, err := k.take(ctx, m, r, f, id, res.Batch.Executor)
+		o, fill, err := k.take(ctx, m, r, f, id, res.Batch.Executor)
 		if err != nil {
 			return culprit{f.OrderId, err}
 		}
-		fills = append(fills, fill)
+		fills, orders = append(fills, fill), append(orders, o)
 		fees[fill.Spent.Denom] = fees[fill.Spent.Denom].Add(fill.Fee)
 	}
 	// Both sides are in. What comes from here on is paid out of them.
-	for _, f := range fills {
-		o, err := k.order(ctx, f.OrderId)
-		if err != nil {
-			return err
-		}
-		if err := k.pay(ctx, o.Terms.Beneficiary, f.Received); err != nil {
+	for i, f := range fills {
+		if o := orders[i]; o.Collected {
+			spent, kept, err := k.payCollected(ctx, o, f)
+			if err != nil {
+				return err
+			}
+			drawn[f.Spent.Denom] = drawn[f.Spent.Denom].Add(spent)
+			drawn[f.Received.Denom] = drawn[f.Received.Denom].Sub(kept)
+		} else if err := k.pay(ctx, o.Terms.Beneficiary, f.Received); err != nil {
 			return culprit{f.OrderId, err}
 		}
 		if err := k.creditFee(ctx, expected.TradeFeeCredit{
@@ -444,7 +468,7 @@ func (k *Keeper) settleResult(ctx sdk.Context, m types.Market, r types.BatchResu
 			return err
 		}
 	}
-	if err := k.checkCleared(ctx, before); err != nil {
+	if err := k.checkCleared(ctx, before, drawn); err != nil {
 		return err
 	}
 	b := &res.Batch
@@ -463,33 +487,42 @@ func (k *Keeper) settleResult(ctx sdk.Context, m types.Market, r types.BatchResu
 
 // take fills one order's intent, which brings its coins to the clearing
 // account. An order that is done but could have cost more is closed, which
-// frees the rest.
-func (k *Keeper) take(ctx sdk.Context, m types.Market, r types.BatchResult, f types.BatchFill, id, executor string) (types.Fill, error) {
+// frees the rest. The coins of a collected order are there already, and
+// payCollected stores it.
+func (k *Keeper) take(ctx sdk.Context, m types.Market, r types.BatchResult, f types.BatchFill, id, executor string) (types.Order, types.Fill, error) {
 	o, err := k.order(ctx, f.OrderId)
 	if err != nil {
-		return types.Fill{}, err
+		return o, types.Fill{}, err
+	}
+	s := fillStep{intent: o.Id, batch: r.Number, lots: f.Lots, price: r.Price}
+	if o.Collected {
+		o, fill, err := k.record(ctx, m, o, s, id)
+		if err == nil && o.Left() == 0 {
+			o = k.closeOrder(ctx, o, types.OrderState_ORDER_STATE_FILLED)
+		}
+		return o, fill, err
 	}
 	leg, err := o.Leg(m, f.Lots, r.Price)
 	if err != nil {
-		return types.Fill{}, err
+		return o, types.Fill{}, err
 	}
-	marked := ctx.WithValue(step{}, fillStep{intent: o.Id, batch: r.Number, lots: f.Lots, price: r.Price})
+	marked := ctx.WithValue(step{}, s)
 	if _, existing, err := k.intents.Fill(marked, executor, intents.FillCommand{IntentId: o.Id, FillId: id, Quantity: leg.Debit()}); err != nil {
-		return types.Fill{}, err
+		return o, types.Fill{}, err
 	} else if existing {
-		return types.Fill{}, errorsmod.Wrapf(sdkerrors.ErrLogic, "order %s already has a fill %s", o.Id, id)
+		return o, types.Fill{}, errorsmod.Wrapf(sdkerrors.ErrLogic, "order %s already has a fill %s", o.Id, id)
 	}
 	i, err := k.intents.GetIntent(ctx, o.Id)
 	if err != nil {
-		return types.Fill{}, err
+		return o, types.Fill{}, err
 	}
 	if f.Lots == o.Left() && i.IsOpen() {
 		if _, err := k.intents.Cancel(ctx, o.Principal, o.Id); err != nil {
-			return types.Fill{}, err
+			return o, types.Fill{}, err
 		}
 	}
 	fill, err := k.Fills.Get(ctx, collections.Join3(m.Id, r.Number, o.Id))
-	return fill, notFound(err, "the fill of order %s", o.Id)
+	return o, fill, notFound(err, "the fill of order %s", o.Id)
 }
 
 // pay sends coins from the clearing account and checks that they arrived.
@@ -500,6 +533,10 @@ func (k *Keeper) pay(ctx sdk.Context, to string, amount sdk.Coin) error {
 	if err := k.checkRecipient(to); err != nil {
 		return err
 	}
+	return k.send(ctx, to, amount)
+}
+
+func (k *Keeper) send(ctx sdk.Context, to string, amount sdk.Coin) error {
 	if err := k.bank.IsSendEnabledCoins(ctx, amount); err != nil {
 		return err
 	}
@@ -533,12 +570,15 @@ func (k *Keeper) held(ctx sdk.Context, denoms ...string) []sdk.Coin {
 	return coins
 }
 
-// checkCleared requires that the clearing account has what it had. Coins that
-// someone sent there change nothing.
-func (k *Keeper) checkCleared(ctx sdk.Context, before []sdk.Coin) error {
+// checkCleared requires that the clearing account has what it had, less what was
+// drawn. Coins that someone sent there change nothing.
+func (k *Keeper) checkCleared(ctx sdk.Context, before []sdk.Coin, drawn map[string]sdkmath.Int) error {
 	for _, c := range before {
+		if d, ok := drawn[c.Denom]; ok {
+			c.Amount = c.Amount.Sub(d)
+		}
 		if now := k.held(ctx, c.Denom)[0]; !now.Equal(c) {
-			return errorsmod.Wrapf(sdkerrors.ErrLogic, "the clearing account had %s and has %s", c, now)
+			return errorsmod.Wrapf(sdkerrors.ErrLogic, "the clearing account should have %s and has %s", c, now)
 		}
 	}
 	return nil

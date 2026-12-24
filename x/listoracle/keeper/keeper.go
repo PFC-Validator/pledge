@@ -37,6 +37,10 @@ type Keeper struct {
 	// Checkpoints is keyed by source and the height that accepted it.
 	Checkpoints collections.Map[collections.Pair[string, int64], types.Checkpoint]
 	Loads       collections.Map[string, types.Load]
+	// Held has the last block that may hide a report of a newer publication,
+	// for each source. It has a meaning only in that block, so an export leaves
+	// it out.
+	Held collections.Map[string, int64]
 }
 
 // NewKeeper returns a keeper that abstains until SetObservations is called.
@@ -53,6 +57,7 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, authority 
 		Checkpoints: collections.NewMap(sb, types.CheckpointsKey, "checkpoints",
 			collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.Checkpoint](cdc)),
 		Loads: collections.NewMap(sb, types.LoadsKey, "loads", collections.StringKey, codec.CollValue[types.Load](cdc)),
+		Held:  collections.NewMap(sb, types.HeldKey, "held", collections.StringKey, collections.Int64Value),
 	}
 	schema, err := sb.Build()
 	if err != nil {
@@ -131,6 +136,13 @@ func (k *Keeper) coverage(ctx sdk.Context, s types.Source, network string, heigh
 	case c.Version != s.Version || c.Updating || !s.ActiveAt(height):
 		return types.Coverage_COVERAGE_PARTIAL, nil
 	case !c.FreshAt(s, height, now):
+		return types.Coverage_COVERAGE_STALE, nil
+	}
+	held, err := k.Held.Get(ctx, s.Id)
+	switch {
+	case err != nil && !errors.Is(err, collections.ErrNotFound):
+		return types.Coverage_COVERAGE_UNSPECIFIED, err
+	case err == nil && held == height:
 		return types.Coverage_COVERAGE_STALE, nil
 	}
 	return types.Coverage_COVERAGE_COMPLETE, nil

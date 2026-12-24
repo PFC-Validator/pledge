@@ -66,7 +66,7 @@ func (g GenesisState) Validate() error {
 		if sequences[numbered{m.Id, o.Sequence}] {
 			return invalid("two orders of market %s have sequence %d", m.Id, o.Sequence)
 		}
-		if o.IsOpen() != (uses[o.Terms.Reservation] == o.Id) {
+		if (o.IsOpen() && !o.Collected) != (uses[o.Terms.Reservation] == o.Id) {
 			return invalid("the reservation of order %s does not match its state", o.Id)
 		}
 		sequences[numbered{m.Id, o.Sequence}] = true
@@ -88,10 +88,11 @@ func (o Order) validate(m Market) error {
 	if err := o.Terms.Validate(Ceilings()); err != nil {
 		return err
 	}
-	if _, err := o.Terms.MaxDebit(m); err != nil {
+	most, err := o.Terms.MaxDebit(m)
+	if err != nil {
 		return err
 	}
-	for _, i := range []sdkmath.Int{o.Spent, o.Received, o.Fee} {
+	for _, i := range []sdkmath.Int{o.Spent, o.Received, o.Fee, o.Held, o.Owed} {
 		if !inRange(i, MaxAmount) {
 			return invalid("order %s has an amount out of range", o.Id)
 		}
@@ -103,6 +104,10 @@ func (o Order) validate(m Market) error {
 		o.OpenedHeight > m.SequenceHeight || (o.OpenedHeight == m.SequenceHeight) != (o.Sequence > m.PriorSequence) ||
 		!o.Fee.Equal(Share(o.Spent, o.Terms.Fee.Bps)) {
 		return invalid("order %s is not in a possible state", o.Id)
+	}
+	if rest := most.Amount.Sub(o.Debited()); !o.Collected && !o.Held.IsZero() || !o.Collected && !o.Owed.IsZero() || o.Owed.GT(o.Received) ||
+		o.Collected && !o.Held.Equal(rest) && (o.IsOpen() || !o.Held.IsZero()) {
+		return invalid("order %s holds %s and owes %s, which does not fit its fills", o.Id, o.Held, o.Owed)
 	}
 	return nil
 }

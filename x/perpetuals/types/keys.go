@@ -33,6 +33,9 @@ const (
 	// MaxVolumeBps bounds the volume floor of a window. Raising the floor by
 	// opening lots then moves less than the fee for opening them.
 	MaxVolumeBps = 2_500
+	// MinCloseFactorBps is the least part of a position that one liquidation
+	// may close.
+	MinCloseFactorBps = 1_000
 	// ContractPrefix and a market's ID are the denom of its orders.
 	ContractPrefix = "perp/"
 )
@@ -63,7 +66,6 @@ const (
 	ReasonMarkUnreliable = "mark_unreliable"
 	ReasonNoRecentTrade  = "no_recent_trade"
 	ReasonInsuranceLow   = "insurance_low"
-	ReasonThroughput     = "block_liquidations"
 	ReasonWindowMissed   = "window_missed"
 	ReasonVolumeLow      = "volume_low"
 	ReasonDeficit        = "deficit"
@@ -92,7 +94,6 @@ var (
 	CancelMarksKey  = collections.NewPrefix(12)
 	DueKey          = collections.NewPrefix(13)
 	DueTimesKey     = collections.NewPrefix(14)
-	BlockWorkKey    = collections.NewPrefix(15)
 	OperationsKey   = collections.NewPrefix(16)
 )
 

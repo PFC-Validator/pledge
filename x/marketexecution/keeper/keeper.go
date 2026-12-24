@@ -1,7 +1,9 @@
 // Package keeper matches signed orders and settles them. An order, a quote and
 // an acceptance are x/intents intents whose funds are reserved in x/collateral.
 // A settlement takes the coins of all sides to the clearing account, pays them
-// out from there and leaves nothing on it, all in one step or not at all.
+// out from there and leaves nothing on it, all in one step or not at all. Only a
+// closed set of orders pays in advance, see SearchPrice, and the clearing account
+// holds its coins until the set is over.
 package keeper
 
 import (

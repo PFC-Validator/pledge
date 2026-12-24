@@ -11,14 +11,14 @@ import (
 
 // DefaultParams returns the starting limits.
 func DefaultParams() Params {
-	return Params{MaxIdLength: 64, MaxPageSize: 100, MaxReferenceLength: 256, MaxNoticeBlocks: 432_000, MaxBlockLiquidations: 100, MaxBlockMarkets: 50}
+	return Params{MaxIdLength: 64, MaxPageSize: 100, MaxReferenceLength: 256, MaxNoticeBlocks: 432_000, MaxBlockMarkets: 50}
 }
 
 // Ceilings are the highest limits governance can set. Genesis is checked
 // against them and not against the current parameters, because a record
 // accepted before a limit was lowered must still import.
 func Ceilings() Params {
-	return Params{MaxIdLength: 128, MaxPageSize: 1_000, MaxReferenceLength: 1_024, MaxNoticeBlocks: 5_000_000, MaxBlockLiquidations: 10_000, MaxBlockMarkets: 1_000}
+	return Params{MaxIdLength: 128, MaxPageSize: 1_000, MaxReferenceLength: 1_024, MaxNoticeBlocks: 5_000_000, MaxBlockMarkets: 1_000}
 }
 
 // Validate checks every limit for a usable range.
@@ -32,7 +32,6 @@ func (p Params) Validate() error {
 		{"max_page_size", uint64(p.MaxPageSize), uint64(c.MaxPageSize)},
 		{"max_reference_length", uint64(p.MaxReferenceLength), uint64(c.MaxReferenceLength)},
 		{"max_notice_blocks", p.MaxNoticeBlocks, c.MaxNoticeBlocks},
-		{"max_block_liquidations", uint64(p.MaxBlockLiquidations), uint64(c.MaxBlockLiquidations)},
 		{"max_block_markets", uint64(p.MaxBlockMarkets), uint64(c.MaxBlockMarkets)},
 	} {
 		if l.value == 0 || l.value > l.max {
@@ -78,7 +77,7 @@ func (m Market) validate() error {
 	if m.Deficit.GT(m.DeficitTotal) || !m.UnitNum.IsPositive() || !m.UnitDen.IsPositive() || m.UnitNum.GT(MaxUnits) || m.UnitDen.GT(MaxUnits) {
 		return invalid("%s has impossible units or losses", what)
 	}
-	if m.Config.Version == 0 || m.Config.Version > m.LastConfig || m.PriceAfterUnixTime < 0 || m.PriceAfterUnixTime > MaxTime || m.LiquidationHeight < 0 {
+	if m.Config.Version == 0 || m.Config.Version > m.LastConfig || m.PriceAfterUnixTime < 0 || m.PriceAfterUnixTime > MaxTime {
 		return invalid("%s has an impossible version or time", what)
 	}
 	switch m.Lifecycle {

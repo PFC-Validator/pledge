@@ -178,7 +178,7 @@ func TestTwoGatewaysOverKafka(t *testing.T) {
 		c := newChain(t)
 		assigned := b.topics()
 		file := writeJSON(t, filepath.Join(t.TempDir(), "routing.json"), assigned)
-		transportArgs := []string{"-brokers", strings.Join(b.seeds, ","), "-routing", file}
+		transportArgs := []string{"-brokers", strings.Join(b.seeds, ","), "-routing", file, "-promise-blocks", unhurried}
 		one, two := newOperated(c, "gateway-a", relays[:2], transportArgs...), newOperated(c, "gateway-b", relays[2:], transportArgs...)
 		orders := c.orders(buys(14, func(i int) uint64 { return uint64(10 + i%3) })...)
 		one.startProcess()
@@ -204,7 +204,10 @@ func TestTwoGatewaysOverKafka(t *testing.T) {
 		}
 		// The receipt names the very offset at which the order is.
 		q := queuedOf(t, one.status(orders[2]))
-		require.Equal(t, entry.Queued{Cluster: assigned.Cluster, Topic: "regular", TopicId: assigned.Queues["regular"].TopicID, RoutingVersion: 1, Offset: q.Offset}, *q)
+		require.Equal(t, entry.Queued{Cluster: assigned.Cluster, Topic: "regular", TopicId: assigned.Queues["regular"].TopicID, RoutingVersion: 1, Offset: q.Offset, Promise: q.Promise}, *q)
+		// Only the position in the shared queue says how long it can take.
+		require.Greater(t, q.Promise.ByHeight, q.Promise.Height)
+		require.Nil(t, decodeReceipt(t, one.status(orders[2]).Receipts[0].Bytes).Receipt.Received.Promise)
 		require.Equal(t, orders[2], b.at("regular", q.Offset))
 		require.NotEqual(t, q.Offset, queuedOf(t, two.status(orders[2])).Offset, "each gateway has an append of its own")
 

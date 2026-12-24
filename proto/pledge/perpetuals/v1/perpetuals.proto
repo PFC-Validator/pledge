@@ -51,7 +51,8 @@ message Config {
   // a position below it.
   uint32 maintenance_margin_bps = 3;
   uint32 full_margin_bps = 4;
-  // close_factor_bps is the part of a position that one liquidation closes.
+  // close_factor_bps is the part of a position that one liquidation closes. It
+  // is at least 1,000, so that a few in one block are enough.
   uint32 close_factor_bps = 5;
   // liquidation_band_bps is how far from the index a liquidation may trade, to
   // the disadvantage of the position. Together with the fee this is never more
@@ -94,6 +95,11 @@ message Config {
   // beyond min_volume_bps of its largest open interest.
   uint64 min_premium_lots = 20;
   uint32 min_volume_bps = 21;
+  // A trade leaves a position with no lots or with at least min_position_lots,
+  // and a liquidation that would leave less may close all of it. Choose it so
+  // that the fee for liquidating a position pays for the transaction. Nobody
+  // liquidates a smaller one in time. Zero sets no minimum.
+  uint64 min_position_lots = 22;
 }
 
 // Lifecycle is where a market stands. A pause is not a lifecycle: it is the
@@ -523,24 +529,19 @@ message CancelMark {
   int64 height = 3;
 }
 
-// Params bound the module's work and storage.
+// Params bound the module's work and storage. The number of liquidations in a
+// block has no bound but its gas: whoever used up such a bound with positions of
+// one lot could hold up the liquidation of a large one, and gain from the other
+// side of it. A bound on value is a budget in x/operationalrisk.
 message Params {
+  reserved 5, 8;
   uint32 max_id_length = 1;
   uint32 max_page_size = 2;
   uint64 max_notice_blocks = 3;
   // max_fills bounds the fills of one message.
   uint32 max_fills = 4;
-  // max_block_liquidations bounds the liquidations of one market in a block. No
-  // other market can use them. The value that a market may liquidate is a budget
-  // in x/operationalrisk.
-  uint32 max_block_liquidations = 5;
   // max_block_markets and max_block_closes bound what the start of a block
   // does: markets looked at, and positions closed at a final price.
   uint32 max_block_markets = 6;
   uint32 max_block_closes = 7;
-  // max_position_liquidations bounds the liquidations of one position in a
-  // block. A sale so small that this many of them would not sell what may be
-  // sold can use only half of this and of the market's limit. So dust cannot
-  // keep a real sale out.
-  uint32 max_position_liquidations = 8;
 }

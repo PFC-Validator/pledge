@@ -43,18 +43,14 @@ func LeaveOut(bids, asks []Entry) ([]Entry, []Entry) {
 	bids, asks = slices.Clone(bids), slices.Clone(asks)
 	for {
 		c := cross(bids, asks)
-		if c.lots == 0 {
+		switch c.unmet(bids, asks) {
+		case Side_SIDE_BUY:
+			bids = slices.Delete(bids, c.bids-1, c.bids)
+		case Side_SIDE_SELL:
+			asks = slices.Delete(asks, c.asks-1, c.asks)
+		default:
 			return bids, asks
 		}
-		if last := c.bids - 1; c.bidPart < bids[last].least() {
-			bids = slices.Delete(bids, last, last+1)
-			continue
-		}
-		if last := c.asks - 1; c.askPart < asks[last].least() {
-			asks = slices.Delete(asks, last, last+1)
-			continue
-		}
-		return bids, asks
 	}
 }
 
@@ -65,6 +61,19 @@ type crossing struct {
 	// one of each trades.
 	bids, asks       int
 	bidPart, askPart uint64
+}
+
+// unmet is the side whose last order rule 3 leaves out, if there is one.
+func (c crossing) unmet(bids, asks []Entry) Side {
+	switch {
+	case c.lots == 0:
+		return Side_SIDE_UNSPECIFIED
+	case c.bidPart < bids[c.bids-1].least():
+		return Side_SIDE_BUY
+	case c.askPart < asks[c.asks-1].least():
+		return Side_SIDE_SELL
+	}
+	return Side_SIDE_UNSPECIFIED
 }
 
 func cross(bids, asks []Entry) (c crossing) {

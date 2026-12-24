@@ -44,7 +44,7 @@ func main() {
 	run := serve
 	args := os.Args[1:]
 	if len(args) > 0 && args[0] == "audit" {
-		run, args = audit, args[1:]
+		run, args = func(ctx context.Context, args []string) error { return audit(ctx, args, os.Stdout) }, args[1:]
 	}
 	if err := run(ctx, args); err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -91,7 +91,7 @@ func parse(args []string) (*options, error) {
 	f.Var(list{&o.rules.Orders}, "orders", "intent types of the market's orders, separated by commas")
 	f.Var(list{&o.rules.Quotes}, "quotes", "intent types of quotes")
 	f.Var(list{&o.rules.Accepts}, "accepts", "intent types of acceptances")
-	f.Var(list{&o.rules.Matchers}, "matchers", "addresses that may ask for settlements (everyone when empty)")
+	f.Var(list{&o.rules.Matchers}, "matchers", "addresses that may ask for settlements. When empty everyone may, and no settlement keeps the queue waiting until it ends")
 	f.IntVar(&o.rules.MaxBytes, "max-bytes", 32<<10, "largest request")
 	f.StringVar(&o.topic, "topic", "", "topic that takes settlement commands, and that /v1/stream follows")
 	regular := f.Int("max-regular", 10_000, "most unresolved requests of the regular queue")
@@ -110,10 +110,11 @@ func parse(args []string) (*options, error) {
 	f.Int64Var(&o.pace.timeout, "timeout-blocks", 20, "blocks after which an uncommitted transaction is dead")
 	f.DurationVar(&o.pace.resend, "resend", 3*time.Second, "how often to offer what is not committed yet")
 	f.DurationVar(&o.pace.index, "index-wait", time.Minute, "how long to wait for the node's transaction index")
+	f.Int64Var(&o.pace.promise, "promise-blocks", 10, "within how many blocks a request with nothing ahead of it is on the chain. Every receipt promises it, and a broken promise is evidence against the gateway")
 	f.IntVar(&o.pace.window, "cancel-window", 100, "most cancels that are looked at in a round, shared among their signers")
-	f.Int64Var(&o.pace.hold, "hold-blocks", 20, "most blocks for which a settlement that cannot end yet keeps the queue waiting")
+	f.Int64Var(&o.pace.hold, "hold-blocks", 20, "most blocks for which a settlement that cannot end yet keeps the queue waiting. Those in which the market is paused or its batch is not due come on top")
 	f.DurationVar(&o.pace.retry, "retry", time.Second, "first pause after the chain did not take something")
-	f.DurationVar(&o.pace.maxRetry, "max-retry", 30*time.Second, "longest pause")
+	f.DurationVar(&o.pace.maxRetry, "max-retry", 10*time.Second, "longest pause. It has to be well below -promise-blocks")
 	f.DurationVar(&o.poll, "poll", 500*time.Millisecond, "how often to look at the node when nothing happens")
 	f.StringVar(&o.brokers, "brokers", "", "Kafka brokers, separated by commas, when they order the queues")
 	f.StringVar(&o.routing, "routing", "", "JSON file that assigns the queues to partitions")
@@ -136,7 +137,7 @@ func parse(args []string) (*options, error) {
 		return nil, errors.New("only one of the brokers and the committee can order the regular queue")
 	case o.budget.cancels < 1 || o.budget.total <= o.budget.cancels:
 		return nil, errors.New("-cancel-reserve must be at least 1 and less than -txs-per-block")
-	case o.pace.batch < 1 || o.pace.window < 1 || o.pace.timeout < 1 || o.pace.hold < 1 || o.blocks < 1 || o.ahead <= 0 || o.pace.maxGas < o.pace.baseGas+o.pace.orderGas || o.poll <= 0:
+	case o.pace.batch < 1 || o.pace.window < 1 || o.pace.timeout < 1 || o.pace.hold < 1 || o.pace.promise < 1 || o.pace.orderGas < 1 || o.blocks < 1 || o.ahead <= 0 || o.pace.maxGas < o.pace.baseGas+o.pace.orderGas || o.poll <= 0:
 		return nil, errors.New("the pace needs positive numbers, and gas for at least one order")
 	}
 	return o, nil
@@ -274,7 +275,7 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 	for _, q := range queues {
 		d := &drain{
 			queue: q, source: localLog{g.store, q}, read: o.rules.Check, store: g.store, node: chain, budget: &o.budget, pace: o.pace,
-			topic: o.topic, now: time.Now, tries: map[string]*attempt{}, served: map[string]time.Time{}, notes: map[string]string{},
+			topic: o.topic, matchers: o.rules.Matchers, now: time.Now, tries: map[string]*attempt{}, served: map[string]time.Time{}, notes: map[string]string{},
 		}
 		switch q {
 		case entry.Queue_QUEUE_REGULAR:
@@ -314,6 +315,12 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 	g.server = &server{
 		rules: o.rules, limits: o.limits, store: g.store, node: chain, keys: keys, drains: drains, topic: o.topic, poll: o.poll,
 		checker: checker, blocks: o.blocks, ahead: o.ahead,
+	}
+	g.store.terms = &terms{
+		clock: g.server.clock, pace: o.pace, cancels: o.budget.cancels, stuck: drains[entry.Queue_QUEUE_CANCEL].noted,
+		ordered: map[entry.Queue]bool{
+			entry.Queue_QUEUE_REGULAR: o.brokers != "" || o.committee != "", entry.Queue_QUEUE_CANCEL: o.brokers != "", entry.Queue_QUEUE_TRADE: o.brokers != "",
+		},
 	}
 	g.loops = append(g.loops, func(ctx context.Context) {
 		loop(ctx, "node", o.poll, func(ctx context.Context) (bool, error) {

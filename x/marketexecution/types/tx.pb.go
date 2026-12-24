@@ -612,7 +612,8 @@ func (m *MsgSettleQuoteResponse) GetExisting() bool {
 	return false
 }
 
-// MsgCancelOrder is signed by the principal.
+// MsgCancelOrder is signed by the principal. For an order that is closed it tries
+// again to hand out what is still held or owed.
 type MsgCancelOrder struct {
 	Principal string `protobuf:"bytes,1,opt,name=principal,proto3" json:"principal,omitempty"`
 	OrderId   string `protobuf:"bytes,2,opt,name=order_id,json=orderId,proto3" json:"order_id,omitempty"`

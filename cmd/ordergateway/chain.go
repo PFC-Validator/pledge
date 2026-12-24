@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -18,6 +20,8 @@ import (
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/cosmos/cosmos-sdk/types/tx/signing"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	consensustypes "github.com/cosmos/cosmos-sdk/x/consensus/types"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/metadata"
@@ -39,6 +43,9 @@ type node struct {
 	intents  intents.QueryClient
 	market   market.QueryClient
 	topics   topics.QueryClient
+	// bank and params are for an audit.
+	bank   banktypes.QueryClient
+	params consensustypes.QueryClient
 }
 
 // dial connects with the SDK's encoding. gRPC's default panics on a message
@@ -51,6 +58,7 @@ func newNode(conn grpc.ClientConnInterface, chainID string) *node {
 	return &node{
 		chainID: chainID, blocks: cmtservice.NewServiceClient(conn), accounts: authtypes.NewQueryClient(conn), txs: txtypes.NewServiceClient(conn),
 		intents: intents.NewQueryClient(conn), market: market.NewQueryClient(conn), topics: topics.NewQueryClient(conn),
+		bank: banktypes.NewQueryClient(conn), params: consensustypes.NewQueryClient(conn),
 	}
 }
 
@@ -63,17 +71,76 @@ func (c clock) passed(d pledgeway.Deadline) bool {
 
 // head returns the last committed block, and refuses another chain's.
 func (n *node) head(ctx context.Context) (clock, error) {
+	c, _, err := n.last(ctx)
+	return c, err
+}
+
+// last is the head with its hash.
+func (n *node) last(ctx context.Context) (clock, string, error) {
 	res, err := n.blocks.GetLatestBlock(ctx, &cmtservice.GetLatestBlockRequest{})
 	if err != nil {
-		return clock{}, err
+		return clock{}, "", err
 	}
 	if res.SdkBlock == nil {
-		return clock{}, errors.New("the node has no block")
+		return clock{}, "", errors.New("the node has no block")
 	}
-	if h := res.SdkBlock.Header; h.ChainID != n.chainID {
-		return clock{}, fmt.Errorf("the node is on chain %.80q and not %s", h.ChainID, n.chainID)
+	h := res.SdkBlock.Header
+	if h.ChainID != n.chainID {
+		return clock{}, "", fmt.Errorf("the node is on chain %.80q and not %s", h.ChainID, n.chainID)
 	}
-	return clock{res.SdkBlock.Header.Height, res.SdkBlock.Header.Time.Unix()}, nil
+	var hash string
+	if res.BlockId != nil {
+		hash = fmt.Sprintf("%X", res.BlockId.Hash)
+	}
+	return clock{h.Height, h.Time.Unix()}, hash, nil
+}
+
+// block is a committed block with its transactions.
+type block struct {
+	clock
+	txs [][]byte
+}
+
+func (b *block) has(hash string) bool {
+	return slices.ContainsFunc(b.txs, func(tx []byte) bool { return strings.EqualFold(hash, hashOf(tx)) })
+}
+
+func (n *node) block(ctx context.Context, height int64) (*block, error) {
+	res, err := n.blocks.GetBlockByHeight(ctx, &cmtservice.GetBlockByHeightRequest{Height: height})
+	if err != nil {
+		return nil, err
+	}
+	if res.SdkBlock == nil || res.SdkBlock.Header.Height != height || res.SdkBlock.Header.ChainID != n.chainID {
+		return nil, fmt.Errorf("the node does not have block %d", height)
+	}
+	return &block{clock{height, res.SdkBlock.Header.Time.Unix()}, res.SdkBlock.Data.Txs}, nil
+}
+
+// contents are the messages and the gas limit of a transaction. A message that
+// this program does not know is nil. A block can also have data that is no
+// transaction.
+func contents(tx []byte) (messages []sdk.Msg, gas uint64) {
+	var raw txtypes.TxRaw
+	var body txtypes.TxBody
+	var auth txtypes.AuthInfo
+	if raw.Unmarshal(tx) != nil || body.Unmarshal(raw.BodyBytes) != nil || auth.Unmarshal(raw.AuthInfoBytes) != nil {
+		return nil, 0
+	}
+	if auth.Fee != nil {
+		gas = auth.Fee.GasLimit
+	}
+	return unpack(body.Messages), gas
+}
+
+func unpack(anys []*codectypes.Any) (out []sdk.Msg) {
+	for _, any := range anys {
+		var m sdk.Msg
+		if err := entry.Codec.InterfaceRegistry().UnpackAny(any, &m); err != nil {
+			m = nil
+		}
+		out = append(out, m)
+	}
+	return out
 }
 
 // heightOf is the height of the state that answered a query.
@@ -163,13 +230,7 @@ func (n *node) find(ctx context.Context, hash string) (*result, error) {
 		out.unix = at.Unix()
 	}
 	if res.Tx != nil && res.Tx.Body != nil {
-		for _, any := range res.Tx.Body.Messages {
-			var m sdk.Msg
-			if err := entry.Codec.InterfaceRegistry().UnpackAny(any, &m); err != nil {
-				m = nil
-			}
-			out.messages = append(out.messages, m)
-		}
+		out.messages = unpack(res.Tx.Body.Messages)
 	}
 	return &out, nil
 }
@@ -244,6 +305,37 @@ func (n *node) trade(ctx context.Context, quote, accept string) (settled, height
 	}
 	height, err = heightOf(header)
 	return 0, height, err
+}
+
+// at asks for the state after a block and not the latest. Zero is the latest.
+func at(ctx context.Context, height int64) context.Context {
+	if height == 0 {
+		return ctx
+	}
+	return metadata.AppendToOutgoingContext(ctx, "x-cosmos-block-height", strconv.FormatInt(height, 10))
+}
+
+// waits reports whether the book gives the result that a matcher signed, and
+// the market is paused or its next batch is not due yet.
+func (n *node) waits(ctx context.Context, t entry.SettleTerms, height int64) (bool, error) {
+	agrees, open, err := n.batch(ctx, t, height)
+	return agrees && !open, err
+}
+
+// batch compares a settlement with the market after a block. agrees means that
+// it is the result of the next batch, and open that the next block can take it.
+func (n *node) batch(ctx context.Context, t entry.SettleTerms, height int64) (agrees, open bool, err error) {
+	var header metadata.MD
+	p, err := n.market.Preview(at(ctx, height), &market.QueryPreviewRequest{Market: t.Market}, grpc.Header(&header))
+	if err != nil {
+		return false, false, err
+	}
+	m, err := n.market.Market(at(ctx, height), &market.QueryMarketRequest{Id: t.Market})
+	if err != nil {
+		return false, false, err
+	}
+	seen, err := heightOf(header)
+	return p.Result.Lots > 0 && p.Result.Number == t.Number && bytes.Equal(p.Digest, t.Digest), !m.Market.Paused && p.NextHeight <= seen+1, err
 }
 
 // envelope is what a relayed transaction has besides its messages.

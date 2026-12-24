@@ -51,6 +51,8 @@ func TestConfigOrder(t *testing.T) {
 		"full margin":      func(c *Config) { c.FullMarginBps = 201 },
 		"position":         func(c *Config) { c.MaxPositionLots = 11 },
 		"open":             func(c *Config) { c.MaxOpenLots = MaxLots + 1 },
+		"small position":   func(c *Config) { c.MinPositionLots = c.MaxPositionLots + 1 },
+		"close factor":     func(c *Config) { c.CloseFactorBps = MinCloseFactorBps - 1 },
 		"insurance":        func(c *Config) { c.MinInsurance = sdkmath.NewInt(-1) },
 		"grace":            func(c *Config) { c.FundingGraceSeconds = 3_600 },
 		"funding":          func(c *Config) { c.MaxFundingBps = 126 },

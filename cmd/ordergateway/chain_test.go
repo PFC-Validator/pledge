@@ -14,6 +14,7 @@ import (
 	"cosmossdk.io/log/v2"
 	sdkmath "cosmossdk.io/math"
 	abci "github.com/cometbft/cometbft/abci/types"
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
@@ -30,6 +31,8 @@ import (
 	authkeeper "github.com/cosmos/cosmos-sdk/x/auth/keeper"
 	authtx "github.com/cosmos/cosmos-sdk/x/auth/tx"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	consensustypes "github.com/cosmos/cosmos-sdk/x/consensus/types"
 	"github.com/cosmos/gogoproto/proto"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
@@ -114,7 +117,7 @@ type localChain struct {
 	setup  []func(sdk.Context)
 	pool   [][]byte
 	index  map[string]*txtypes.GetTxResponse
-	blocks []block
+	blocks []made
 	next   int
 	// perBlock is the most transactions of a block.
 	perBlock int
@@ -125,16 +128,41 @@ type localChain struct {
 	lag int64
 	// down refuses every call, and blind only simulations.
 	down, blind bool
+	// limits are the consensus parameters of a block.
+	limits cmtproto.BlockParams
 }
 
-type block struct {
+// paramService and balanceService answer in place of the modules that the chain
+// does not have.
+type paramService struct {
+	consensustypes.UnimplementedQueryServer
+	c *localChain
+}
+
+func (s paramService) Params(context.Context, *consensustypes.QueryParamsRequest) (*consensustypes.QueryParamsResponse, error) {
+	return &consensustypes.QueryParamsResponse{Params: &cmtproto.ConsensusParams{Block: &s.c.limits}}, nil
+}
+
+type balanceService struct {
+	banktypes.UnimplementedQueryServer
+	c *localChain
+}
+
+func (s balanceService) SpendableBalanceByDenom(ctx context.Context, r *banktypes.QuerySpendableBalanceByDenomRequest) (*banktypes.QuerySpendableBalanceByDenomResponse, error) {
+	coin := sdk.NewCoin(r.Denom, s.c.bank.Amount(ctx, r.Address, r.Denom))
+	return &banktypes.QuerySpendableBalanceByDenomResponse{Balance: &coin}, nil
+}
+
+type made struct {
 	height int64
+	unix   time.Time
+	raw    [][]byte
 	txs    []*txtypes.Tx
 	codes  []uint32
 }
 
 func newChain(t testing.TB) *localChain {
-	c := &localChain{TB: t, random: rand.New(rand.NewSource(1)), index: map[string]*txtypes.GetTxResponse{}, perBlock: 1_000, time: time.Unix(1_800_000_000, 0)}
+	c := &localChain{TB: t, random: rand.New(rand.NewSource(1)), index: map[string]*txtypes.GetTxResponse{}, perBlock: 1_000, limits: cmtproto.BlockParams{MaxBytes: 4 << 20, MaxGas: 100_000_000}, time: time.Unix(1_800_000_000, 0)}
 	registry := codectestutil.CodecOptions{}.NewInterfaceRegistry()
 	for _, register := range []func(codectypes.InterfaceRegistry){
 		cryptocodec.RegisterInterfaces, authtypes.RegisterInterfaces, intents.RegisterInterfaces, market.RegisterInterfaces, topics.RegisterInterfaces, collateral.RegisterInterfaces,
@@ -173,6 +201,8 @@ func newChain(t testing.TB) *localChain {
 	market.RegisterQueryServer(c.app.GRPCQueryRouter(), marketkeeper.NewQueryServerImpl(c.market))
 	topics.RegisterQueryServer(c.app.GRPCQueryRouter(), topicskeeper.NewQueryServerImpl(c.topics))
 	authtypes.RegisterQueryServer(c.app.GRPCQueryRouter(), authkeeper.NewQueryServer(c.auth))
+	consensustypes.RegisterQueryServer(c.app.GRPCQueryRouter(), &paramService{c: c})
+	banktypes.RegisterQueryServer(c.app.GRPCQueryRouter(), &balanceService{c: c})
 	check, err := ante.NewAnteHandler(ante.HandlerOptions{AccountKeeper: c.auth, BankKeeper: c.bank, SignModeHandler: config.SignModeHandler(), SigGasConsumer: ante.DefaultSigVerificationGasConsumer})
 	require.NoError(t, err)
 	c.app.SetAnteHandler(check)
@@ -274,7 +304,7 @@ func (c *localChain) block() {
 		}
 	}
 	c.pool = rest
-	b := block{height: c.height}
+	b := made{height: c.height, unix: c.time, raw: txs}
 	for i, raw := range txs {
 		decoded, err := c.config.TxDecoder()(raw)
 		require.NoError(c, err)
@@ -390,6 +420,17 @@ func (s blockService) GetLatestBlock(context.Context, *cmtservice.GetLatestBlock
 	s.c.mu.Lock()
 	defer s.c.mu.Unlock()
 	return &cmtservice.GetLatestBlockResponse{SdkBlock: &cmtservice.Block{Header: cmtservice.Header{ChainID: chainID, Height: s.c.height, Time: s.c.time}}}, nil
+}
+
+func (s blockService) GetBlockByHeight(_ context.Context, r *cmtservice.GetBlockByHeightRequest) (*cmtservice.GetBlockByHeightResponse, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	for _, b := range s.c.blocks {
+		if b.height == r.Height {
+			return &cmtservice.GetBlockByHeightResponse{SdkBlock: &cmtservice.Block{Header: cmtservice.Header{ChainID: chainID, Height: b.height, Time: b.unix}, Data: cmtproto.Data{Txs: b.raw}}}, nil
+		}
+	}
+	return nil, status.Error(codes.InvalidArgument, "no such block")
 }
 
 func (c *localChain) serve() {

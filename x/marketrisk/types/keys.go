@@ -68,10 +68,10 @@ const (
 
 // Reasons why new exposure is refused, besides those of a price or a scope.
 const (
-	ReasonDeficit    = "market_deficit"
-	ReasonImpaired   = "market_impaired"
-	ReasonLifecycle  = "market_closing"
-	ReasonThroughput = "block_liquidations"
+	ReasonDeficit   = "market_deficit"
+	ReasonImpaired  = "market_impaired"
+	ReasonLifecycle = "market_closing"
+	ReasonRepeated  = "liquidation_repeated"
 )
 
 // MaxUnits bounds both halves of a market's priced units.

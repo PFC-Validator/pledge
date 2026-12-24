@@ -86,7 +86,7 @@ func (s KeySet) verify(gateway, id string, at int64, domain string, m pledgeway.
 // statement. An outcome is proved only by the chain.
 func (s KeySet) VerifyReceipt(r SignedReceipt) error {
 	set := 0
-	for _, has := range []bool{r.Receipt.Received != nil, r.Receipt.Queued != nil, r.Receipt.Outcome != nil} {
+	for _, has := range []bool{r.Receipt.Received != nil, r.Receipt.Queued != nil, r.Receipt.Outcome != nil, r.Receipt.SteppedAside != nil} {
 		if has {
 			set++
 		}
@@ -159,6 +159,18 @@ func ReadLog(after uint64, previous []byte, entries []LogEntry) ([]byte, error) 
 	return previous, nil
 }
 
+// Promise is by when the gateway brings the request to the chain, or nil when
+// this receipt does not say.
+func (r Receipt) Promise() *Promise {
+	switch {
+	case r.Received != nil:
+		return r.Received.Promise
+	case r.Queued != nil:
+		return r.Queued.Promise
+	}
+	return nil
+}
+
 // Matches checks a receipt against the request that a client signed.
 func (s Signed) Matches(r Receipt) error {
 	if r.Queue != s.Queue || r.Signer != s.Signer || r.RequestId != s.ID || !bytes.Equal(r.Digest, s.Digest) {
@@ -180,13 +192,21 @@ func Contradicts(a, b Receipt) bool {
 	case !request:
 		return true
 	case a.Received != nil && b.Received != nil:
-		return !bytes.Equal(a.Received.Entry, b.Received.Entry)
+		return differ(a.Received, b.Received)
 	case a.Queued != nil && b.Queued != nil:
-		return *a.Queued != *b.Queued
+		return differ(a.Queued, b.Queued)
 	case a.Outcome != nil && b.Outcome != nil:
-		return *a.Outcome != *b.Outcome
+		return differ(a.Outcome, b.Outcome)
+	case a.SteppedAside != nil && b.SteppedAside != nil:
+		return differ(a.SteppedAside, b.SteppedAside)
 	}
 	return false
+}
+
+func differ(a, b pledgeway.Marshaler) bool {
+	x, err := a.Marshal()
+	y, bad := b.Marshal()
+	return err != nil || bad != nil || !bytes.Equal(x, y)
 }
 
 // Prove shows that a request of a certified batch has its position.

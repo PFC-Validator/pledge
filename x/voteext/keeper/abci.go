@@ -175,6 +175,10 @@ func (k *Keeper) PreBlocker(next sdk.PreBlocker) sdk.PreBlocker {
 			ctx.Logger().Info("no vote extensions to apply", "height", req.Height, "err", err)
 			status.AbsentBlocks++
 			status.LastAbsentHeight, status.LastAbsentProposer = req.Height, req.ProposerAddress
+			// The modules have to know that this block hides what was signed.
+			k.apply(ctx, types.CommittedExtensions{
+				Height: req.Height - 1, Votes: make([]types.CommittedExtension, ctx.CometInfo().GetLastCommit().Votes().Len()),
+			}, status.LastBlockTime)
 		} else {
 			status.Last = k.apply(ctx, committed, status.LastBlockTime)
 			status.Last.Bytes = uint32(size)
@@ -245,11 +249,12 @@ func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, signedTime 
 	for j, s := range k.slots {
 		info := s.Info()
 		votes[j].Height, votes[j].SignedTime, votes[j].TotalPower = c.Height, signedTime, tally.TotalPower
+		votes[j].Unseen = tally.TotalPower - tally.SignedPower
 		t := types.SlotTally{Slot: info.Slot, Name: info.Name, Validators: uint32(len(votes[j].Votes)), Failed: failed[info.Slot]}
 		for _, v := range votes[j].Votes {
 			t.Power += v.Power
 		}
-		if len(votes[j].Votes) > 0 {
+		if len(votes[j].Votes) > 0 || votes[j].Possible(0) {
 			if err := inCache(ctx, func(ctx sdk.Context) error { return s.Apply(ctx, votes[j]) }); err != nil {
 				ctx.Logger().Error("a vote extension slot was not applied", "slot", info.Name, "height", ctx.BlockHeight(), "err", err)
 				t.Failed = true

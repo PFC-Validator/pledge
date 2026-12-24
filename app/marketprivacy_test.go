@@ -120,7 +120,7 @@ func TestSealedMarketOnTheApp(t *testing.T) {
 	d := newDesk(t, deskChain)
 	d.openMarkets(sealedMarket, "desk/sealed-order")
 	d.do(&privacy.MsgRegisterVenue{Owner: d.address("funder"), Market: sealedMarket, Terms: privacy.VenueTerms{
-		CommitBlocks: 8, RevealBlocks: 8, SettleBlocks: 8, IntentType: "desk/sealed-order", IntentVersion: 1}}, nil)
+		CommitBlocks: 8, RevealBlocks: 8, SettleBlocks: 39, IntentType: "desk/sealed-order", IntentVersion: 1}}, nil)
 	require.Error(t, d.try(&privacy.MsgSetVenueActive{Authority: d.address("funder"), Market: sealedMarket, Active: true}, nil))
 	d.do(&privacy.MsgSetVenueActive{Authority: d.governance(), Market: sealedMarket, Active: true}, nil)
 	d.next()

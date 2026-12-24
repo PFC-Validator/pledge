@@ -113,7 +113,7 @@ message SignedHead {
 }
 
 // Receipt is a gateway's statement about one request. Exactly one of the last
-// three fields is set and gives its type.
+// four fields is set and gives its type.
 message Receipt {
   uint32 version = 1;
   string gateway = 2;
@@ -129,12 +129,42 @@ message Receipt {
   Received received = 12;
   Queued queued = 13;
   Outcome outcome = 14;
+  SteppedAside stepped_aside = 15;
+}
+
+// Promise is by when a gateway brings a request to the chain. It is in the
+// receipt that gives the request its final position. Heights and not times
+// count, so a chain that stands still breaks no promise.
+message Promise {
+  // height is the last block that the gateway had seen.
+  int64 height = 1;
+  // by_height is the last block in which the request can first appear, taken or
+  // refused. Blocks that are more than half full do not count, nor do those in
+  // which an earlier settlement keeps the queue waiting.
+  int64 by_height = 2;
+  // hold_blocks is for how many blocks one settlement can do that. Blocks in
+  // which the market is paused or waits for its next batch come on top.
+  int64 hold_blocks = 3;
 }
 
 // Received means that the request is on the gateway's own disk.
 message Received {
   // entry is the hash of the request's LogEntry.
   bytes entry = 1;
+  // promise is missing when a broker or a committee gives the final position.
+  Promise promise = 2;
+}
+
+// SteppedAside means that the queue goes on without the request, because the
+// chain would refuse it for now. Whoever has the chain's state from then can
+// check this by running the request on it.
+message SteppedAside {
+  // height is the last block that the gateway had seen.
+  int64 height = 1;
+  string reason = 2;
+  // by_height is the last block by which the chain has the request or its
+  // refusal, counted as in a Promise. It is zero when the chain has it already.
+  int64 by_height = 3;
 }
 
 // Queued means that all in-sync replicas of a broker partition acknowledged
@@ -146,6 +176,7 @@ message Queued {
   uint32 routing_version = 4;
   int32 partition = 5;
   int64 offset = 6;
+  Promise promise = 7;
 }
 
 enum State {
@@ -197,6 +228,8 @@ message Resolution {
   Outcome outcome = 1 [(gogoproto.nullable) = false];
   // receipt is missing while only another gateway has the request.
   SignedReceipt receipt = 2;
+  // stepped_aside is set when the request stepped aside before.
+  SignedReceipt stepped_aside = 3;
 }
 
 // Flight is a transaction that may or may not be committed. A gateway stores
@@ -220,6 +253,10 @@ message Aside {
   // refused_tx_hash is empty until the chain refused it in a transaction.
   string refused_tx_hash = 3;
   bytes digest = 4;
+  // on_record means that the chain has the request or its refusal.
+  bool on_record = 5;
+  // receipt is missing when only another gateway has the request.
+  SignedReceipt receipt = 6;
 }
 
 // Inclusion proves that a committee gave a request its position.

@@ -73,8 +73,8 @@ func TestTwoGatewaysOverACommittee(t *testing.T) {
 	member, honest := members.Clients(3)
 	registered := writeJSON(t, filepath.Join(t.TempDir(), "committee.json"), members.Registered)
 	at := func(i int) string { return members.Network.Members[i].Service }
-	one := newOperated(c, "gateway-a", relays[:2], "-committee", registered, "-replicas", strings.Join([]string{(&withholder{honest: honest}).serve(t), at(0), at(1)}, ","))
-	two := newOperated(c, "gateway-b", relays[2:], "-committee", registered, "-replicas", strings.Join([]string{at(0), at(1), at(2)}, ","))
+	one := newOperated(c, "gateway-a", relays[:2], "-committee", registered, "-replicas", strings.Join([]string{(&withholder{honest: honest}).serve(t), at(0), at(1)}, ","), "-promise-blocks", unhurried)
+	two := newOperated(c, "gateway-b", relays[2:], "-committee", registered, "-replicas", strings.Join([]string{at(0), at(1), at(2)}, ","), "-promise-blocks", unhurried)
 	orders := c.orders(buys(14, func(i int) uint64 { return uint64(10 + i%3) })...)
 	doomed := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 9, until: 400})[0]
 	// Nobody gets a position past the gateways for what the chain refuses.
@@ -181,6 +181,7 @@ func TestTwoGatewaysOverACommittee(t *testing.T) {
 	require.Len(t, got, 13)
 	require.Equal(t, want, got)
 	require.Empty(t, two.audit(orders[12], through))
+	require.Empty(t, one.audit(orders[0], orders[2], orders[3], orders[11]))
 }
 
 // provesPlace checks the proof of a position with nothing but the registered
@@ -196,6 +197,11 @@ func (g *operated) provesPlace(c feed.Committee, raw []byte) {
 	sequenced, err := entry.ToSequence(raw, q)
 	require.NoError(g, err)
 	require.NoError(g, proof.Verify(c, chainID, venue, sequenced))
+	// An audit ranks the order by this position and not by the gateway's own.
+	var audited audited
+	audited.signed = q
+	require.NoError(g, auditor{rules: g.rules(), committee: c}.ranked(&audited, a.Proof.Bytes))
+	require.Equal(g, rank{"committee", proof.Position}, audited.rank)
 	proof.Signatures = proof.Signatures[:2]
 	require.Error(g, proof.Verify(c, chainID, venue, sequenced))
 }

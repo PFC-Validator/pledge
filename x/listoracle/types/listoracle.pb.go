@@ -65,7 +65,9 @@ const (
 	// the source's current version, or that a newer publication is known and not
 	// stored completely. A wallet without a match may be on it.
 	Coverage_COVERAGE_PARTIAL Coverage = 2
-	// COVERAGE_STALE means that the last confirmation is too old.
+	// COVERAGE_STALE means that the last confirmation is too old, or that this
+	// block leaves out so many votes that validators may have reported something
+	// newer. The latter is known only for the last such block.
 	Coverage_COVERAGE_STALE Coverage = 3
 	// COVERAGE_COMPLETE means that the list was confirmed recently.
 	Coverage_COVERAGE_COMPLETE Coverage = 4

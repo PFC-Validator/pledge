@@ -214,10 +214,7 @@ message Market {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
-  // liquidation_height is the last block with a liquidation, and
-  // block_positions is how many positions it was of.
-  int64 liquidation_height = 29;
-  uint32 block_positions = 30;
+  reserved 29, 30;
 }
 
 // PendingConfig waits for its approval and its height. A market has at most one.
@@ -427,10 +424,10 @@ message Params {
   uint32 max_page_size = 2;
   uint32 max_reference_length = 3;
   uint64 max_notice_blocks = 4;
-  // max_block_liquidations bounds the positions that each market liquidates in
-  // one block. No market takes from another one's. A market can set itself a
-  // lower throughput as a budget in x/operationalrisk.
-  uint32 max_block_liquidations = 5;
+  // Liquidations are not counted: a number of them would let small loans keep a
+  // large one waiting. Each pays for its own bounded work with gas. A market can
+  // limit itself by value, with a budget in x/operationalrisk.
+  reserved 5;
   // max_block_markets bounds the markets looked at when a block begins.
   uint32 max_block_markets = 6;
 }

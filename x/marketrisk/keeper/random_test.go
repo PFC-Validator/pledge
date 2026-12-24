@@ -13,7 +13,6 @@ import (
 
 	queuetypes "github.com/terra-money/core/v2/x/liquidationqueue/types"
 	"github.com/terra-money/core/v2/x/marketrisk/types"
-	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/markettest"
 )
 
@@ -73,7 +72,7 @@ func (b *book) liquidate(who string, height int64) bool {
 	repaid := min(net, a.debt)
 	left := a.collateral - sold
 	last, again := b.sold[who]
-	if sold == 0 || left > 0 && (repaid < min(target, 50) || again && repaid < a.debt && repaid <= last) {
+	if sold == 0 || left > 0 && (repaid < min(target, 50) || again && repaid < target && repaid <= last) {
 		b.slots = before
 		return false
 	}
@@ -255,13 +254,8 @@ func compareMarket(t *testing.T, seed int64, steps int) {
 // TestCrash drops the price through hundreds of positions at once. Every
 // block stays within its bounds, and at the end every loss is on record.
 func TestCrash(t *testing.T) {
-	const accounts, perBlock = 400, 25
+	const accounts, blockGas = 400, 10_000_000
 	f := setup(t)
-	g, _ := f.state()
-	p := g.Params
-	p.MaxBlockLiquidations = perBlock
-	_, err := f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: gov, Params: p})
-	f.NoError(err)
 	r := rand.New(rand.NewSource(7))
 	b := &book{at: map[string]*account{}, cash: 1_000_000, slots: make([]int64, 3), price: 100}
 	for i := range accounts {
@@ -283,7 +277,8 @@ func TestCrash(t *testing.T) {
 	b.slots = f.slots()
 	gold0, usd0 := f.bank.Total(f.ctx, gold), f.bank.Total(f.ctx, usd)
 
-	var first, last uint64
+	var first, last, most uint64
+	least := uint64(blockGas)
 	for block := 0; ; block++ {
 		if block > 200 {
 			t.Fatal("the crash is not resolved")
@@ -297,28 +292,30 @@ func TestCrash(t *testing.T) {
 		last = meter.GasConsumed()
 		b.price = max(35, b.price-15)
 		f.quote(b.price)
-		done, over := 0, 0
+		done, over, spent := 0, 0, uint64(0)
 		// Everybody tries every position, the worst way to fill a block.
 		for _, who := range b.who {
 			a := b.at[who]
 			if a.debt*10_000 <= a.collateral*b.price*7_500 {
 				continue
 			}
-			if done == perBlock {
-				_, err := f.liquidate(who, mkt)
-				require.ErrorIs(t, err, pledgeway.ErrLimit)
+			if spent+most > blockGas {
 				over++
 				continue
 			}
 			ok := b.liquidate(who, f.ctx.BlockHeight())
-			_, err := f.liquidate(who, mkt)
+			gas := storetypes.NewInfiniteGasMeter()
+			_, err := f.msg.Liquidate(f.ctx.WithGasMeter(gas), &types.MsgLiquidate{Liquidator: keep, OperationId: f.op(), Market: mkt, Borrower: who, MinRepay: n(0), MaxCollateral: n(0)})
+			spent += gas.GasConsumed()
+			if ok {
+				least, most = min(least, gas.GasConsumed()), max(most, gas.GasConsumed())
+			}
 			require.Equal(t, ok, err == nil, "%s: %v", who, err)
 			if ok {
 				done++
 				b.slots = f.slots()
 			}
 		}
-		require.LessOrEqual(t, done, perBlock)
 		f.compare(b, "block %d", block)
 		if done == 0 && over == 0 && b.price == 35 {
 			break
@@ -332,6 +329,7 @@ func TestCrash(t *testing.T) {
 		b.slots = f.slots()
 	}
 	require.LessOrEqual(t, last, first+first/10, "the start of a block does not grow")
+	require.Less(t, most, 2*least, "the work of a sale does not depend on how many there were")
 	require.Positive(t, b.deficit)
 	// Nobody owes anything that is not covered or on record.
 	for _, who := range b.who {
@@ -357,5 +355,86 @@ func TestCrash(t *testing.T) {
 	seized := queue.Received.Sub(queue.CollateralOwed())
 	require.Equal(t, seized, f.bank.Of(f.ctx, bidder, gold))
 	f.sound()
+	t.Logf("%d to %d gas for a sale", least, most)
 	t.Logf("%d liquidations of %d positions, deficit %d, reserve paid %d, dust %s", b.liqs, accounts, b.deficit, b.drawn, queue.CollateralOwed())
+}
+
+// TestNobodyDelaysALargeLiquidation searches for a borrower who gains from
+// small loans, or from small sales of the large one, while the price falls. The
+// same prices run twice from the same state: once the borrower acts first in
+// every block, and once a keeper is alone.
+func TestNobodyDelaysALargeLiquidation(t *testing.T) {
+	worst := int64(0)
+	for seed := range runs(12) {
+		r := rand.New(rand.NewSource(int64(seed)))
+		f := setup(t)
+		c := config("acme/q1")
+		c.CloseFactorBps = types.MinCloseFactorBps + uint32(r.Intn(9_001))
+		pending, err := f.msg.ProposeConfig(f.ctx, &types.MsgProposeConfig{Owner: owner, Market: mkt, Config: c})
+		f.NoError(err)
+		_, err = f.msg.ApproveConfig(f.ctx, &types.MsgApproveConfig{RiskAuthority: riskAuth, Market: mkt, Commitment: pending.Commitment, EffectiveHeight: f.ctx.BlockHeight() + 10})
+		f.NoError(err)
+		f.blocks(10)
+		large := 1_000 + r.Int63n(5_000)
+		f.loan(alice, mkt, large, large*60)
+		var small []string
+		for i := range 100 + r.Intn(500) {
+			who := markettest.Account("small" + strconv.Itoa(i))
+			f.bank.Add(f.ctx, markettest.Addr(who), gold, n(2))
+			f.loan(who, mkt, 2, 120)
+			small = append(small, who)
+		}
+		f.bid("acme/q1", 0, 10_000_000)
+		f.advance(delay)
+		var prices []int64
+		for price := int64(78 - r.Intn(10)); len(prices) < 6; price = price * (85 + r.Int63n(14)) / 100 {
+			prices = append(prices, price)
+		}
+		perBlock, crumbs := 50+r.Intn(200), r.Intn(20)
+		owes := func(who string, price int64) bool {
+			p := f.position(who, mkt)
+			return p[1]*10_000 > p[0]*price*7_500
+		}
+		// run returns what the lender and the reserve lose.
+		run := func(attack bool) int64 {
+			saved := f.ctx
+			defer func() { f.ctx = saved }()
+			f.ctx, _ = saved.CacheContext()
+			left := small
+			for _, price := range prices {
+				f.advance(1)
+				f.quote(price)
+				if attack {
+					for range min(perBlock, len(left)) {
+						if owes(left[0], price) {
+							_, err := f.liquidate(left[0], mkt)
+							f.NoError(err)
+						}
+						left = left[1:]
+					}
+					for i := range crumbs {
+						// Some are refused.
+						_, _ = f.msg.Liquidate(f.ctx, &types.MsgLiquidate{Liquidator: alice, OperationId: f.op(), Market: mkt, Borrower: alice, MinRepay: n(0), MaxCollateral: n(large >> max(0, 12-i))})
+					}
+				}
+				for owes(alice, price) {
+					_, err := f.liquidate(alice, mkt)
+					f.NoError(err, "seed %d: the large loan has to wait at %d", seed, price)
+				}
+				for _, who := range small {
+					if owes(who, price) {
+						_, err := f.liquidate(who, mkt)
+						f.NoError(err)
+					}
+				}
+			}
+			f.sound()
+			m := f.market(mkt)
+			return m.DeficitTotal.Int64() + m.ReserveDrawn.Int64()
+		}
+		alone, attacked := run(false), run(true)
+		worst = max(worst, attacked-alone)
+		require.LessOrEqual(t, attacked, alone+int64(len(small)), "seed %d", seed)
+	}
+	t.Logf("the most that anyone could add to the lender's loss is %d units", worst)
 }

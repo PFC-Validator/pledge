@@ -1,7 +1,6 @@
 package keeper_test
 
 import (
-	"fmt"
 	"math/rand"
 	"testing"
 
@@ -71,58 +70,6 @@ func TestAThinWindowPaysNothing(t *testing.T) {
 	m = hour()
 	f.True(m.FundingIndex.IsPositive())
 	f.Less(m.FundingIndex.Int64(), int64(26), "a quarter of the fee of 104 for a lot")
-	f.sound()
-}
-
-// TestLiquidationsOfOneMarketLeaveTheOthers uses up everything that dust can
-// use in one position and in one market.
-func TestLiquidationsOfOneMarketLeaveTheOthers(t *testing.T) {
-	f := setup(t)
-	f.open(mkt2, idx2, config(), 1_000_000)
-	params := types.DefaultParams()
-	params.MaxBlockLiquidations, params.MaxPositionLiquidations = 12, 4
-	_, err := f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: gov, Params: params})
-	f.NoError(err)
-	var weak []account
-	for i := range 5 {
-		a := vaultstest.NewAccount(fmt.Sprint("weak", i))
-		f.NoError(f.bank.SendCoins(f.ctx, markettest.Addr(owner), markettest.Addr(a.Addr), sdkCoins(4_000_000)))
-		weak = append(weak, a)
-	}
-	for _, id := range []string{mkt, mkt2} {
-		f.NoError(f.deposit(bob, id, 100_000_000))
-		f.NoError(f.deposit(carol, id, 100_000_000))
-		for _, a := range weak {
-			f.NoError(f.deposit(a, id, 1_100_000))
-			f.NoError(f.trade(a, bob, id, 100, 10_000))
-		}
-	}
-	f.quote(9_250)
-	f.quoteOf(idx2, 9_250)
-	sell := func(a account, id string, lots uint64) error {
-		_, err := f.liquidate(a, carol, id, lots, 9_250)
-		return err
-	}
-	full := func(do func() error) {
-		f.Contains(pledgeway.Reasons(f.refused(pledgeway.ErrLimit, do)), types.ReasonThroughput)
-	}
-	for _, a := range weak[:3] {
-		for range 2 {
-			f.NoError(sell(a, mkt, 1))
-		}
-	}
-	full(func() error { return sell(weak[0], mkt, 1) })
-	full(func() error { return sell(weak[3], mkt, 1) })
-	for _, a := range weak {
-		f.NoError(sell(a, mkt, 20), "a real sale has its place")
-	}
-	f.NoError(sell(weak[3], mkt, 20))
-	full(func() error { return sell(weak[4], mkt, 20) })
-	for _, a := range weak {
-		f.NoError(sell(a, mkt2, 25), "the other market has its own")
-	}
-	f.advance(1)
-	f.NoError(sell(weak[4], mkt, 20))
 	f.sound()
 }
 

@@ -39,7 +39,9 @@ func (a agreed) kind() int {
 // about one wallet does not hold up another.
 //
 // It also ends the completeness of a list as soon as more than two thirds say
-// that it is out of date, even if they do not agree on what is missing.
+// that it is out of date, even if they do not agree on what is missing. When
+// the block hides so many votes that this may be so, the list does not count in
+// this block, and the next proposer can show the votes again.
 func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 	sources, err := s.k.sources(ctx)
 	if err != nil {
@@ -97,6 +99,12 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 			if err := s.k.markUpdating(ctx, src.Id); err != nil {
 				return err
 			}
+		} else if votes.Possible(outdated[i]) {
+			if err := s.k.Held.Set(ctx, src.Id, ctx.BlockHeight()); err != nil {
+				return err
+			}
+			ctx.EventManager().EmitEvent(newEvent("WalletSourceHeld", src.Id,
+				number("signed_height", votes.Height), number("unseen_power", votes.Unseen), number("total_power", votes.TotalPower)))
 		}
 	}
 	var accepted []agreed

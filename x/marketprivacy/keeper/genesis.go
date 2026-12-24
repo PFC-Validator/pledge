@@ -31,6 +31,11 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 			}
 		}
 		for _, r := range g.Rounds {
+			if m, err := k.execution.Market(ctx, r.Market); err != nil {
+				return err
+			} else if r.LastSequence > m.LastSequence {
+				return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "round %s has orders that market %s never had", roundName(r), r.Market)
+			}
 			if err := k.Rounds.Set(ctx, collections.Join(r.Market, r.Number), r); err != nil {
 				return err
 			}

@@ -239,7 +239,14 @@ func (s *server) check(ctx context.Context, q entry.Signed) (code int, err error
 	if err := s.store.room(q, s.limits); err != nil {
 		return http.StatusTooManyRequests, err
 	}
-	if now := s.clock(); now.height > 0 {
+	now := s.clock()
+	if now.height == 0 {
+		// It has just started, and a promise needs the height.
+		if now, err = s.node.head(ctx); err == nil {
+			s.setClock(now)
+		}
+	}
+	if now.height > 0 {
 		if now.passed(q.Deadline) {
 			return http.StatusUnprocessableEntity, errors.New("the deadline has passed")
 		}

@@ -32,6 +32,27 @@ func (t VenueTerms) Validate(p Params) error {
 	return err
 }
 
+// LeastSettleBlocks is the shortest settle phase that is enough when every block
+// of the reveal phase was full of reveals and the blocks after it have room for
+// the same gas. Steps handle maxStep orders, and batches maxBatch of one side.
+func (t VenueTerms) LeastSettleBlocks(maxStep, maxBatch uint32) uint64 {
+	perReveal := orderGas + loadGas/uint64(maxStep) + batchGas/uint64(maxBatch)
+	// The last orders are loaded in one block and trade from the next one on, so
+	// the rest of one block can be lost.
+	least := blocks(t.RevealBlocks, perReveal) + 1
+	// The round before has to be closed first, for which there is the commit
+	// phase.
+	if closing := blocks(t.RevealBlocks, closeGas); closing > t.CommitBlocks {
+		least += closing - t.CommitBlocks
+	}
+	return least
+}
+
+// blocks is how many blocks have room for work on every reveal of a phase.
+func blocks(reveal, perReveal uint64) uint64 {
+	return (reveal*perReveal + revealGas - 1) / revealGas
+}
+
 // Validate checks a venue's form.
 func (v Venue) Validate(p Params) error {
 	if _, _, err := pledgeway.ParseRef(v.Market, p.MaxIdLength); err != nil {

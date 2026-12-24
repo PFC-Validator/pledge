@@ -13,14 +13,14 @@ import (
 
 // DefaultParams returns the starting limits.
 func DefaultParams() Params {
-	return Params{MaxIdLength: 64, MaxPageSize: 100, MaxNoticeBlocks: 432_000, MaxFills: 50, MaxBlockLiquidations: 100, MaxBlockMarkets: 50, MaxBlockCloses: 200, MaxPositionLiquidations: 10}
+	return Params{MaxIdLength: 64, MaxPageSize: 100, MaxNoticeBlocks: 432_000, MaxFills: 50, MaxBlockMarkets: 50, MaxBlockCloses: 200}
 }
 
 // Ceilings are the highest limits governance can set. Genesis is checked
 // against them and not against the current parameters, because a record
 // accepted before a limit was lowered must still import.
 func Ceilings() Params {
-	return Params{MaxIdLength: 128, MaxPageSize: 1_000, MaxNoticeBlocks: 5_000_000, MaxFills: 1_000, MaxBlockLiquidations: 10_000, MaxBlockMarkets: 1_000, MaxBlockCloses: 10_000, MaxPositionLiquidations: 1_000}
+	return Params{MaxIdLength: 128, MaxPageSize: 1_000, MaxNoticeBlocks: 5_000_000, MaxFills: 1_000, MaxBlockMarkets: 1_000, MaxBlockCloses: 10_000}
 }
 
 // Validate checks every limit for a usable range.
@@ -34,18 +34,12 @@ func (p Params) Validate() error {
 		{"max_page_size", uint64(p.MaxPageSize), uint64(c.MaxPageSize)},
 		{"max_notice_blocks", p.MaxNoticeBlocks, c.MaxNoticeBlocks},
 		{"max_fills", uint64(p.MaxFills), uint64(c.MaxFills)},
-		{"max_block_liquidations", uint64(p.MaxBlockLiquidations), uint64(c.MaxBlockLiquidations)},
 		{"max_block_markets", uint64(p.MaxBlockMarkets), uint64(c.MaxBlockMarkets)},
 		{"max_block_closes", uint64(p.MaxBlockCloses), uint64(c.MaxBlockCloses)},
-		{"max_position_liquidations", uint64(p.MaxPositionLiquidations), uint64(c.MaxPositionLiquidations)},
 	} {
 		if l.value == 0 || l.value > l.max {
 			return invalid("%s must be 1 to %d", l.name, l.max)
 		}
-	}
-	// Otherwise one position could use up what its market has.
-	if p.MaxPositionLiquidations > p.MaxBlockLiquidations/2 {
-		return invalid("max_position_liquidations must be at most half of max_block_liquidations")
 	}
 	return nil
 }

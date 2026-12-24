@@ -206,7 +206,7 @@ func TestBadRequestsWithoutSimulation(t *testing.T) {
 func TestLateSettlementsShareTheQueue(t *testing.T) {
 	c := newChain(t)
 	const hold = 6
-	g := newOperated(c, "gateway-a", relays, "-hold-blocks", fmt.Sprint(hold))
+	g := newOperated(c, "gateway-a", relays, "-hold-blocks", fmt.Sprint(hold), "-promise-blocks", unhurried)
 	orders := c.orders(append([]order{
 		{who: alice, side: market.Side_SIDE_BUY, lots: 5, price: 20}, {who: bob, side: market.Side_SIDE_SELL, lots: 5, price: 20},
 	}, buys(6, func(int) uint64 { return 10 })...)...)
@@ -453,8 +453,9 @@ func TestSpoiledSettlementIsProved(t *testing.T) {
 			found := l.found(o)
 			require.NotEmpty(t, found)
 			proved(t, found)
+			// Without the transaction it could be another publisher's doing.
 			o.TxHash = ""
-			proved(t, l.found(o))
+			require.Contains(t, kinds(l.found(o)), foundSwapped)
 		})
 	}
 }

@@ -180,7 +180,7 @@ func (k *Keeper) settleQuote(ctx sdk.Context, msg *types.MsgSettleQuote) (types.
 	}); err != nil {
 		return fail(err)
 	}
-	if err := k.checkCleared(ctx, before); err != nil {
+	if err := k.checkCleared(ctx, before, nil); err != nil {
 		return fail(err)
 	}
 	if err := k.Trades.Set(ctx, t.AcceptId, t); err != nil {

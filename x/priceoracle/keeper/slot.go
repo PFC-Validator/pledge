@@ -65,7 +65,9 @@ type report struct {
 }
 
 // Apply updates each feed that more than two thirds of the voting power
-// reported on. A feed without that keeps its price and its age.
+// reported on. A feed without that keeps its price and its age. When the votes
+// that the block does not show could have made a price that is far from the last
+// one, that one does not count in this block. The next proposer can show them.
 func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 	feeds, err := s.k.feeds(ctx)
 	if err != nil {
@@ -96,7 +98,12 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 		}
 		if !votes.Quorum(power) {
 			ctx.EventManager().EmitEvent(newEvent("PriceQuorumMissed", f.Id,
-				number("signed_height", votes.Height), number("power", power), number("total_power", votes.TotalPower)))
+				number("signed_height", votes.Height), number("power", power), number("unseen_power", votes.Unseen), number("total_power", votes.TotalPower)))
+			if votes.Possible(power) {
+				if err := s.k.hold(ctx, f, reports[i], power, votes.Unseen); err != nil {
+					return err
+				}
+			}
 			continue
 		}
 		p := types.Price{
@@ -126,6 +133,31 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 			number("power", p.Power), number("total_power", p.TotalPower)))
 	}
 	return nil
+}
+
+// hold ends the use of a price for this block unless every price that the
+// unseen validators could have made with the reports is near it.
+func (k *Keeper) hold(ctx sdk.Context, f types.Feed, reports []report, power, unseen int64) error {
+	last, ok, err := k.lastPrice(ctx, f.Id, ctx.BlockHeight())
+	if err != nil {
+		return err
+	}
+	if low, high, bounded := medianRange(reports, power, unseen); ok && bounded && f.Near(last, low) && f.Near(last, high) {
+		return nil
+	}
+	return k.Held.Set(ctx, f.Id, ctx.BlockHeight())
+}
+
+// medianRange returns the lowest and the highest median that the reports can
+// have after validators with at most the unseen power add theirs. The extremes
+// come when all of them are below or above every other report. With half of the
+// power they could set any price.
+func medianRange(reports []report, power, unseen int64) (low, high sdkmath.Int, bounded bool) {
+	if unseen >= power {
+		return low, high, false
+	}
+	value := func(r report) sdkmath.Int { return r.Value }
+	return weightedMedian(reports, power-unseen, value, compareInt), weightedMedian(reports, power+unseen, value, compareInt), true
 }
 
 func compareInt(a, b sdkmath.Int) int { return a.BigIntMut().Cmp(b.BigIntMut()) }

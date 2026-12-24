@@ -33,8 +33,14 @@ const (
 	// that crosses waits for one block per MaxBlockBatches times MaxBatchOrders
 	// orders that were in front of it when the run began, and for no others.
 	MaxBlockBatches = 10
+	// CollectGas bounds what the payment of one order can cost whoever searches
+	// for a price. It is more than twice the usual cost. A trader can make the
+	// rules of a vault so long that it takes more, and does not take part then.
+	CollectGas = 300_000
 	// QuoteFillID names the one fill of a quote or an acceptance.
 	QuoteFillID = "trade"
+	// CollectFillID names the one fill of an order that is collected in advance.
+	CollectFillID = "collect"
 	// QuoteMarket is the market that the fee schedule sees for quoted trades.
 	// It is no market's ID, because it has no namespace.
 	QuoteMarket = "rfq"
@@ -74,6 +80,8 @@ const (
 	EventOrderClosed    = "OrderClosed"
 	EventOrderSuspended = "OrderSuspended"
 	EventOrderResumed   = "OrderResumed"
+	EventOrderCollected = "OrderCollected"
+	EventOrderReturned  = "OrderReturned"
 	EventCancelMarked   = "CancelMarked"
 	EventBatchSettled   = "BatchSettled"
 	EventTradeSettled   = "TradeSettled"
@@ -101,6 +109,8 @@ const (
 	AttributeQuote         = "quote"
 	AttributeNet           = "net"
 	AttributePaused        = "paused"
+	AttributeAmount        = "amount"
+	AttributeRecipient     = "recipient"
 )
 
 // Reasons for which an order is suspended. Clients match on them, so they
@@ -111,6 +121,7 @@ const (
 	ReasonReservation     = "reservation_insufficient"
 	ReasonBeneficiary     = "beneficiary_blocked"
 	ReasonSettlementFails = "settlement_failed"
+	ReasonNotCollected    = "payment_failed"
 	ReasonTooSmall        = "below_market_minimum"
 	ReasonMinimumNotMet   = "minimum_not_met"
 )

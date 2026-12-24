@@ -11,6 +11,54 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway"
 )
 
+// TestGenesisOfCollectedOrders restores a market in the middle of a search. The
+// clearing account has the money by then.
+func TestGenesisOfCollectedOrders(t *testing.T) {
+	f := newFixture(t)
+	bought, sold := f.buy(alice, 10, 100), f.sell(bob, 4, 90)
+	f.block()
+	s := &types.PriceSearch{}
+	price, done, err := f.k.SearchPrice(f.ctx, solver.Addr, venue, 2, s)
+	require.NoError(t, err)
+	require.True(t, done)
+	require.EqualValues(t, 100, price)
+	_, err = f.cancel(alice, bought)
+	require.ErrorIs(t, err, pledgeway.ErrHeld)
+	load := func(change func(*types.GenesisState)) error {
+		g, err := f.k.ExportGenesis(f.ctx)
+		require.NoError(t, err)
+		change(g)
+		ctx, _ := f.ctx.CacheContext()
+		require.NoError(t, errors.Join(f.k.Uses.Clear(ctx, nil), f.k.Orders.Clear(ctx, nil), f.k.Book.Clear(ctx, nil)))
+		return f.k.InitGenesis(ctx, *g)
+	}
+	require.NoError(t, load(func(*types.GenesisState) {}))
+	one := sdkmath.OneInt()
+	for name, change := range map[string]func(o *types.Order){
+		"less held":       func(o *types.Order) { o.Held = o.Held.Sub(one) },
+		"more held":       func(o *types.Order) { o.Held = o.Held.Add(one) },
+		"owed for no buy": func(o *types.Order) { o.Owed = one },
+		"not collected":   func(o *types.Order) { o.Collected, o.Held = false, sdkmath.ZeroInt() },
+		"held for nobody": func(o *types.Order) { o.Collected = false },
+		"nil held":        func(o *types.Order) { o.Held = sdkmath.Int{} },
+	} {
+		require.Error(t, load(func(g *types.GenesisState) { change(&g.Orders[0]) }), name)
+	}
+	message, broken := f.k.Invariant(f.ctx)
+	require.False(t, broken, message)
+
+	res, err := f.k.SettleAt(f.ctx, solver.Addr, venue, 2, price)
+	require.NoError(t, err)
+	require.False(t, res.More)
+	require.EqualValues(t, 4, res.Batch.Lots)
+	require.Equal(t, types.OrderState_ORDER_STATE_FILLED, f.get(sold).State)
+	require.NoError(t, load(func(*types.GenesisState) {}))
+	require.NoError(t, f.k.EndCollected(f.ctx, bought))
+	require.Equal(t, types.OrderState_ORDER_STATE_EXPIRED, f.get(bought).State)
+	require.True(t, f.get(bought).Held.IsZero())
+	require.NoError(t, load(func(*types.GenesisState) {}))
+}
+
 func TestGenesisRefusesWhatDoesNotFit(t *testing.T) {
 	f := newFixture(t)
 	f.buy(alice, 10, 100)

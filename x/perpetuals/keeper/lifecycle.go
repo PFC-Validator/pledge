@@ -194,9 +194,6 @@ func absorb(ctx sdk.Context, m *types.Market, l *types.Liquidation) {
 // first. What is left over is done in later blocks, or when someone uses the
 // market. How many positions a crash puts under water changes nothing here.
 func (k *Keeper) BeginBlocker(ctx sdk.Context) error {
-	if err := k.BlockWork.Clear(ctx, nil); err != nil {
-		return err
-	}
 	params, err := k.Params.Get(ctx)
 	if err != nil {
 		return err

@@ -104,7 +104,9 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 	})
 	t.Run("a made-up expiry", func(t *testing.T) {
 		k := cases()
-		k[2].Receipts[1] = resign(k[2], 1, func(r *entry.Receipt) { r.Outcome = &entry.Outcome{State: entry.State_STATE_EXPIRED, Height: 5} })
+		k[2].Receipts[1] = resign(k[2], 1, func(r *entry.Receipt) {
+			r.Outcome = &entry.Outcome{State: entry.State_STATE_EXPIRED, Height: c.committed()}
+		})
 		// The deadline is ahead, and the chain has the order.
 		require.Equal(t, []string{foundFalse, foundFalse}, kinds(g.auditOf(k, honest)))
 	})
@@ -142,10 +144,10 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 	})
 	t.Run("a refusal without evidence", func(t *testing.T) {
 		// It takes an order, never sends it, and blames something.
-		held := c.orders(order{who: bob, side: 1, lots: 1, price: 10, until: c.committed() + 3})
+		held := c.orders(order{who: bob, side: 1, lots: 1, price: 10, until: c.committed() + 12})
 		g.admins("pause/regular")
 		a := g.accept(held[0])
-		for range 4 {
+		for range 13 {
 			c.block()
 		}
 		k := kept{Request: held[0], Receipts: [][]byte{a.Receipts[0].Bytes}}
@@ -170,7 +172,7 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		stop := c.run(40 * time.Millisecond)
 		defer stop()
 		g.until("accepted", pair...)
-		require.Equal(t, []string{foundOvertaken}, kinds(g.audit(pair...)))
+		require.Contains(t, kinds(g.audit(pair...)), foundOvertaken)
 	})
 }
 

@@ -67,6 +67,9 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 				return err
 			}
 		}
+		if message, broken := k.Invariant(ctx); broken {
+			return refuse("%s", message)
+		}
 		return nil
 	})
 }
@@ -88,8 +91,9 @@ func (k *Keeper) checkOrder(ctx sdk.Context, o types.Order) error {
 	if err := types.CheckOrder(i.Doc, signed, m, types.Ceilings()); err != nil {
 		return err
 	}
-	if signed != o.Terms || i.Doc.Principal != o.Principal || i.IsOpen() != o.IsOpen() ||
-		!i.Doc.Quantity.Sub(i.Remaining).Equal(o.Spent.Add(o.Fee)) {
+	filled := i.Doc.Quantity.Sub(i.Remaining)
+	if signed != o.Terms || i.Doc.Principal != o.Principal || i.IsOpen() != (o.IsOpen() && !o.Collected) ||
+		!o.Collected && !filled.Equal(o.Debited()) || o.Collected && !i.Remaining.IsZero() {
 		return refuse("order %s does not match its intent", o.Id)
 	}
 	return nil

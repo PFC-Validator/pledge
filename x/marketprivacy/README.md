@@ -37,24 +37,41 @@ deadline has to be the end of that round.
 ### One price for the whole round
 
 A round takes as many batches as it needs. `MsgAdvance` first matches the whole
-book in steps, without moving anything, and takes the price from the last pair
-that trades and the orders left over. Then every batch settles at that price,
-until no two orders accept it. Small orders at a better price go first and
-cannot use up the round.
+book in steps and takes the price from the last pair that trades and the orders
+left over. Then every batch settles at that price, until no two orders accept it.
+Small orders at a better price go first and cannot use up the round.
+
+Only money makes a price. Before an order counts in the search, all that it can
+cost goes from its vault to the clearing account. The vault's policy, budgets and
+the transfer have judged it then. An order that does not pay leaves the book as
+`payment_failed`, and the search goes on as if it had never been there. Nothing
+that happens to an order later changes the price:
+
+- What an order did not spend goes back to its vault when it is filled, or else
+  with the `MsgAdvance` that ends it after the round.
+- If a vault or a beneficiary cannot receive, the round goes on and the coins stay
+  on record in the order. `MsgCancelOrder` on the closed order hands them out.
+- An order that the search left out or did not need keeps its money in the vault.
 
 - One `MsgAdvance` handles at most `max_step` orders or one batch, and its sender
   pays for it. Several fit in a block.
 - A minimum fill counts in each batch. An order that wants more than one batch
   can bring it does not trade.
 - While a round of several steps is settled, its orders cannot be cancelled. The
-  lock ends with the last batch, or with the round.
-- If an order's own transfer fails before anything traded, the price is found
-  again without it.
+  lock ends with the last batch, or with the round. An order that has paid stays
+  until the round is over.
+- The payment counts in full against the budgets of the vault and of an app, also
+  when less is spent. It may use 300,000 gas. A vault with rules so long that they
+  take more cannot trade here.
 - Everything has to happen in the settle phase, because the orders expire with
-  it. Loading and settling an order that trades costs about four times the gas of
-  revealing it. With `settle_blocks` at five times `reveal_blocks`, even blocks
-  full of reveals can be settled in time. With less, a round that is flooded may
-  end in part. What was not reached keeps its funds.
+  it. To load an order, take its money, trade it and pay it back costs up to 4.6
+  times the gas of revealing it, and each step a little more. `MsgRegisterVenue`
+  works out from `reveal_blocks`, `max_step` and `max_batch_orders` how many blocks
+  a round needs whose reveal phase was full, and refuses a shorter
+  `settle_blocks`. With the default limits, 4 blocks of reveals need 20, and more
+  if the commit phase is too short to close the round before. The check is
+  repeated when governance turns the market on, but not when it changes the limits
+  later. A block must have room for one whole batch.
 
 Market owners register a market that never had an order, and that is for good.
 Governance turns it on. A market takes no other orders from then on, and nobody
@@ -73,17 +90,15 @@ that did not trade. Reveals are not simultaneous.
 ## What is not protected
 
 - A trader can read the reveals of others and then not reveal, cancel, or take the
-  funds away. This is a free option. Nothing is charged for it, and the public
-  record says who did it.
+  funds away before the search reaches the order. This is a free option. The round
+  is then the same as if that trader had never been there, so nothing is charged
+  for it. The public record says who did it.
 - Validators cannot read or change a sealed order. They can leave commitments or
   reveals out until the phase is over, and a proposer sees reveals first.
-- An order of a round with several batches can still fail after the price was
-  found, for example when its vault's policy refuses the payment. The others then
-  trade at that price or not at all.
 - Many commitments can come from one trader. The count proves nothing.
 - The market's owner can pause the market, and governance can change the fee, which
   drops orders that were signed for the old one. Such a round ends without a trade
-  and the funds stay with their owners.
+  and the funds go back to their owners.
 - Whoever gets the order and its salt can read it, and reveal it in its phase.
 
 Threshold encryption would remove the free option and needs a group of key

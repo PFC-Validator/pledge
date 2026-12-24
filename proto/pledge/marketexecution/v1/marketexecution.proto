@@ -155,6 +155,24 @@ message Order {
   // opened_height is when the order entered the book, last.
   int64 opened_height = 12;
   int64 closed_height = 13;
+  // collected tells that the clearing account took all that the order can cost
+  // before it had a price, as it does for a closed set of orders. The intent is
+  // filled then, and nothing the principal does can stop the order.
+  bool collected = 14;
+  // held is what is left of that. It goes back to the vault when the order
+  // closes, and stays here only while the vault cannot take it.
+  string held = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // owed is what a collected order bought and the beneficiary could not
+  // receive.
+  string owed = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // BatchFill is one order's part of a batch.

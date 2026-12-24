@@ -31,6 +31,10 @@ const (
 	// less, a feed whose readers are quick would never have a price.
 	minAheadSeconds = 3
 
+	defaultHiddenMove = 50
+	maxHiddenMove     = 1000
+	bps               = 10_000
+
 	ceilPageSize = 1000
 )
 
@@ -89,6 +93,9 @@ func (f Feed) Validate() error {
 			return invalid("%s of feed %s must be %d to %d", l.name, f.Id, l.min, maxSeconds)
 		}
 	}
+	if f.HiddenMoveBps > maxHiddenMove {
+		return invalid("hidden_move_bps of feed %s must be at most %d", f.Id, maxHiddenMove)
+	}
 	return nil
 }
 
@@ -110,6 +117,16 @@ func (f Feed) Check(r Report, blockTime int64) error {
 		return invalid("the observation time is outside the window of feed %s", f.Id)
 	}
 	return nil
+}
+
+// Near reports whether another value is so close to the price that it does not
+// matter for one block which of them holds.
+func (f Feed) Near(p Price, value sdkmath.Int) bool {
+	limit := int64(f.HiddenMoveBps)
+	if limit == 0 {
+		limit = defaultHiddenMove
+	}
+	return value.Sub(p.Value).Abs().MulRaw(bps).LTE(p.Value.MulRaw(limit))
 }
 
 // StateAt tells whether a price may be used. blockTime is zero when the time

@@ -434,7 +434,7 @@ func TestSealedMarket(t *testing.T) {
 	const sealed = "desk/sealed"
 	f.Market(sealed)
 	require.NoError(t, f.Privacy.RegisterVenue(f.Ctx, &marketprivacy.MsgRegisterVenue{Owner: desk.Addr, Market: sealed, Terms: marketprivacy.VenueTerms{
-		CommitBlocks: 2, RevealBlocks: 2, SettleBlocks: 3, IntentType: order, IntentVersion: 2,
+		CommitBlocks: 2, RevealBlocks: 2, SettleBlocks: 11, IntentType: order, IntentVersion: 2,
 	}}))
 	next := release(2)
 	next.Markets = []string{sealed}
@@ -445,8 +445,8 @@ func TestSealedMarket(t *testing.T) {
 	f.Block()
 	start := f.Ctx.BlockHeight()
 	salt := bytes.Repeat([]byte{1}, 32)
-	good := appstest.As(f.Order(alice, sealed, buy, 1, 100, start+7), order, 2)
-	large := appstest.As(f.Order(alice, sealed, buy, 200, 100, start+7), order, 2)
+	good := appstest.As(f.Order(alice, sealed, buy, 1, 100, start+15), order, 2)
+	large := appstest.As(f.Order(alice, sealed, buy, 200, 100, start+15), order, 2)
 	f.refuse(pledgeway.ErrNotAllowed, alice, good)
 	for _, doc := range []intents.IntentDoc{good, large} {
 		msg, err := marketprivacy.Seal(doc, alice.Addr, sealed, 1, salt)

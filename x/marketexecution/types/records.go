@@ -255,6 +255,9 @@ func (o Order) Entry() Entry {
 	return Entry{ID: o.Id, Revision: o.Revision, Price: o.Terms.Price, Lots: o.Left(), MinLots: o.Terms.MinLots}
 }
 
+// Debited is what the order's fills took so far.
+func (o Order) Debited() sdkmath.Int { return o.Spent.Add(o.Fee) }
+
 // Rank sorts a side of the book: the best price first, then the older order.
 func (o Order) Rank() uint64 {
 	if o.Terms.Side == Side_SIDE_BUY {

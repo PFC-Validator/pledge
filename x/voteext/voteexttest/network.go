@@ -307,3 +307,13 @@ func (n *Network) Tally() types.Status {
 	require.NoError(n.t, err)
 	return s
 }
+
+// LastVotes returns the place of each validator, by address, in the commit of
+// the last block.
+func (n *Network) LastVotes() map[string]int {
+	places := map[string]int{}
+	for i, v := range n.last.Votes {
+		places[string(v.Validator.Address)] = i
+	}
+	return places
+}

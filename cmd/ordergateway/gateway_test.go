@@ -87,6 +87,10 @@ func newOperated(c *localChain, name string, relays []wallet, more ...string) *o
 	return g
 }
 
+// unhurried is a promise for tests with blocks that come faster than the
+// machine can be expected to follow.
+const unhurried = "10000"
+
 func (g *operated) rules() entry.Rules {
 	o, err := parse(g.args)
 	require.NoError(g, err)
@@ -251,9 +255,12 @@ func (g *operated) audit(requests ...[]byte) []finding {
 	g.Helper()
 	var cases []kept
 	for _, raw := range requests {
-		k := kept{Request: raw}
-		for _, r := range g.status(raw).Receipts {
+		k, a := kept{Request: raw}, g.status(raw)
+		for _, r := range a.Receipts {
 			k.Receipts = append(k.Receipts, r.Bytes)
+		}
+		if a.Proof != nil {
+			k.Proof = a.Proof.Bytes
 		}
 		cases = append(cases, k)
 	}
@@ -267,7 +274,11 @@ func (g *operated) auditOf(cases []kept, log func(context.Context, entry.Queue, 
 	conn, err := dial(o.node, transport(false))
 	require.NoError(g, err)
 	defer conn.Close()
-	a := auditor{keys: g.keys, rules: o.rules, topic: o.topic, node: newNode(conn, chainID), log: log}
+	a := auditor{keys: g.keys, rules: o.rules, topic: o.topic, node: newNode(conn, chainID), log: log, ask: receiptsOf("http://" + g.listen)}
+	if o.committee != "" {
+		a.committee, err = loadCommittee(o.committee)
+		require.NoError(g, err)
+	}
 	found, err := a.run(context.Background(), cases)
 	require.NoError(g, err)
 	return found
@@ -290,7 +301,7 @@ func buys(n int, price func(int) uint64) (out []order) {
 func TestBurstCatchesUpInOrder(t *testing.T) {
 	c := newChain(t)
 	const burst = 60
-	g := newOperated(c, "gateway-a", relays, "-max-regular", fmt.Sprint(3*burst/2), "-txs-per-block", "3", "-cancel-reserve", "2", "-batch", "7")
+	g := newOperated(c, "gateway-a", relays, "-max-regular", fmt.Sprint(3*burst/2), "-txs-per-block", "3", "-cancel-reserve", "2", "-batch", "7", "-promise-blocks", unhurried)
 	resting := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 50})
 	g.start()
 	stopBlocks := c.run(60 * time.Millisecond)
@@ -380,7 +391,7 @@ func TestBurstCatchesUpInOrder(t *testing.T) {
 // committed entries over a restart.
 func TestSettlementAndStream(t *testing.T) {
 	c := newChain(t)
-	g := newOperated(c, "gateway-a", relays)
+	g := newOperated(c, "gateway-a", relays, "-promise-blocks", unhurried)
 	orders := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 5, price: 20}, order{who: bob, side: market.Side_SIDE_SELL, lots: 5, price: 20})
 	g.start()
 	defer c.run(60 * time.Millisecond)()
@@ -436,7 +447,7 @@ func (g *operated) stream(after, lines int) (out []string) {
 // through the trade queue.
 func TestQuoteSettles(t *testing.T) {
 	c := newChain(t)
-	g := newOperated(c, "gateway-a", relays)
+	g := newOperated(c, "gateway-a", relays, "-promise-blocks", unhurried)
 	quote, accept := c.quote()
 	g.start()
 	defer c.run(60 * time.Millisecond)()
@@ -470,7 +481,7 @@ func (c *localChain) refusals() (n int) {
 // batch that the chain refuses for ever.
 func TestOneBadRequestDoesNotStopTheOthers(t *testing.T) {
 	c := newChain(t)
-	g := newOperated(c, "gateway-a", relays)
+	g := newOperated(c, "gateway-a", relays, "-promise-blocks", unhurried)
 	orders := c.orders(buys(9, func(int) uint64 { return 10 })...)
 	// This one uses the reservation of another order.
 	bad := signedTwin(t, orders[1])
@@ -496,7 +507,7 @@ func TestOneBadRequestDoesNotStopTheOthers(t *testing.T) {
 // while. An order that the chain takes later is not given up before.
 func TestRefusalThatCanPass(t *testing.T) {
 	c := newChain(t)
-	g := newOperated(c, "gateway-a", relays)
+	g := newOperated(c, "gateway-a", relays, "-promise-blocks", unhurried)
 	atLeast := func(lots uint64) {
 		c.inBlock(func(ctx sdk.Context) {
 			require.NoError(t, c.market.SetMinLots(ctx, &market.MsgSetMinLots{Owner: desk.Addr, Market: venue, MinLots: lots}))
@@ -539,13 +550,13 @@ func TestRefusalThatCanPass(t *testing.T) {
 func TestExpiryIsProved(t *testing.T) {
 	c := newChain(t)
 	g := newOperated(c, "gateway-a", relays)
-	orders := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10, until: 12}, order{who: bob, side: market.Side_SIDE_BUY, lots: 1, price: 10})
+	orders := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10, until: 25}, order{who: bob, side: market.Side_SIDE_BUY, lots: 1, price: 10})
 	g.start()
 	g.admins("pause/regular")
 	g.accept(orders[0])
 	g.accept(orders[1])
 	defer c.run(60 * time.Millisecond)()
-	require.Eventually(t, func() bool { return c.committed() > 12 }, 20*time.Second, 10*time.Millisecond)
+	require.Eventually(t, func() bool { return c.committed() > 25 }, 20*time.Second, 10*time.Millisecond)
 	g.admins("resume/regular")
 	g.until("expired", orders[0])
 	g.until("accepted", orders[1])
@@ -553,11 +564,10 @@ func TestExpiryIsProved(t *testing.T) {
 	require.False(t, has)
 	// The client has the receipt, and the chain shows that it was dropped.
 	found := g.audit(orders...)
-	require.Len(t, found, 1)
-	require.Equal(t, foundDropped, found[0].Kind)
-	require.True(t, found[0].Proof)
+	require.Equal(t, []string{foundDropped, foundLate}, kinds(found))
+	require.True(t, found[0].Proof && found[1].Proof, "%v", found)
 
-	late := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10, until: 12})
+	late := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10, until: 25})
 	require.Eventually(t, func() bool {
 		code, a, err := g.submit(late[0])
 		return err == nil && code == http.StatusUnprocessableEntity && strings.Contains(a.Note, "deadline")
@@ -577,7 +587,7 @@ func TestKilledGatewayLosesNothing(t *testing.T) {
 		t.Skip("it starts processes")
 	}
 	c := newChain(t)
-	g := newOperated(c, "gateway-a", relays, "-batch", "4")
+	g := newOperated(c, "gateway-a", relays, "-batch", "4", "-promise-blocks", unhurried)
 	orders := c.orders(buys(80, func(i int) uint64 { return uint64(10 + i%7) })...)
 	resting := c.orders(buys(4, func(int) uint64 { return 5 })...)
 	c.with(func() { c.lost, c.unanswered, c.lag = 0.15, 0.25, 2 })
@@ -660,7 +670,7 @@ func (c *localChain) pick(n int) (out int) {
 // signed stays as it was.
 func TestReceiptKeyRotation(t *testing.T) {
 	c := newChain(t)
-	g := newOperated(c, "gateway-a", relays)
+	g := newOperated(c, "gateway-a", relays, "-promise-blocks", unhurried)
 	orders := c.orders(buys(3, func(int) uint64 { return 10 })...)
 	g.start()
 	stop := c.run(40 * time.Millisecond)

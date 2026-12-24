@@ -11,4 +11,5 @@ var (
 	ParamsKey = collections.NewPrefix(1)
 	FeedsKey  = collections.NewPrefix(2)
 	PricesKey = collections.NewPrefix(3)
+	HeldKey   = collections.NewPrefix(4)
 )

@@ -73,6 +73,9 @@ func settleOrder(m *types.Market, s *party, fee sdkmath.Int, q *prices, held err
 	}
 	m.Charge(&s.p, fee)
 	s.leg.Fee = fee
+	if least := m.Config.MinPositionLots; s.p.Lots != 0 && s.p.AbsLots() < least && (s.leg.Opened > 0 || s.before.AbsLots() >= least) {
+		return errorsmod.Wrapf(pledgeway.ErrLimit, "%s would have %d lots, and a position has at least %d", s.p.Trader, s.p.AbsLots(), least)
+	}
 	if s.leg.Opened == 0 {
 		// A reduction needs no price when the lots that stay are backed as well
 		// as before. With one it may also use margin that is not needed.
@@ -256,44 +259,16 @@ func (k *Keeper) settleMatch(ctx sdk.Context, m *types.Market, executor string, 
 	return f, k.backed(ctx, *m)
 }
 
-// work takes one of the liquidations that a market and a position have in this
-// block. small sales can use only half of them.
-func (k *Keeper) work(ctx sdk.Context, params types.Params, id, trader string, small bool) error {
-	for _, w := range []struct {
-		key   pairKey
-		limit uint32
-	}{{collections.Join(id, ""), params.MaxBlockLiquidations}, {collections.Join(id, trader), params.MaxPositionLiquidations}} {
-		done, _, err := market.Lookup(ctx, k.BlockWork, w.key)
-		if err != nil {
-			return err
-		}
-		limit := uint64(w.limit)
-		if small {
-			limit /= 2
-		}
-		if done >= limit {
-			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "market %s already has %d liquidations of %q in this block", id, done, w.key.K2()), types.ReasonThroughput)
-		}
-		if err := k.BlockWork.Set(ctx, w.key, done+1); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
 // liquidate closes lots of a position that has too little margin, against a
 // signed order whose trader can back them. The decision is made here from the
 // current state. The position has to fail at the index and at the mark, and
 // everything else is measured at the index, which no trade in the market moves.
 // The liquidator only chooses the order, the lots and a price within the
-// order's limit and the band around the index.
+// order's limit and the band around the index. No count can refuse a sale,
+// since whoever gains from a delay would use it up.
 func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liquidation, error) {
 	fail := func(err error) (types.Liquidation, error) { return types.Liquidation{}, err }
 	if _, err := pledgeway.Address("liquidator", msg.Liquidator); err != nil {
-		return fail(err)
-	}
-	params, err := k.Params.Get(ctx)
-	if err != nil {
 		return fail(err)
 	}
 	m, err := k.load(ctx, msg.Market)
@@ -304,10 +279,6 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 		return fail(err)
 	}
 	q, err := k.price(ctx, m)
-	if err != nil {
-		return fail(err)
-	}
-	value, err := checkTrade(m, msg.Lots, msg.Price)
 	if err != nil {
 		return fail(err)
 	}
@@ -322,18 +293,29 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	}
 	most := failing.before.AbsLots()
 	if risk.Equity.GT(risk.Required(c.FullMarginBps)) {
-		most = exact.MulDivUp(sdkmath.NewIntFromUint64(most), sdkmath.NewInt(int64(c.CloseFactorBps)), sdkmath.NewInt(types.BasisPoints)).Uint64()
+		part := exact.MulDivUp(sdkmath.NewIntFromUint64(most), sdkmath.NewInt(int64(c.CloseFactorBps)), sdkmath.NewInt(types.BasisPoints)).Uint64()
+		if most-part >= c.MinPositionLots {
+			most = part
+		}
 	}
-	if msg.Lots > most {
+	lots := msg.Lots
+	if msg.MinLots > 0 {
+		o, err := k.Orders.Get(ctx, msg.OrderId)
+		if err != nil {
+			return fail(market.NotFound(err, "order", msg.OrderId))
+		}
+		lots = min(lots, most, o.Lots-o.Filled)
+	}
+	if lots > most || lots < msg.MinLots {
 		return fail(errorsmod.Wrapf(pledgeway.ErrLimit, "%d lots of the position can be liquidated now", most))
 	}
-	small := sdkmath.NewIntFromUint64(msg.Lots).MulRaw(int64(params.MaxPositionLiquidations)).LT(sdkmath.NewIntFromUint64(most))
-	if err := k.work(ctx, params, m.Id, msg.Trader, small); err != nil {
+	value, err := checkTrade(m, lots, msg.Price)
+	if err != nil {
 		return fail(err)
 	}
 	// What the sale may cost the position grows with what the position lacks. A
 	// fixed cost would pay whoever pushes a position just below its margin.
-	long, worth := failing.before.Lots > 0, m.Terms.Value(msg.Lots, q.index)
+	long, worth := failing.before.Lots > 0, m.Terms.Value(lots, q.index)
 	cost := exact.MulDiv(worth, missing, backed)
 	penalty := sdkmath.MinInt(cost, types.Share(worth, c.LiquidationFeeBps))
 	below := worth.Sub(value)
@@ -348,7 +330,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if !long {
 		side = types.Side_SIDE_SELL
 	}
-	order, fee, err := k.take(ctx, m, msg.Liquidator, receipt, msg.OrderId, side, msg.Lots, msg.Price)
+	order, fee, err := k.take(ctx, m, msg.Liquidator, receipt, msg.OrderId, side, lots, msg.Price)
 	if err != nil {
 		return fail(err)
 	}
@@ -363,7 +345,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if !long {
 		buy, sell = failing, taker
 	}
-	if err := exchange(&m, buy, sell, msg.Lots, msg.Price); err != nil {
+	if err := exchange(&m, buy, sell, lots, msg.Price); err != nil {
 		return fail(err)
 	}
 	// While the position is worth something, a price that costs the insurance
@@ -372,7 +354,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 		return fail(errorsmod.Wrapf(pledgeway.ErrInsufficient, "at %d the position would lose %s more than its margin", msg.Price, failing.shortfall))
 	}
 	l := types.Liquidation{
-		Trader: msg.Trader, Liquidator: msg.Liquidator, OrderId: order.Id, Counterparty: order.Trader, Lots: msg.Lots, Price: msg.Price, Index: q.index, Mark: q.mark,
+		Trader: msg.Trader, Liquidator: msg.Liquidator, OrderId: order.Id, Counterparty: order.Trader, Lots: lots, Price: msg.Price, Index: q.index, Mark: q.mark,
 		Equity: risk.Equity, Realized: failing.leg.Realized, Shortfall: failing.shortfall,
 	}
 	// What the insurance pays is in the pool before anyone is paid from it. A
@@ -383,6 +365,10 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	}
 	m.PayClaim(&failing.p)
 	due := sdkmath.MinInt(penalty, failing.p.Margin)
+	// The insurance would have to pay back what such a position pays.
+	if risk.Equity.IsNegative() {
+		due = sdkmath.ZeroInt()
+	}
 	m.Charge(&failing.p, due)
 	l.LiquidatorFee = types.Share(due, c.LiquidatorShareBps)
 	l.InsuranceFee = due.Sub(l.LiquidatorFee)

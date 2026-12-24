@@ -24,8 +24,9 @@ type step struct{}
 
 type fillStep struct {
 	intent string
-	// batch, lots and price are set for an order.
+	// batch, lots and price are set for an order that is not collected.
 	batch, lots, price uint64
+	collect            bool
 }
 
 func stepOf(ctx sdk.Context, intent string) (fillStep, error) {
@@ -241,6 +242,7 @@ func (h orderHandler) Open(ctx sdk.Context, i intents.Intent) error {
 	o := types.Order{
 		Id: i.Id, Principal: i.Doc.Principal, Terms: terms, Sequence: m.NextSequence(ctx.BlockHeight()), State: types.OrderState_ORDER_STATE_OPEN,
 		Spent: sdkmath.ZeroInt(), Received: sdkmath.ZeroInt(), Fee: sdkmath.ZeroInt(), Revision: 1, OpenedHeight: ctx.BlockHeight(),
+		Held: sdkmath.ZeroInt(), Owed: sdkmath.ZeroInt(),
 	}
 	if err := errors.Join(k.Markets.Set(ctx, m.Id, m), k.setOrder(ctx, o)); err != nil {
 		return err
@@ -297,71 +299,88 @@ func (h orderHandler) Fill(ctx sdk.Context, i intents.Intent, req expected.FillR
 		if o.State != types.OrderState_ORDER_STATE_OPEN {
 			return errorsmod.Wrapf(pledgeway.ErrState, "order %s is not in the book", o.Id)
 		}
-		leg, err := o.Leg(m, s.lots, s.price)
+		if s.collect {
+			receipt, err := k.collected(ctx, i, o, req)
+			effects = []pledgeway.EffectRef{receipt.Effect}
+			return err
+		}
+		o, fill, err := k.record(ctx, m, o, s, req.FillID)
 		if err != nil {
 			return err
 		}
-		if !leg.Debit().Equal(req.Quantity) {
-			return errorsmod.Wrapf(sdkerrors.ErrLogic, "the fill of order %s is for %s and not %s", o.Id, req.Quantity, leg.Debit())
+		if debit := fill.Spent.Amount.Add(fill.Fee); !debit.Equal(req.Quantity) {
+			return errorsmod.Wrapf(sdkerrors.ErrLogic, "the fill of order %s is for %s and not %s", o.Id, req.Quantity, debit)
 		}
-		fill := types.Fill{
-			Market: m.Id, Batch: s.batch, OrderId: o.Id, Lots: s.lots, Price: s.price, Spent: leg.Gives, Received: leg.Gets,
-			Fee: leg.Fee, FeeRevision: o.Terms.Fee.Revision,
-		}
-		o.Filled, o.Revision = o.Filled+s.lots, o.Revision+1
-		o.Spent, o.Received, o.Fee = o.Spent.Add(leg.Gives.Amount), o.Received.Add(leg.Gets.Amount), o.Fee.Add(leg.Fee)
-		if err := errors.Join(
-			k.setOrder(ctx, o),
-			k.Fills.Set(ctx, collections.Join3(m.Id, s.batch, o.Id), fill),
-			k.FillsByOrder.Set(ctx, collections.Join(o.Id, s.batch)),
-		); err != nil {
+		if err := k.Orders.Set(ctx, o.Id, o); err != nil {
 			return err
 		}
 		receipt, err := k.use(ctx, i, orderFunding(o.Terms), req)
-		if err != nil {
-			return err
-		}
-		emit(ctx, types.EventTradeSettled, o.Id,
-			attribute(types.AttributeOperationID, req.FillID),
-			attribute(types.AttributeMarket, m.Id),
-			attribute(types.AttributeBatch, number(s.batch)),
-			attribute(types.AttributeLots, number(s.lots)),
-			attribute(types.AttributePrice, number(s.price)),
-			attribute(types.AttributeSpent, leg.Gives.String()),
-			attribute(types.AttributeReceived, leg.Gets.String()),
-			attribute(types.AttributeFee, leg.Fee.String()),
-			attribute(types.AttributeFeeRevision, number(o.Terms.Fee.Revision)),
-			attribute(types.AttributeFilled, number(o.Filled)))
 		effects = []pledgeway.EffectRef{receipt.Effect, pledgeway.NewEffect(ctx, types.ModuleName, "fill", m.Id+"/"+number(s.batch)+"/"+o.Id)}
-		return nil
+		return err
 	})
 	return effects, err
 }
 
-// Closed takes the order out of the book.
+// record writes a fill down and gives the order as it is after that. Storing it
+// and moving the coins are the caller's concern.
+func (k *Keeper) record(ctx sdk.Context, m types.Market, o types.Order, s fillStep, id string) (types.Order, types.Fill, error) {
+	leg, err := o.Leg(m, s.lots, s.price)
+	if err != nil {
+		return o, types.Fill{}, err
+	}
+	fill := types.Fill{
+		Market: m.Id, Batch: s.batch, OrderId: o.Id, Lots: s.lots, Price: s.price, Spent: leg.Gives, Received: leg.Gets,
+		Fee: leg.Fee, FeeRevision: o.Terms.Fee.Revision,
+	}
+	o.Filled, o.Revision = o.Filled+s.lots, o.Revision+1
+	o.Spent, o.Received, o.Fee = o.Spent.Add(leg.Gives.Amount), o.Received.Add(leg.Gets.Amount), o.Fee.Add(leg.Fee)
+	emit(ctx, types.EventTradeSettled, o.Id,
+		attribute(types.AttributeOperationID, id),
+		attribute(types.AttributeMarket, m.Id),
+		attribute(types.AttributeBatch, number(s.batch)),
+		attribute(types.AttributeLots, number(s.lots)),
+		attribute(types.AttributePrice, number(s.price)),
+		attribute(types.AttributeSpent, leg.Gives.String()),
+		attribute(types.AttributeReceived, leg.Gets.String()),
+		attribute(types.AttributeFee, leg.Fee.String()),
+		attribute(types.AttributeFeeRevision, number(o.Terms.Fee.Revision)),
+		attribute(types.AttributeFilled, number(o.Filled)))
+	return o, fill, errors.Join(
+		k.Fills.Set(ctx, collections.Join3(m.Id, s.batch, o.Id), fill),
+		k.FillsByOrder.Set(ctx, collections.Join(o.Id, s.batch)),
+	)
+}
+
+// Closed takes the order out of the book. A collected order stays there: its
+// intent is closed because it has nothing more to give.
 func (h orderHandler) Closed(ctx sdk.Context, i intents.Intent) error {
 	k := h.k
 	o, err := k.order(ctx, i.Id)
 	if err != nil {
 		return err
 	}
-	switch {
-	case o.Left() == 0:
-		o.State = types.OrderState_ORDER_STATE_FILLED
-	case i.State == intents.IntentState_INTENT_STATE_EXPIRED:
-		o.State = types.OrderState_ORDER_STATE_EXPIRED
-	default:
-		o.State = types.OrderState_ORDER_STATE_CANCELLED
-	}
-	o.Reason, o.ClosedHeight, o.Revision = "", ctx.BlockHeight(), o.Revision+1
-	if err := k.closed(ctx, o.Id, orderFunding(o.Terms)); err != nil {
+	if err := k.closed(ctx, o.Id, orderFunding(o.Terms)); err != nil || o.Collected {
 		return err
 	}
+	state := types.OrderState_ORDER_STATE_CANCELLED
+	if i.State == intents.IntentState_INTENT_STATE_EXPIRED {
+		state = types.OrderState_ORDER_STATE_EXPIRED
+	}
+	return k.setOrder(ctx, k.closeOrder(ctx, o, state))
+}
+
+// closeOrder ends an order, as filled when nothing is left of it. The caller
+// stores it.
+func (k *Keeper) closeOrder(ctx sdk.Context, o types.Order, state types.OrderState) types.Order {
+	if o.Left() == 0 {
+		state = types.OrderState_ORDER_STATE_FILLED
+	}
+	o.State, o.Reason, o.ClosedHeight, o.Revision = state, "", ctx.BlockHeight(), o.Revision+1
 	emit(ctx, types.EventOrderClosed, o.Id,
 		attribute(types.AttributeMarket, o.Terms.Market),
 		attribute(types.AttributeState, strings.ToLower(strings.TrimPrefix(o.State.String(), "ORDER_STATE_"))),
 		attribute(types.AttributeFilled, number(o.Filled)))
-	return k.setOrder(ctx, o)
+	return o
 }
 
 // CancelOrder withdraws what is left of an order. One that is not known yet is
@@ -375,7 +394,14 @@ func (k *Keeper) CancelOrder(ctx sdk.Context, msg *types.MsgCancelOrder) (releas
 		return released, false, err
 	}
 	err = atomic(ctx, func(ctx sdk.Context) error {
-		_, err := k.intents.GetIntent(ctx, msg.OrderId)
+		o, err := k.Orders.Get(ctx, msg.OrderId)
+		if err == nil && o.Collected {
+			released, err = k.claim(ctx, msg.Principal, o)
+			return err
+		} else if err != nil && !errors.Is(err, collections.ErrNotFound) {
+			return err
+		}
+		_, err = k.intents.GetIntent(ctx, msg.OrderId)
 		if err == nil {
 			released, err = k.intents.Cancel(ctx, msg.Principal, msg.OrderId)
 			return err
@@ -425,6 +451,15 @@ func (k *Keeper) ResumeOrder(ctx sdk.Context, msg *types.MsgResumeOrder) error {
 
 // unsettleable gives the reason why an order cannot be settled now, or none.
 func (k *Keeper) unsettleable(ctx sdk.Context, m types.Market, o types.Order) (string, error) {
+	if _, bps, err := k.fees.TradeFee(ctx, o.Terms.Market); err != nil {
+		return "", err
+	} else if bps != o.Terms.Fee.Bps {
+		return types.ReasonFeeChanged, nil
+	}
+	if o.Collected {
+		// Everything else was judged when its coins were taken.
+		return "", nil
+	}
 	if o.Terms.Lots < m.MinLots {
 		return types.ReasonTooSmall, nil
 	}
@@ -434,11 +469,6 @@ func (k *Keeper) unsettleable(ctx sdk.Context, m types.Market, o types.Order) (s
 	}
 	if i.Doc.Deadline.Reached(ctx) {
 		return types.ReasonExpired, nil
-	}
-	if _, bps, err := k.fees.TradeFee(ctx, o.Terms.Market); err != nil {
-		return "", err
-	} else if bps != o.Terms.Fee.Bps {
-		return types.ReasonFeeChanged, nil
 	}
 	if err := k.checkRecipient(o.Terms.Beneficiary); err != nil {
 		return types.ReasonBeneficiary, nil

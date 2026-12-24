@@ -7,12 +7,14 @@ import (
 	"testing"
 
 	"cosmossdk.io/collections"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
 	collateral "github.com/terra-money/core/v2/x/collateral/types"
 	"github.com/terra-money/core/v2/x/marketapps/appstest"
 	marketexecution "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/marketprivacy/types"
+	"github.com/terra-money/core/v2/x/pledgeway"
 )
 
 // sealedOrder is what the model knows of a sealed order.
@@ -27,12 +29,15 @@ type sealedOrder struct {
 // TestRandomRounds compares rounds in which traders do whatever they like with
 // the published matching rules applied to the orders that should count.
 func TestRandomRounds(t *testing.T) {
-	settled := 0
-	for seed := range int64(20) {
+	settled, unpaid := 0, 0
+	for seed := range int64(60) {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			rng := rand.New(rand.NewSource(seed))
 			f := newFixture(t)
-			if rng.Intn(2) == 0 {
+			// The minimum of an order depends on what one batch has to offer, so only
+			// large batches trade as if the round was one.
+			limited := rng.Intn(2) == 0
+			if limited {
 				f.limitBatch(uint32(1 + rng.Intn(3)))
 			}
 			traders := []appstest.Account{alice, bob, carol}
@@ -41,7 +46,13 @@ func TestRandomRounds(t *testing.T) {
 				var orders []*sealedOrder
 				for i := range rng.Intn(9) {
 					side := []marketexecution.Side{buy, sell}[rng.Intn(2)]
-					s := f.seal(traders[rng.Intn(3)], side, uint64(1+rng.Intn(9)), uint64(90+rng.Intn(20)))
+					s := f.draft(traders[rng.Intn(3)], side, uint64(1+rng.Intn(9)), uint64(90+rng.Intn(20)))
+					if !limited && rng.Intn(3) == 0 {
+						p := must(marketexecution.DecodeOrder(s.doc))
+						p.MinLots = uint64(1 + rng.Int63n(int64(p.Lots)))
+						s.doc.Payload = must(p.Marshal())
+					}
+					require.NoError(t, f.commit(s))
 					orders = append(orders, &sealedOrder{secret: s, sequence: i + 1, terms: must(marketexecution.DecodeOrder(s.doc))})
 				}
 				f.maybeRestart(rng)
@@ -64,10 +75,10 @@ func TestRandomRounds(t *testing.T) {
 					}
 				}
 				f.maybeRestart(rng)
-				if f.play(rng, n, orders) {
+				if f.play(rng, n, orders, &unpaid) {
 					settled++
 				}
-				f.Sound()
+				f.sound()
 				f.toNext()
 				if n > 1 && rng.Intn(2) == 0 {
 					_, _ = f.advance(n-1, uint32(1+rng.Intn(4)))
@@ -88,10 +99,11 @@ func TestRandomRounds(t *testing.T) {
 					require.Failf(t, "an order outlived its round", id)
 				}
 			}
-			f.Sound()
+			f.sound()
 		})
 	}
 	require.Greater(t, settled, 20, "the seeds exercise settlement")
+	require.Greater(t, unpaid, 15, "the seeds exercise orders that do not pay")
 }
 
 func (f *fixture) maybeRestart(rng *rand.Rand) {
@@ -115,8 +127,10 @@ func (f *fixture) openOrders(a appstest.Account) (ids []string) {
 	return ids
 }
 
-// play loads and settles a round in random steps and compares the result.
-func (f *fixture) play(rng *rand.Rand, n uint64, orders []*sealedOrder) bool {
+// play loads and settles a round in random steps and compares the result. Some
+// transfers to the clearing account fail, whatever the reason, and the orders
+// that wanted them must not have a part in anything.
+func (f *fixture) play(rng *rand.Rand, n uint64, orders []*sealedOrder, unpaid *int) bool {
 	f.Helper()
 	if !f.has(n) {
 		return false
@@ -128,18 +142,36 @@ func (f *fixture) play(rng *rand.Rand, n uint64, orders []*sealedOrder) bool {
 	}
 	f.maybeRestart(rng)
 	f.Block()
-	bids, asks := book(orders, buy), book(orders, sell)
-	price, lots, fills := marketexecution.Match(bids, asks)
-	if lots == 0 {
-		_, err := f.advance(n, 0)
-		require.Error(f, err)
-		require.Zero(f, f.round(n).Batch)
-		return false
-	}
-	r := f.mustAdvance(n)
-	for r.Batch == 0 {
+	refusing := rng.Intn(2) == 0
+	var err error
+	for err == nil && f.round(n).Batch == 0 {
 		f.maybeRestart(rng)
-		r = f.mustAdvance(n)
+		f.Bank.Fail = func(_, to string, _ sdk.Coin) error {
+			if refusing && to == marketexecution.ClearingAddress().String() && rng.Intn(2) == 0 {
+				return pledgeway.ErrNotAllowed
+			}
+			return nil
+		}
+		_, err = f.advance(n, 0)
+		f.Bank.Fail = nil
+		f.sound()
+	}
+	// The last step of a search that finds nothing leaves no trace, so what it
+	// would have found without refusals decides.
+	for _, o := range orders {
+		if o.good && f.order(o.id).Reason == marketexecution.ReasonNotCollected {
+			require.Zero(f, f.order(o.id).Filled)
+			require.False(f, f.order(o.id).Collected)
+			o.good = false
+			*unpaid++
+		}
+	}
+	price, lots, fills := marketexecution.Match(book(orders, buy), book(orders, sell))
+	r := f.round(n)
+	if err != nil {
+		require.True(f, refusing || lots == 0)
+		require.Zero(f, r.Batch)
+		return false
 	}
 	require.Equal(f, price, r.Price)
 	want, got, traded := map[string]uint64{}, map[string]uint64{}, uint64(0)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"cmp"
 	"context"
 	"errors"
@@ -105,6 +106,9 @@ type pace struct {
 	retry, maxRetry time.Duration
 	// hold is for how many blocks a settlement can keep the queue waiting.
 	hold int64
+	// promise is within how many blocks a request with nothing ahead of it is
+	// on the chain.
+	promise int64
 }
 
 const (
@@ -140,9 +144,10 @@ type drain struct {
 	key    *secp256k1.PrivKey
 	budget *budget
 	pace   pace
-	// topic takes the settlements.
-	topic string
-	now   func() time.Time
+	// topic takes the settlements. Only a matcher can make the queue wait.
+	topic    string
+	matchers []string
+	now      func() time.Time
 
 	size    int
 	gas     uint64
@@ -157,11 +162,12 @@ type drain struct {
 	launched int
 	tries    map[string]*attempt
 	served   map[string]time.Time
-	// held is the settlement at the front and since when it holds the queue.
-	// Before the height free no settlement can hold it again.
+	// held is the settlement at the front, for how many blocks it has held the
+	// queue, and the last block that was looked at. Before the height free none
+	// can hold the queue again.
 	held struct {
-		position uint64
-		since    int64
+		position    uint64
+		spent, last int64
 	}
 	free int64
 
@@ -183,6 +189,14 @@ func (d *drain) note(q entry.Signed, text string) {
 		return
 	}
 	d.notes[q.Key()] = text
+}
+
+// noted counts the open requests that the node did not want when it was last
+// asked.
+func (d *drain) noted() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.notes)
 }
 
 func (d *drain) noteOf(key string) string {
@@ -324,26 +338,29 @@ func (d *drain) sift(ctx context.Context, head clock, me account, send []resolve
 			return nil, 0, err
 		}
 		if command(*only.signed) {
-			// Its command goes on the topic even when it has to wait there,
-			// unless the queue has waited enough for now.
-			if t.ready || !t.known && t.Message < 0 && head.height >= d.free {
+			// It goes on the topic even when it has to wait there, unless the
+			// queue has waited enough for now.
+			if t.ready || !t.known && head.height >= d.free {
 				return send, t.need, nil
 			}
 			d.note(*only.signed, t.why)
-			switch holds := d.holds(head, only.position); {
-			case holds && t.silent:
+			holds, err := d.holds(ctx, head, only)
+			switch {
+			case err != nil:
+				return nil, 0, err
+			case holds && (t.silent || !t.known):
 				return send, t.need, nil
 			case holds:
 				d.until = d.now().Add(d.pace.retry)
 				return nil, 0, nil
 			}
-			return nil, 0, d.store.stepAside(d.queue, only, "", false)
+			return nil, 0, d.store.stepAside(d.queue, only, passing{why: t.why, recorded: t.known})
 		}
 		switch {
 		case t.Message >= 0 && t.Message < len(send):
 			bad := send[t.Message]
 			d.note(*bad.signed, t.why)
-			if err := d.store.stepAside(d.queue, bad, "", false); err != nil {
+			if err := d.store.stepAside(d.queue, bad, passing{why: t.why}); err != nil {
 				return nil, 0, err
 			}
 			send = slices.Delete(slices.Clone(send), t.Message, t.Message+1)
@@ -405,29 +422,42 @@ func (d *drain) rehearse(ctx context.Context, me account, send []resolved) (t tr
 
 // holds reports whether a settlement that cannot end yet keeps the queue
 // waiting. The design wants it to end before later requests go, and one that
-// never ends must not stop everybody. So it holds the queue for a number of
-// blocks, and after that the queue is free for as many.
-func (d *drain) holds(head clock, position uint64) bool {
-	if d.held.position != position {
-		d.held.position, d.held.since = position, head.height
+// never ends must not stop everybody. While the book agrees with it and only
+// the market's owner or clock keeps it, it holds the queue, because a later
+// order could spoil it. Otherwise it does so for a number of blocks, and after
+// that the queue is free for as many.
+func (d *drain) holds(ctx context.Context, head clock, only resolved) (bool, error) {
+	if !slices.Contains(d.matchers, only.signed.Signer) {
+		return false, nil
 	}
-	if head.height >= d.free && head.height-d.held.since < d.pace.hold {
-		return true
+	if d.held.position != only.position {
+		d.held.position, d.held.spent, d.held.last = only.position, 0, head.height
 	}
-	d.freed(head.height, position)
-	return false
+	passed := head.height - d.held.last
+	d.held.last = head.height
+	waits, err := d.node.waits(ctx, only.signed.Request.Settle.Terms, 0)
+	if err != nil || waits {
+		return waits, err
+	}
+	d.held.spent += passed
+	if head.height >= d.free && d.held.spent < d.pace.hold {
+		return true, nil
+	}
+	d.freed(head.height, only.position)
+	return false, nil
 }
 
 func (d *drain) freed(height int64, position uint64) {
 	if d.held.position == position {
-		d.free = max(d.free, height+height-d.held.since)
+		d.free = max(d.free, height+d.held.spent)
 		d.held.position = 0
 	}
 }
 
-// aside gives a turn to what stepped aside. Whoever waited longest for one is
-// first. The chain's first refusal is put on record in a transaction, and from
-// then on trying costs nothing.
+// aside gives a turn to what stepped aside. The chain's first refusal is put on
+// record in a transaction, and from then on trying costs nothing. What is not
+// on record yet comes first, in the order of the queue, because each has a
+// promise. Of the others, the signer who waited longest is first.
 func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error) {
 	all, err := d.store.waiting(d.queue)
 	if err != nil || len(all) == 0 {
@@ -437,7 +467,7 @@ func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error
 		clear(d.served)
 	}
 	var due []resolved
-	refused := map[uint64]string{}
+	recorded := map[uint64]bool{}
 	for _, a := range all {
 		if t := d.tries[string(a.Digest)]; t != nil && d.now().Before(t.next) {
 			continue
@@ -446,9 +476,19 @@ func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error
 		if err != nil {
 			return false, fmt.Errorf("position %d changed: %w", a.Position, err)
 		}
-		due, refused[a.Position] = append(due, resolved{position: a.Position, body: a.Body, signed: &q}), a.RefusedTxHash
+		due, recorded[a.Position] = append(due, resolved{position: a.Position, body: a.Body, signed: &q}), a.OnRecord
 	}
-	slices.SortStableFunc(due, func(a, b resolved) int { return d.served[a.signed.Signer].Compare(d.served[b.signed.Signer]) })
+	slices.SortStableFunc(due, func(a, b resolved) int {
+		switch x, y := recorded[a.position], recorded[b.position]; {
+		case x && y:
+			return d.served[a.signed.Signer].Compare(d.served[b.signed.Signer])
+		case x:
+			return 1
+		case y:
+			return -1
+		}
+		return cmp.Compare(a.position, b.position)
+	})
 	for _, r := range due[:min(len(due), asideTries)] {
 		key := string(r.signed.Digest)
 		if d.tries[key] == nil {
@@ -477,7 +517,7 @@ func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error
 		d.tries[key].later(d.now(), d.pace)
 		// What the topic has is on record there. A trial that fails without
 		// blaming the message is about the relay.
-		if !t.silent && (t.Refused != "" && (t.Message < 0 || refused[r.position] != "") || t.known && !t.ready) {
+		if !t.silent && (t.Refused != "" && (t.Message < 0 || recorded[r.position]) || t.known && !t.ready) {
 			continue
 		}
 		launched, err := d.launch(ctx, head, me, send, t.need, true)
@@ -527,6 +567,10 @@ func (d *drain) look(ctx context.Context, head clock, i item) (r resolved, open 
 	default:
 		var c *topics.Command
 		if c, seen, err = d.node.command(ctx, d.topic, q.DigestHex()); err == nil && c != nil {
+			if !carriesCommand(d.topic, enqueuedAs(*c), q) {
+				r.outcome = entry.Outcome{State: entry.State_STATE_REFUSED, Height: head.height, Reason: c.Publisher + " put another command on the topic under the settlement's ID"}
+				return r, false, nil
+			}
 			var closed bool
 			r.outcome, closed = commandOutcome(*c)
 			return r, !closed, nil
@@ -575,6 +619,21 @@ func enqueued(topic, publisher string, q entry.Signed) (*topics.MsgEnqueue, erro
 	return &topics.MsgEnqueue{
 		Publisher: publisher, Topic: topic, CommandId: q.DigestHex(), Handler: expected.HandlerSettleBatch, HandlerVersion: 1, Body: body, Deadline: t.Deadline,
 	}, err
+}
+
+// enqueuedAs is the message that put a command on its topic.
+func enqueuedAs(c topics.Command) topics.MsgEnqueue {
+	return topics.MsgEnqueue{Publisher: c.Publisher, Topic: c.Topic, CommandId: c.CommandId, Handler: c.Handler, HandlerVersion: c.HandlerVersion, Body: c.Body, Deadline: c.Deadline}
+}
+
+// carriesCommand reports whether a command is the settlement that was signed.
+func carriesCommand(topic string, m topics.MsgEnqueue, q entry.Signed) bool {
+	want, err := enqueued(topic, m.Publisher, q)
+	if err != nil {
+		return false
+	}
+	return m.Topic == want.Topic && m.CommandId == want.CommandId && m.Handler == want.Handler && m.HandlerVersion == want.HandlerVersion &&
+		bytes.Equal(m.Body, want.Body) && m.Deadline == want.Deadline
 }
 
 // messages are what the relay's own account sends. The chain takes orders from
@@ -779,7 +838,7 @@ func (d *drain) failed(f *entry.Flight, sent []resolved, r result) error {
 	case r.is(sdkerrors.ErrOutOfGas):
 		if d.gas >= d.pace.maxGas && len(sent) == 1 {
 			d.gas = 0
-			return d.store.stepAside(d.queue, only, "", true)
+			return d.store.stepAside(d.queue, only, passing{why: "it needs more gas than a transaction can have", landed: true})
 		}
 		d.size = max(1, len(sent)/2)
 		d.gas = min(d.pace.maxGas, max(d.gas, d.pace.baseGas+uint64(len(sent))*d.pace.orderGas)*2)
@@ -789,16 +848,16 @@ func (d *drain) failed(f *entry.Flight, sent []resolved, r result) error {
 		return d.store.setFlight(d.queue, nil)
 	case len(sent) > 1:
 		// The others go again without it.
-		return d.store.stepAside(d.queue, sent[min(index, len(sent)-1)], "", true)
+		return d.store.stepAside(d.queue, sent[min(index, len(sent)-1)], passing{why: clip(r.log, 200), landed: true})
 	case relayAtFault(*only.signed, r):
-		return d.store.stepAside(d.queue, only, "", true)
+		return d.store.stepAside(d.queue, only, passing{why: clip(r.log, 200), landed: true})
 	case r.clock().passed(only.signed.Deadline):
 		only.outcome = entry.Outcome{State: entry.State_STATE_EXPIRED, Height: r.height, Reason: clip(r.log, 200), RefusedTxHash: hash}
 	case r.final(*only.signed):
 		only.outcome = entry.Outcome{State: entry.State_STATE_REFUSED, Height: r.height, TxHash: hash, Codespace: r.codespace, Code: r.code, Reason: clip(r.log, 200)}
 	default:
 		d.note(*only.signed, clip(r.log, 200))
-		return d.store.stepAside(d.queue, only, hash, true)
+		return d.store.stepAside(d.queue, only, passing{why: clip(r.log, 200), refused: hash, landed: true})
 	}
 	return d.done(f, []resolved{only})
 }

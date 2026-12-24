@@ -173,6 +173,24 @@ func TestContradictions(t *testing.T) {
 	other := base
 	other.Sequence, other.RequestId = 5, "m"
 	require.False(t, entry.Contradicts(base, other))
+
+	// Neither a promise nor a reason to step aside can be told in two ways.
+	promise := func(by int64) entry.Receipt {
+		r := base
+		r.Received = &entry.Received{Entry: []byte{2}, Promise: &entry.Promise{Height: 1, ByHeight: by}}
+		return r
+	}
+	aside := func(why string) entry.Receipt {
+		r := base
+		r.Received, r.SteppedAside = nil, &entry.SteppedAside{Height: 3, Reason: why}
+		return r
+	}
+	require.False(t, entry.Contradicts(promise(9), promise(9)))
+	require.True(t, entry.Contradicts(promise(9), promise(10)))
+	require.True(t, entry.Contradicts(promise(9), base))
+	require.False(t, entry.Contradicts(aside("a"), aside("a")))
+	require.True(t, entry.Contradicts(aside("a"), aside("b")))
+	require.False(t, entry.Contradicts(aside("a"), promise(9)))
 }
 
 func TestLogHasNoHoles(t *testing.T) {

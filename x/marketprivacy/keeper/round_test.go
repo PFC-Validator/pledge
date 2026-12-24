@@ -3,9 +3,12 @@ package keeper_test
 import (
 	"bytes"
 	"encoding/hex"
+	"fmt"
+	"strings"
 	"testing"
 
 	"cosmossdk.io/collections"
+	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
@@ -15,6 +18,8 @@ import (
 	"github.com/terra-money/core/v2/x/marketprivacy/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
+	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
+	policy "github.com/terra-money/core/v2/x/policy/types"
 )
 
 func TestSealedBatch(t *testing.T) {
@@ -40,22 +45,25 @@ func TestSealedBatch(t *testing.T) {
 	batch, err := f.Exec.Markets.Get(f.Ctx, sealed)
 	require.NoError(t, err)
 	paid := int64(3 * batch.LastPrice * appstest.Tick)
-	require.Equal(t, int64(appstest.Endowment)-paid-share(paid, 10), f.Has(alice, appstest.USD))
+	left := f.order(bought).Held.Int64()
+	require.EqualValues(t, 5*100*appstest.Tick+share(5*100*appstest.Tick, 10)-paid-share(paid, 10), left, "what is left of the most that the order can cost")
+	require.Equal(t, int64(appstest.Endowment)-paid-share(paid, 10), f.Has(alice, appstest.USD)+left)
 	require.Equal(t, int64(appstest.Endowment)-3*appstest.Lot-share(3*appstest.Lot, 10), f.Has(bob, appstest.Luna))
 	require.Equal(t, share(paid, 10), f.Community(appstest.USD), "the community fee is paid as in any other market")
 	require.Equal(t, share(3*appstest.Lot, 10), f.Community(appstest.Luna))
 	f.Refused(pledgeway.ErrState, func() error { _, err := f.advance(1, 0); return err })
-	f.Sound()
+	f.sound()
 
 	f.toNext()
 	r = f.mustAdvance(1)
 	require.EqualValues(t, 2, r.Removed)
 	require.False(t, f.order(bought).IsOpen())
+	require.Equal(t, int64(appstest.Endowment)-paid-share(paid, 10), f.Has(alice, appstest.USD))
 	require.Zero(t, f.Reserved(alice, appstest.USD))
 	require.Zero(t, f.Reserved(bob, appstest.Luna))
 	f.Refused(pledgeway.ErrState, func() error { _, err := f.advance(1, 0); return err })
 	f.Restart()
-	f.Sound()
+	f.sound()
 	require.EqualValues(t, 1, f.round(1).Batch, "the round stays as a receipt")
 }
 
@@ -230,7 +238,7 @@ func TestWithheldReveal(t *testing.T) {
 	require.EqualValues(t, 25, res.Handled)
 	f.Restart()
 	require.EqualValues(t, 62, f.mustAdvance(1).Removed)
-	f.Sound()
+	f.sound()
 }
 
 func TestPhases(t *testing.T) {
@@ -311,7 +319,7 @@ func TestSmallOrdersDoNotDisplaceALargeOne(t *testing.T) {
 	}
 	price := r.Price
 	require.Zero(t, r.Batch, "the round goes on")
-	// Nobody can take back an order that made the price.
+	// Nobody can take back an order that made the price, before the round is over.
 	f.Refused(pledgeway.ErrHeld, func() error {
 		_, _, err := f.Exec.CancelOrder(f.Ctx, &marketexecution.MsgCancelOrder{Principal: alice.Addr, OrderId: bought})
 		return err
@@ -327,22 +335,177 @@ func TestSmallOrdersDoNotDisplaceALargeOne(t *testing.T) {
 	for n := range r.Batches {
 		require.Equal(t, price, must(f.Exec.Batches.Get(f.Ctx, collections.Join(sealed, r.Batch-n))).Price)
 	}
-	_, _, err := f.Exec.CancelOrder(f.Ctx, &marketexecution.MsgCancelOrder{Principal: alice.Addr, OrderId: bought})
-	require.NoError(t, err, "the settlement is over")
-	f.Sound()
+	f.sound()
+	f.toNext()
+	cancel := &marketexecution.MsgCancelOrder{Principal: carol.Addr, OrderId: bought}
+	f.Refused(pledgeway.ErrUnauthorized, func() error { _, _, err := f.Exec.CancelOrder(f.Ctx, cancel); return err })
+	cancel.Principal = alice.Addr
+	released, _, err := f.Exec.CancelOrder(f.Ctx, cancel)
+	require.NoError(t, err)
+	require.Equal(t, f.order(bought).Terms.Lots, uint64(1_000))
+	require.True(t, released.IsPositive())
+	require.Equal(t, marketexecution.OrderState_ORDER_STATE_EXPIRED, f.order(bought).State)
+	f.Refused(pledgeway.ErrState, func() error { _, _, err := f.Exec.CancelOrder(f.Ctx, cancel); return err })
+	f.sound()
 }
 
-// TestFailingOrderMakesNoPrice has the best buyer unable to receive anything.
-// The price is found again without that order.
-func TestFailingOrderMakesNoPrice(t *testing.T) {
+// limit has a trader's vault pay no more than one unit from now on.
+func (f *fixture) limit(a appstest.Account) {
+	f.Helper()
+	rules := policy.Rules{Scope: appstest.Vault(a), Admin: a.Addr, Reason: "test"}
+	for _, denom := range []string{appstest.Luna, appstest.USD} {
+		rules.Budgets = append(rules.Budgets, policy.Budget{Denom: denom, Capacity: sdkmath.OneInt(), RefillPerBlock: sdkmath.OneInt()})
+	}
+	_, err := policykeeper.NewMsgServerImpl(f.Policy).SetRules(f.Ctx, &policy.MsgSetRules{Signer: a.Addr, Rules: rules})
+	require.NoError(f, err)
+}
+
+// TestOnlyMoneyMakesAPrice has a trader whose orders would change the price and
+// who does not pay, from the start or once the search has begun.
+func TestOnlyMoneyMakesAPrice(t *testing.T) {
+	for name, late := range map[string]bool{"from the start": false, "after the first step": true} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.limitBatch(3)
+			large, other := f.seal(alice, buy, 1_000, 100), f.seal(bob, sell, 1_000, 90)
+			all := []secret{f.seal(alice, sell, 5, 80)}
+			for range 5 {
+				all = append(all, f.seal(bob, buy, 1, 300))
+			}
+			var phantoms []secret
+			for i := range 8 {
+				phantoms = append(phantoms, f.seal(carol, buy, 1_000, uint64(290-i)))
+			}
+			f.toReveal()
+			bought, sold := f.reveal(large), f.reveal(other)
+			var ids []string
+			for _, s := range all {
+				f.reveal(s)
+			}
+			for _, s := range phantoms {
+				ids = append(ids, f.reveal(s))
+			}
+			if !late {
+				f.limit(carol)
+			}
+			f.toSettle()
+			f.mustAdvance(1)
+			f.Block()
+			if late {
+				require.NotNil(t, f.mustAdvance(1).Search)
+				f.limit(carol)
+			}
+			r := f.trade(1)
+			require.EqualValues(t, 95, r.Price)
+			require.EqualValues(t, 1_000, f.order(bought).Filled)
+			require.EqualValues(t, 1_000, f.order(sold).Filled)
+			for _, id := range ids {
+				o := f.order(id)
+				require.Zero(t, o.Filled)
+				require.Equal(t, marketexecution.ReasonNotCollected, o.Reason)
+				require.False(t, o.Collected)
+			}
+			f.Restart()
+			f.sound()
+		})
+	}
+}
+
+// TestManyThatDoNotPay stand in front, as many as eight steps handle. No step
+// is lost, because each goes on where the last one stopped.
+func TestManyThatDoNotPay(t *testing.T) {
 	f := newFixture(t)
+	f.limitBatch(5)
+	a, b := f.seal(alice, buy, 10, 100), f.seal(bob, sell, 10, 90)
+	var all []secret
+	for range 40 {
+		all = append(all, f.seal(carol, buy, 1, 200))
+	}
+	f.toReveal()
+	bought := f.reveal(a)
+	f.reveal(b)
+	for _, s := range all {
+		f.reveal(s)
+	}
+	f.limit(carol)
+	f.toSettle()
+	f.mustAdvance(1)
+	f.Block()
+	calls := 0
+	for f.round(1).Batch == 0 {
+		calls++
+		f.mustAdvance(1)
+		f.Restart()
+	}
+	require.LessOrEqual(t, calls, 9)
+	require.EqualValues(t, 95, f.round(1).Price)
+	require.EqualValues(t, 10, f.order(bought).Filled)
+	f.sound()
+}
+
+// TestDearVault has a vault whose rules are as long as they can be. Its order
+// has to stay cheap for others, or stay out.
+func TestDearVault(t *testing.T) {
+	f := newFixture(t)
+	rules := policy.Rules{Scope: appstest.Vault(carol), Admin: carol.Addr, Reason: strings.Repeat("r", 256), RecoveryThreshold: 1, RelaxationDelayBlocks: 1}
+	address := func(i int) string { return sdk.AccAddress(bytes.Repeat([]byte{byte(i + 1)}, 32)).String() }
+	for i := range 64 {
+		grant := policy.Grant{Principal: address(i), MaxAmount: sdkmath.ZeroInt()}
+		for j := range 64 {
+			grant.Actions = append(grant.Actions, fmt.Sprintf("a-very-long-action-%d", j))
+		}
+		rules.Grants = append(rules.Grants, grant)
+		rules.Recovery = append(rules.Recovery, address(i))
+	}
+	_, err := policykeeper.NewMsgServerImpl(f.Policy).SetRules(f.Ctx, &policy.MsgSetRules{Signer: carol.Addr, Rules: rules})
+	require.NoError(t, err)
 	bad, a, b := f.seal(carol, buy, 10, 300), f.seal(alice, buy, 10, 100), f.seal(bob, sell, 10, 90)
+	f.toReveal()
+	dear, bought := f.reveal(bad), f.reveal(a)
+	f.reveal(b)
+	f.toSettle()
+	f.mustAdvance(1)
+	f.Block()
+	before := f.Ctx.GasMeter().GasConsumed()
+	require.EqualValues(t, 95, f.mustAdvance(1).Price)
+	require.Less(t, f.Ctx.GasMeter().GasConsumed()-before, uint64(1_500_000))
+	require.Equal(t, marketexecution.ReasonNotCollected, f.order(dear).Reason)
+	require.EqualValues(t, 10, f.order(bought).Filled)
+	f.sound()
+}
+
+// TestUnpaidOrderLeavesNobodyOut has an order without money use up what another
+// one needs for its minimum.
+func TestUnpaidOrderLeavesNobodyOut(t *testing.T) {
+	f := newFixture(t)
+	phantom, picky, s := f.seal(carol, buy, 10, 300), f.draft(alice, buy, 10, 100), f.seal(bob, sell, 10, 90)
+	p := must(marketexecution.DecodeOrder(picky.doc))
+	p.MinLots = p.Lots
+	picky.doc.Payload = must(p.Marshal())
+	require.NoError(t, f.commit(picky))
+	f.toReveal()
+	f.reveal(phantom)
+	bought := f.reveal(picky)
+	f.reveal(s)
+	f.limit(carol)
+	require.EqualValues(t, 95, f.finish(1).Price)
+	require.EqualValues(t, 10, f.order(bought).Filled)
+	f.sound()
+}
+
+// TestUnpayableTraderStopsNobody has the best buyer, whose money is good,
+// unable to receive anything. The others trade at the price that this order
+// had a part in, and what it bought waits for it.
+func TestUnpayableTraderStopsNobody(t *testing.T) {
+	f := newFixture(t)
+	bad, a, b := f.seal(carol, buy, 10, 300), f.seal(alice, buy, 10, 100), f.seal(bob, sell, 20, 90)
 	f.toReveal()
 	failing, bought := f.reveal(bad), f.reveal(a)
 	f.reveal(b)
 	f.toSettle()
 	f.mustAdvance(1)
 	f.Block()
+	has := f.Has(carol, appstest.Luna)
 	f.Bank.Fail = func(_, to string, _ sdk.Coin) error {
 		if to == carol.Addr {
 			return pledgeway.ErrNotAllowed
@@ -350,13 +513,65 @@ func TestFailingOrderMakesNoPrice(t *testing.T) {
 		return nil
 	}
 	r := f.mustAdvance(1)
-	require.Zero(t, r.Price)
-	require.Equal(t, marketexecution.ReasonSettlementFails, f.order(failing).Reason)
-	r = f.mustAdvance(1)
 	require.EqualValues(t, 95, r.Price)
 	require.EqualValues(t, 1, r.Batch)
 	require.EqualValues(t, 10, f.order(bought).Filled)
-	f.Sound()
+	o := f.order(failing)
+	require.Equal(t, marketexecution.OrderState_ORDER_STATE_FILLED, o.State)
+	require.Equal(t, o.Received, o.Owed)
+	require.True(t, o.Held.IsPositive(), "the vault cannot take the rest back either")
+	require.Equal(t, has, f.Has(carol, appstest.Luna))
+	f.Restart()
+	cancel := &marketexecution.MsgCancelOrder{Principal: carol.Addr, OrderId: failing}
+	f.Bank.Fail = func(_, to string, _ sdk.Coin) error {
+		if to == carol.Addr {
+			return pledgeway.ErrNotAllowed
+		}
+		return nil
+	}
+	f.Refused(pledgeway.ErrNotAllowed, func() error { _, _, err := f.Exec.CancelOrder(f.Ctx, cancel); return err })
+	f.toNext()
+	f.mustAdvance(1)
+	require.Equal(t, o, f.order(failing), "the round is removed, and the claim is not")
+	f.Bank.Fail = nil
+	released, _, err := f.Exec.CancelOrder(f.Ctx, cancel)
+	require.NoError(t, err)
+	require.Equal(t, o.Held, released)
+	require.Equal(t, has+o.Received.Int64(), f.Has(carol, appstest.Luna))
+	require.True(t, f.order(failing).Held.IsZero())
+	f.Refused(pledgeway.ErrState, func() error { _, _, err := f.Exec.CancelOrder(f.Ctx, cancel); return err })
+	f.sound()
+}
+
+// TestResumedOrderStaysOut has a trader fail to pay, and come back once the
+// price is known.
+func TestResumedOrderStaysOut(t *testing.T) {
+	f := newFixture(t)
+	f.limitBatch(1)
+	bad, a, b := f.seal(carol, buy, 10, 300), f.seal(alice, buy, 10, 100), f.seal(bob, sell, 20, 90)
+	f.toReveal()
+	failing := f.reveal(bad)
+	f.reveal(a)
+	sold := f.reveal(b)
+	f.toSettle()
+	f.mustAdvance(1)
+	f.Block()
+	f.Bank.Fail = func(from, _ string, _ sdk.Coin) error {
+		if from != marketexecution.ClearingAddress().String() {
+			return pledgeway.ErrNotAllowed
+		}
+		return nil
+	}
+	for f.order(failing).State == marketexecution.OrderState_ORDER_STATE_OPEN {
+		f.mustAdvance(1)
+	}
+	f.Bank.Fail = nil
+	require.NoError(t, f.Exec.ResumeOrder(f.Ctx, &marketexecution.MsgResumeOrder{Principal: carol.Addr, OrderId: failing}))
+	f.Block()
+	require.EqualValues(t, 90, f.trade(1).Price)
+	require.EqualValues(t, 10, f.order(sold).Filled)
+	require.Zero(t, f.order(failing).Filled)
+	f.sound()
 }
 
 // TestUnmetMinimumMakesNoPrice has a buyer at the best price that wants more
@@ -380,7 +595,7 @@ func TestUnmetMinimumMakesNoPrice(t *testing.T) {
 	for i, lots := range []uint64{0, 1, 10, 11} {
 		require.Equal(t, lots, f.order(ids[i]).Filled)
 	}
-	f.Sound()
+	f.sound()
 }
 
 // TestOrderOfAnotherRound commits an order that could trade later than its
@@ -433,7 +648,7 @@ func TestNoWayAround(t *testing.T) {
 	}
 	f.Block()
 	require.NoError(t, settle(appstest.Market, 1))
-	f.Sound()
+	f.sound()
 }
 
 // TestLostFunding takes the means of revealed orders away before they are
@@ -457,7 +672,7 @@ func TestLostFunding(t *testing.T) {
 	require.Equal(t, "pledgeway/6", f.got(1, 3).Reason)
 	require.Equal(t, "pledgeway/4", f.got(1, 4).Reason)
 	f.Restart()
-	f.Sound()
+	f.sound()
 }
 
 func TestRevealNeedsFundsNow(t *testing.T) {
@@ -515,7 +730,7 @@ func TestLeftovers(t *testing.T) {
 	require.Equal(t, types.RevealState_REVEAL_STATE_CLOSED, f.got(1, 1).State)
 	f.Restart()
 	f.mustAdvance(1)
-	f.Sound()
+	f.sound()
 }
 
 // TestStoppedRound cannot be settled in time. It ends without a trade and
@@ -538,7 +753,7 @@ func TestStoppedRound(t *testing.T) {
 	require.Zero(t, r.Batch)
 	require.Zero(t, f.Reserved(alice, appstest.USD)+f.Reserved(bob, appstest.Luna))
 	require.EqualValues(t, appstest.Endowment, f.Has(alice, appstest.USD))
-	f.Sound()
+	f.sound()
 }
 
 func TestFeeChange(t *testing.T) {
@@ -586,7 +801,8 @@ func TestRegistration(t *testing.T) {
 	for name, change := range map[string]func(v *types.VenueTerms){
 		"no commit phase":  func(v *types.VenueTerms) { v.CommitBlocks = 0 },
 		"no reveal phase":  func(v *types.VenueTerms) { v.RevealBlocks = 0 },
-		"too little time":  func(v *types.VenueTerms) { v.SettleBlocks = 1 },
+		"too little time":  func(v *types.VenueTerms) { v.SettleBlocks-- },
+		"no settle phase":  func(v *types.VenueTerms) { v.SettleBlocks = 0 },
 		"too long":         func(v *types.VenueTerms) { v.RevealBlocks = 10_001 },
 		"no version":       func(v *types.VenueTerms) { v.IntentVersion = 0 },
 		"unknown type":     func(v *types.VenueTerms) { v.IntentType = "desk/none" },
@@ -608,6 +824,27 @@ func TestRegistration(t *testing.T) {
 		_, err := f.msg().UpdateParams(f.Ctx, &types.MsgUpdateParams{Authority: desk.Addr, Params: types.DefaultParams()})
 		return err
 	})
+}
+
+// TestSettlePhaseFollowsTheLimits has governance shrink the batches between the
+// registration and the start of a venue. Each batch costs something by itself,
+// so a round then takes longer.
+func TestSettlePhaseFollowsTheLimits(t *testing.T) {
+	f := newFixture(t)
+	require.NoError(t, f.activate(gov, false))
+	f.limitBatch(1)
+	f.Refused(nil, func() error { return f.activate(gov, true) })
+	require.NoError(t, f.activate(gov, false), "stopping it is always possible")
+	f.Restart()
+	f.limitBatch(100)
+	require.NoError(t, f.activate(gov, true))
+
+	longer := types.VenueTerms{CommitBlocks: 4, RevealBlocks: 4}
+	require.EqualValues(t, 20, longer.LeastSettleBlocks(50, 100))
+	require.EqualValues(t, 32, longer.LeastSettleBlocks(50, 1))
+	require.Greater(t, longer.LeastSettleBlocks(1, 100), longer.LeastSettleBlocks(50, 100))
+	longer.CommitBlocks = 1
+	require.EqualValues(t, 23, longer.LeastSettleBlocks(50, 100), "the round before is closed in the same time")
 }
 
 // TestSettlementPolicy pauses the market's batches in x/policy. The guard
