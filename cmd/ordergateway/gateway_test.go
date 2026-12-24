@@ -554,8 +554,8 @@ func TestRefusalThatCanPass(t *testing.T) {
 	require.Equal(t, []string{foundGivenUp}, kinds(g.audit(orders[2])))
 }
 
-// TestExpiryIsProved holds an order back until the chain cannot take it.
-func TestExpiryIsProved(t *testing.T) {
+// TestExpiryIsFound holds an order back until the chain cannot take it.
+func TestExpiryIsFound(t *testing.T) {
 	c := newChain(t)
 	g := newOperated(c, "gateway-a", relays)
 	orders := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10, until: 25}, order{who: bob, side: market.Side_SIDE_BUY, lots: 1, price: 10})
@@ -573,7 +573,8 @@ func TestExpiryIsProved(t *testing.T) {
 	// The client has the receipt, and the chain shows that it was dropped.
 	found := g.audit(orders...)
 	require.Equal(t, []string{foundDropped, foundLate}, kinds(found))
-	require.True(t, found[0].Proof && found[1].Proof, "%v", found)
+	require.False(t, found[0].Proof || found[1].Proof, "%v", found)
+	require.Equal(t, 2, sum(g.name, 2, found, g.excuses).Unexplained)
 
 	late := c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10, until: 25})
 	require.Eventually(t, func() bool {
@@ -697,6 +698,8 @@ func TestReceiptKeyRotation(t *testing.T) {
 	g.keys.Keys[0].UntilMs = now
 	g.keys.Keys = append(g.keys.Keys, entry.Key{ID: entry.KeyID(public), PublicKey: hex.EncodeToString(public), FromMs: now})
 	writeJSON(t, filepath.Join(g.dir, "keys.json"), g.keys)
+	// Both keys are good in the millisecond of the change.
+	time.Sleep(2 * time.Millisecond)
 	require.ErrorContains(t, serve(t.Context(), g.args), "not in use", "the old key's window is over")
 	require.NoError(t, os.WriteFile(filepath.Join(g.dir, "receipt"), []byte(hex.EncodeToString(next.Seed())), 0o600))
 	g.start()

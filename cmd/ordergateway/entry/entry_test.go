@@ -163,6 +163,7 @@ func TestReceiptsAreTheGateways(t *testing.T) {
 	oldKey.UntilMs, nowKey.FromMs = 1_000, 900
 	set := entry.KeySet{Gateway: "gateway-a", Keys: []entry.Key{oldKey, nowKey}}
 	require.NoError(t, set.Validate())
+	require.True(t, set.Rotates(1_000) && set.Rotates(900) && !set.Rotates(950))
 	receipt := entry.Receipt{ChainId: chainID, Market: venue, Queue: q.Queue, Sequence: 4, Signer: q.Signer, RequestId: q.ID, Digest: q.Digest, UnixMs: 950, Received: &entry.Received{Entry: pledgeway.Hash([]byte("e"))}}
 	for _, s := range []entry.Signer{old, now} {
 		signed, err := s.Receipt(receipt)
@@ -180,7 +181,7 @@ func TestReceiptsAreTheGateways(t *testing.T) {
 		}
 	}
 	// Outside their windows the keys say nothing.
-	receipt.UnixMs = 1_000
+	receipt.UnixMs = 1_001
 	late, err := old.Receipt(receipt)
 	require.NoError(t, err)
 	require.Error(t, set.VerifyReceipt(late))

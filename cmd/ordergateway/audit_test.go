@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"slices"
 	"testing"
 	"time"
 
@@ -81,6 +82,16 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		require.Contains(t, kinds(found), foundConflict)
 		require.Contains(t, kinds(found), foundRewritten)
 		require.True(t, found[0].Proof)
+		// In the millisecond in which the key changes it proves nothing.
+		ms := decodeReceipt(t, k[1].Receipts[0]).Receipt.UnixMs
+		keys := g.keys
+		defer func() { g.keys = keys }()
+		g.keys.Keys = append(slices.Clone(keys.Keys), entry.Key{ID: "next", FromMs: ms})
+		found = g.auditOf(k[1:2], honest)
+		require.Contains(t, kinds(found), foundConflict)
+		for _, f := range found {
+			require.False(t, f.Proof, "%v", f)
+		}
 	})
 	t.Run("a log without the request", func(t *testing.T) {
 		headed := time.UnixMilli(decodeReceipt(t, cases()[3].Receipts[0]).Receipt.UnixMs)
@@ -155,8 +166,6 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		// It takes an order, never sends it, and blames something.
 		held := c.orders(order{who: bob, side: 1, lots: 1, price: 10, until: c.committed() + 12})
 		g.admins("pause/regular")
-		// Its promise starts when the reservation is there.
-		require.Eventually(t, func() bool { return g.load().Height == c.committed() }, 5*time.Second, 5*time.Millisecond)
 		a := g.accept(held[0])
 		for range 13 {
 			c.block()
@@ -167,8 +176,9 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		}))
 		found := g.auditOf([]kept{k}, honest)
 		require.Equal(t, []string{foundDropped}, kinds(found))
-		require.True(t, found[0].Proof)
+		require.False(t, found[0].Proof)
 		require.Contains(t, found[0].Detail, "you had no funds")
+		require.Equal(t, excusedUnexplained, g.excuses[0].Kind)
 	})
 	t.Run("an order that overtook another", func(t *testing.T) {
 		g.admins("resume/regular")

@@ -23,8 +23,8 @@ const ReceiptVersion = 1
 type Key struct {
 	ID        string `json:"id"`
 	PublicKey string `json:"public_key"`
-	// FromMs and UntilMs are the window in which the key signs. An UntilMs of
-	// zero is open.
+	// FromMs and UntilMs are the window in which the key signs, with both ends.
+	// An UntilMs of zero is open.
 	FromMs  int64 `json:"from_ms"`
 	UntilMs int64 `json:"until_ms,omitempty"`
 }
@@ -74,12 +74,18 @@ func (s KeySet) verify(gateway, id string, at int64, domain string, m pledgeway.
 		if !pledgeway.VerifyEd25519(public, signed, signature) {
 			return errors.New("the gateway's signature does not match")
 		}
-		if at < k.FromMs || k.UntilMs != 0 && at >= k.UntilMs {
+		if at < k.FromMs || k.UntilMs != 0 && at > k.UntilMs {
 			return fmt.Errorf("key %s was not in use at %d", id, at)
 		}
 		return nil
 	}
 	return fmt.Errorf("gateway %s has no key %.80q", s.Gateway, id)
+}
+
+// Rotates reports whether a key's window begins or ends in this millisecond.
+// Which key signs then is a matter of chance, so nothing is proved by it.
+func (s KeySet) Rotates(ms int64) bool {
+	return slices.ContainsFunc(s.Keys, func(k Key) bool { return k.FromMs == ms || k.UntilMs == ms })
 }
 
 // VerifyReceipt checks a receipt's form and signature. It proves who made the

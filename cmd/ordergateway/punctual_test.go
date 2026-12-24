@@ -18,13 +18,11 @@ import (
 	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	cmtservice "github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	consensustypes "github.com/cosmos/cosmos-sdk/x/consensus/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
-	collateral "github.com/terra-money/core/v2/x/collateral/types"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	topics "github.com/terra-money/core/v2/x/topics/types"
@@ -73,9 +71,8 @@ func oneOrder(c *localChain) []byte {
 	return c.orders(order{who: alice, side: 1, lots: 1, price: 10})[0]
 }
 
-// TestBrokenPromiseIsFound has a gateway that keeps each kind of request. For an
-// order the first receipt and the chain are all that it takes to prove it. A
-// cancel depends on its account, and a settlement on the book.
+// TestBrokenPromiseIsFound has a gateway that keeps each kind of request. The
+// proposers could have done it, so each is listed with whose blocks these were.
 func TestBrokenPromiseIsFound(t *testing.T) {
 	for name, make := range map[string]func(*localChain) []byte{
 		"order": oneOrder,
@@ -103,14 +100,20 @@ func TestBrokenPromiseIsFound(t *testing.T) {
 			l.c.block()
 			found := l.now()
 			require.Equal(t, []string{foundLate}, kinds(found))
-			if name == "order" {
-				proved(t, found)
-				require.Empty(t, l.excuses)
-				return
-			}
 			l.open(found)
-			require.Equal(t, excusedUnknown, l.excuses[0].Kind)
-			require.EqualValues(t, promised, l.excuses[0].Blocks)
+			require.Len(t, l.excuses, 1)
+			e := l.excuses[0]
+			require.Equal(t, excusedUnexplained, e.Kind)
+			require.EqualValues(t, promised, e.Blocks)
+			require.Len(t, e.Full, promised)
+			require.Equal(t, full{Height: p.Height + 1, Proposer: fmt.Sprint("validator-", (p.Height+1)%3)}, e.Full[0])
+			// Two requests in the same blocks.
+			sums := sum(l.name, 2, found, []excuse{e, e})
+			require.Equal(t, 2, sums.Unexplained)
+			require.Equal(t, promised, sums.QuietBlocks)
+			require.Len(t, sums.Proposers, 3)
+			require.Equal(t, 4, sums.Proposers[0].Blocks)
+			require.Zero(t, sums.Excused)
 		})
 	}
 }
@@ -122,8 +125,9 @@ func excused(t *testing.T, l lying, kind string) excuse {
 	found := l.now()
 	require.Equal(t, []string{foundLate}, kinds(found))
 	require.False(t, found[0].Proof, "%v", found)
-	require.Len(t, l.excuses, 1)
+	require.Len(t, l.excuses, 2)
 	require.Equal(t, kind, l.excuses[0].Kind)
+	require.Equal(t, excusedUnknown, l.excuses[1].Kind)
 	require.Contains(t, found[0].Detail, l.excuses[0].String())
 	return l.excuses[0]
 }
@@ -403,7 +407,7 @@ func TestBadPromisesAreNamed(t *testing.T) {
 		"ends before it starts":          {l.raw, with(func(p *entry.Promise) { p.ByHeight = now - 1 }), foundMalformed, true},
 		"starts later than it was made":  {l.raw, with(func(p *entry.Promise) { p.Height, p.ByHeight = now+5, now+5+promised }), foundMalformed, true},
 		"far away":                       {l.raw, with(func(p *entry.Promise) { p.ByHeight = now + farPromise + 1 }), foundFar, false},
-		"later than it says":             {l.raw, with(func(p *entry.Promise) { p.Latest = now + 1 }), foundFar, true},
+		"later than it says":             {l.raw, with(func(p *entry.Promise) { p.Latest = now + 1 }), foundMalformed, true},
 		"the client's block is left out": {limited(t, l.rules(), alice, l.raw, now+promised), l.first, foundFar, false},
 	} {
 		found := l.auditOf([]kept{{Request: r.raw, Receipts: [][]byte{r.first}}}, logOf("http://"+l.listen))
@@ -431,21 +435,10 @@ func (s stateless) Params(ctx context.Context, r *consensustypes.QueryParamsRequ
 func TestGapsProveNothing(t *testing.T) {
 	l := newLying(t, oneOrder)
 	l.c.blocksOf(promised)
-	proved(t, l.now())
-	for name, change := range map[string]func(*node){
-		"no older market":      func(n *node) { n.market = blind{QueryClient: n.market} },
-		"only today's market":  func(n *node) { n.market = blind{QueryClient: n.market, latest: true} },
-		"no older reservation": func(n *node) { n.funds = penniless{n.funds} },
-	} {
-		found := l.seenBy(change)
-		require.Equal(t, []string{foundLate}, kinds(found), name)
-		l.open(found)
-	}
-
+	l.open(l.now())
 	l = newLying(t, oneOrder)
 	l.c.commit(relays[2], &topics.MsgExecute{Executor: relays[2].Addr, Topic: topicID, CommandId: "none"})
 	l.c.blocksOf(promised)
-	// The execution could have changed the market for a moment.
 	l.open(l.now())
 	for name, change := range map[string]func(*node){
 		"no parameters":            func(n *node) { n.params = stateless{n.params, false} },
@@ -468,27 +461,6 @@ func (l lying) seenBy(change func(*node)) []finding {
 	found, err := a.run(l.Context(), []kept{{Request: l.raw, Receipts: [][]byte{l.first}}})
 	require.NoError(l, err)
 	return found
-}
-
-// blind is a node without older states of the market, or one that answers with
-// the latest.
-type blind struct {
-	market.QueryClient
-	latest bool
-}
-
-func (b blind) Market(ctx context.Context, r *market.QueryMarketRequest, o ...grpc.CallOption) (*market.QueryMarketResponse, error) {
-	if b.latest {
-		return b.QueryClient.Market(context.Background(), r, o...)
-	}
-	return nil, errors.New("pruned")
-}
-
-// penniless is a node without older states of the funds.
-type penniless struct{ collateral.QueryClient }
-
-func (penniless) Reservation(context.Context, *collateral.QueryReservationRequest, ...grpc.CallOption) (*collateral.QueryReservationResponse, error) {
-	return nil, errors.New("pruned")
 }
 
 // bare is a node that has no blocks but the last.
@@ -570,8 +542,8 @@ func TestAuditCommand(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &said))
 	require.Equal(t, l.c.committed(), said.Node.Height)
 	require.Equal(t, []string{foundLate}, kinds(said.Findings))
-	require.Empty(t, said.Excuses)
-	require.Equal(t, totals{Gateway: "gateway-a", Requests: 1, Findings: 1, Proved: 1, Fillers: []filler{}, Matchers: []keeper{}}, said.Totals)
+	require.Len(t, said.Excuses, 1)
+	require.Equal(t, totals{Gateway: "gateway-a", Requests: 1, Findings: 1, Unexplained: 1, QuietBlocks: promised, Proposers: said.Totals.Proposers, Fillers: []filler{}, Matchers: []keeper{}}, said.Totals)
 }
 
 // TestExcusesAreListed fills blocks, and wants to see who did it.
@@ -584,7 +556,7 @@ func TestExcusesAreListed(t *testing.T) {
 	}
 	excused(t, l, excusedFull)
 	// Two requests that wait behind the same blocks.
-	twice := append(slices.Clone(l.excuses), l.excuses[0])
+	twice := []excuse{l.excuses[0], l.excuses[0]}
 	twice[1].Request = "another"
 	sums := sum("gateway-a", 2, nil, twice)
 	require.Equal(t, 2, sums.Excused)
@@ -596,9 +568,9 @@ func TestExcusesAreListed(t *testing.T) {
 	}
 }
 
-// TestOrderInsideABlockIsProved puts two orders in one block, in either order,
+// TestOrderInsideABlockIsFound puts two orders in one block, in either order,
 // in one transaction and in two.
-func TestOrderInsideABlockIsProved(t *testing.T) {
+func TestOrderInsideABlockIsFound(t *testing.T) {
 	for name, reversed := range map[string]bool{"kept": false, "turned around": true} {
 		for _, together := range []bool{true, false} {
 			t.Run(fmt.Sprintf("%s, one transaction %v", name, together), func(t *testing.T) {
@@ -635,7 +607,7 @@ func TestOrderInsideABlockIsProved(t *testing.T) {
 					return
 				}
 				require.Equal(t, []string{foundOvertaken}, kinds(found))
-				require.True(t, found[0].Proof, "%v", found)
+				require.False(t, found[0].Proof, "%v", found)
 			})
 		}
 	}
@@ -690,7 +662,8 @@ func TestSteppingAsideIsSigned(t *testing.T) {
 	require.Equal(t, excusedAside, l.excuses[0].Kind)
 	l.c.block()
 	l.open(l.now(s))
-	require.Equal(t, excusedFalsely, l.excuses[0].Kind)
+	require.Equal(t, excusedUnexplained, l.excuses[0].Kind)
+	require.Equal(t, excusedFalsely, l.excuses[1].Kind)
 	require.Equal(t, 1, sum(l.name, 1, nil, l.excuses).FalseExcuses)
 }
 
@@ -722,22 +695,172 @@ func TestFalseReasonIsListed(t *testing.T) {
 	}
 }
 
-// TestOnlySendsAreQuiet names what a block can have between two states without
-// a doubt about them.
-func TestOnlySendsAreQuiet(t *testing.T) {
+// TestLowerLimitProvesNothing lowers the gas of a block when a transaction with
+// fifty orders is on its way, so that it can never be in one.
+func TestLowerLimitProvesNothing(t *testing.T) {
 	c := newChain(t)
-	built := func(who wallet, messages ...sdk.Msg) []byte {
-		tx, err := c.node().build(envelope{key: who.Key, gas: 1, messages: messages})
-		require.NoError(t, err)
-		return tx
+	g := newOperated(c, "gateway-a", relays)
+	orders := c.orders(buys(51, func(int) uint64 { return 10 })...)
+	g.start()
+	g.admins("pause/regular")
+	for _, raw := range orders[:50] {
+		g.accept(raw)
 	}
-	send := func(to wallet) sdk.Msg { return &banktypes.MsgSend{FromAddress: relays[0].Addr, ToAddress: to.Addr} }
-	quiet := func(tx []byte) bool { return sendsOnly(tx, alice.Addr, venue) }
-	require.True(t, quiet(built(relays[0], send(bob), send(relays[1]))))
-	require.False(t, quiet(built(relays[0], send(bob), send(alice))))
-	require.False(t, quiet(built(alice, send(bob))))
-	require.False(t, quiet(built(relays[0], send(bob), &topics.MsgExecute{Topic: topicID})))
-	require.False(t, quiet([]byte("votes")))
+	g.admins("resume/regular")
+	size := func() (n int) {
+		c.with(func() { n = len(c.pool) })
+		return n
+	}
+	require.Eventually(t, func() bool { return size() == 1 }, 5*time.Second, 5*time.Millisecond)
+	var stuck [][]byte
+	c.with(func() { stuck, c.pool, c.limits.MaxGas = c.pool, nil, 15_000_000 })
+	require.Greater(t, contents(stuck[0]).gas, uint64(15_000_000))
+	next := func() {
+		c.with(func() { c.pool = nil })
+		c.block()
+	}
+	for range 3 * txBlocks {
+		next()
+	}
+	// Taken when the lower limit already holds, behind what is still stuck.
+	require.Eventually(t, func() bool { return g.load().Height == c.committed() }, 5*time.Second, 5*time.Millisecond)
+	p := decodeReceipt(t, g.accept(orders[50]).Receipts[0].Bytes).Receipt.Promise()
+	for c.committed() <= p.ByHeight {
+		next()
+	}
+	found := g.audit(orders...)
+	require.Len(t, found, 51)
+	for _, f := range found {
+		require.False(t, f.Proof, "%v", f)
+	}
+	require.Equal(t, 51, sum(g.name, 51, found, g.excuses).Unexplained)
+}
+
+// TestEveryHarmIsListed has a gateway that brings orders late, never or in
+// another order, and signs whatever could hide it. The test knows the truth.
+func TestEveryHarmIsListed(t *testing.T) {
+	random := rand.New(rand.NewSource(1))
+	harms := 0
+	for range 25 {
+		c := newChain(t)
+		g := newOperated(c, "gateway-a", relays)
+		g.start()
+		g.admins("pause/regular")
+		orders := c.orders(buys(5, func(int) uint64 { return 10 })...)
+		cases, by, at, came := make([]kept, 5), make([]int64, 5), make([]int64, 5), make([]int64, 5)
+		lies := make([]string, 5)
+		now := c.committed()
+		for i, raw := range orders {
+			first := g.accept(raw).Receipts[0].Bytes
+			by[i] = decodeReceipt(t, first).Receipt.Promise().ByHeight
+			// In time, late or never.
+			at[i] = []int64{now + 1 + random.Int63n(8), now + 1 + random.Int63n(8), by[i] + 1 + random.Int63n(5), 0}[random.Intn(4)]
+			cases[i] = kept{Request: raw, Receipts: [][]byte{first}}
+			var more []byte
+			switch lies[i] = []string{"", "aside", "queued", "refused", "accepted", "nonsense"}[random.Intn(6)]; lies[i] {
+			case "aside":
+				more = g.stepsAside(first, entry.SteppedAside{Height: now, Reason: "no funds", ByHeight: []int64{0, now + 5, now + 500}[random.Intn(3)]})
+			case "queued":
+				more = g.queued(first, random.Int63n(100), &entry.Promise{Height: now, ByHeight: now + 500})
+			case "refused":
+				more = g.says(first, entry.Outcome{State: entry.State_STATE_REFUSED, Height: now, Reason: "no funds"})
+			case "accepted":
+				more = g.says(first, entry.Outcome{State: entry.State_STATE_ACCEPTED, Height: max(at[i], now)})
+			case "nonsense":
+				more = g.says(first, entry.Outcome{State: entry.State_STATE_CANCELLED, Height: now})
+			}
+			if more != nil {
+				cases[i].Receipts = append(cases[i].Receipts, more)
+			}
+		}
+		for end := by[4] + 7; c.committed() < end; {
+			var send [][]byte
+			for _, i := range random.Perm(5) {
+				if at[i] == c.committed()+1 {
+					send, came[i] = append(send, orders[i]), at[i]*10+int64(len(send))
+				}
+			}
+			if len(send) > 0 {
+				me, err := c.node().account(t.Context(), relays[2].Addr)
+				require.NoError(t, err)
+				c.relayed(relays[2], me.sequence, 3_000_000, send...)
+			}
+			c.block()
+		}
+		named := map[string]bool{}
+		for _, f := range g.auditOf(cases, logOf("http://"+g.listen)) {
+			named[f.Request] = true
+		}
+		for _, e := range g.excuses {
+			named[e.Request] = true
+		}
+		is := func(i int) bool {
+			q, err := g.rules().Check(orders[i])
+			require.NoError(t, err)
+			return named[q.Key()]
+		}
+		for i := range orders {
+			if came[i] == 0 || came[i]/10 > by[i] {
+				harms++
+				require.True(t, is(i), "it came at %d of %d, and the gateway said %q", came[i], by[i], lies[i])
+			}
+			for j := range i {
+				if came[i] > 0 && (came[j] == 0 || came[j] > came[i]) {
+					harms++
+					require.True(t, is(i) || is(j), "the wrong order, and the gateway said %q and %q", lies[j], lies[i])
+				}
+			}
+		}
+	}
+	require.Greater(t, harms, 50)
+}
+
+// queued is a receipt that names a broker.
+func (g *operated) queued(first []byte, offset int64, p *entry.Promise) []byte {
+	r := decodeReceipt(g, first).Receipt
+	r.Received, r.Queued = nil, &entry.Queued{Cluster: "c", Topic: "t", TopicId: "t", Offset: offset, Promise: p}
+	signed, err := (entry.Signer{Private: receiptKey(g.name), Gateway: g.name}).Receipt(r)
+	require.NoError(g, err)
+	b, err := signed.Marshal()
+	require.NoError(g, err)
+	return b
+}
+
+// TestRefusedOnceAndForgottenIsListed has an order that the chain refused for a
+// while. The gateway says nothing and brings a later one first.
+func TestRefusedOnceAndForgottenIsListed(t *testing.T) {
+	for name, again := range map[string]bool{"never sent again": false, "sent behind the other": true} {
+		t.Run(name, func(t *testing.T) {
+			c := newChain(t)
+			g := newOperated(c, "gateway-a", relays)
+			g.start()
+			g.admins("pause/regular")
+			pair := c.orders(order{who: alice, side: 1, lots: 1, price: 10}, order{who: bob, side: 1, lots: 9, price: 10})
+			var cases []kept
+			for _, raw := range pair {
+				cases = append(cases, kept{Request: raw, Receipts: [][]byte{g.accept(raw).Receipts[0].Bytes}})
+			}
+			c.atLeast(9)
+			c.relayed(relays[2], 0, 1_000_000, pair[0])
+			c.block()
+			require.Equal(t, 1, c.refusals())
+			c.atLeast(1)
+			c.relayed(relays[2], 1, 1_000_000, pair[1])
+			c.block()
+			if again {
+				c.relayed(relays[2], 2, 1_000_000, pair[0])
+			}
+			c.blocksOf(3 * promised)
+			found := g.auditOf(cases, logOf("http://"+g.listen))
+			if again {
+				require.Equal(t, []string{foundOvertaken}, kinds(found))
+			} else {
+				require.Empty(t, found)
+			}
+			require.Len(t, g.excuses, 1)
+			require.Equal(t, excusedUnknown, g.excuses[0].Kind)
+		})
+	}
 }
 
 // TestSettlementThatNeverEndsLetsGo has a settlement that the state after each

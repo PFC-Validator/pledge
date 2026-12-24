@@ -29,7 +29,6 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
-	collateral "github.com/terra-money/core/v2/x/collateral/types"
 	intents "github.com/terra-money/core/v2/x/intents/types"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
@@ -45,8 +44,7 @@ type node struct {
 	intents  intents.QueryClient
 	market   market.QueryClient
 	topics   topics.QueryClient
-	// funds, bank and params are for an audit.
-	funds  collateral.QueryClient
+	// bank and params are for an audit.
 	bank   banktypes.QueryClient
 	params consensustypes.QueryClient
 }
@@ -61,7 +59,7 @@ func newNode(conn grpc.ClientConnInterface, chainID string) *node {
 	return &node{
 		chainID: chainID, blocks: cmtservice.NewServiceClient(conn), accounts: authtypes.NewQueryClient(conn), txs: txtypes.NewServiceClient(conn),
 		intents: intents.NewQueryClient(conn), market: market.NewQueryClient(conn), topics: topics.NewQueryClient(conn),
-		funds: collateral.NewQueryClient(conn), bank: banktypes.NewQueryClient(conn), params: consensustypes.NewQueryClient(conn),
+		bank: banktypes.NewQueryClient(conn), params: consensustypes.NewQueryClient(conn),
 	}
 }
 
@@ -101,7 +99,8 @@ func (n *node) last(ctx context.Context) (clock, string, error) {
 // block is a committed block with its transactions.
 type block struct {
 	clock
-	txs [][]byte
+	proposer string
+	txs      [][]byte
 }
 
 func (b *block) has(hash string) bool {
@@ -124,7 +123,7 @@ func (n *node) block(ctx context.Context, height int64) (*block, error) {
 	if res.SdkBlock == nil || res.SdkBlock.Header.Height != height || res.SdkBlock.Header.ChainID != n.chainID {
 		return nil, fmt.Errorf("the node does not have block %d", height)
 	}
-	return &block{clock{height, res.SdkBlock.Header.Time.Unix()}, res.SdkBlock.Data.Txs}, nil
+	return &block{clock{height, res.SdkBlock.Header.Time.Unix()}, res.SdkBlock.Header.ProposerAddress, res.SdkBlock.Data.Txs}, nil
 }
 
 // room is the most that a block can have. Zero is no limit.
@@ -341,51 +340,6 @@ func (n *node) entered(ctx context.Context, topic string, sequence uint64) (int6
 		return 0, err
 	}
 	return res.Entries[0].Height, nil
-}
-
-// takes says why the state after a block would refuse an order without a
-// mandate, or nothing. It reads what others can change: the market, its fee and
-// the reservation. An honest gateway signs a reason for anything else.
-func (n *node) takes(ctx context.Context, o market.OrderPayload, height int64) (why string, err error) {
-	ctx = at(ctx, height)
-	same := func(h metadata.MD) error {
-		if seen, err := heightOf(h); err != nil || seen != height {
-			return fmt.Errorf("the node answers for height %d and not %d", seen, height)
-		}
-		return nil
-	}
-	var one, two, three metadata.MD
-	m, err := n.market.Market(ctx, &market.QueryMarketRequest{Id: o.Market}, grpc.Header(&one))
-	if err == nil {
-		err = same(one)
-	}
-	if err != nil {
-		return "", err
-	}
-	f, err := n.market.Fee(ctx, &market.QueryFeeRequest{Market: o.Market}, grpc.Header(&two))
-	if err == nil {
-		err = same(two)
-	}
-	if err != nil {
-		return "", err
-	}
-	r, err := n.funds.Reservation(ctx, &collateral.QueryReservationRequest{Id: o.Reservation}, grpc.Header(&three))
-	if err == nil {
-		err = same(three)
-	}
-	switch {
-	case err != nil:
-		return "", err
-	case m.Market.Paused:
-		return "the market was paused", nil
-	case o.Lots < m.Market.MinLots:
-		return "the market took larger orders only", nil
-	case o.Fee != f.Fee:
-		return "the market had another fee", nil
-	case !r.Reservation.IsActive():
-		return "the order's funds were not set aside", nil
-	}
-	return "", nil
 }
 
 // trade returns the height at which an acceptance was settled with a quote, or

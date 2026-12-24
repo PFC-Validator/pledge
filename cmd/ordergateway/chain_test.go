@@ -213,7 +213,6 @@ func newChain(t testing.TB) *localChain {
 	intents.RegisterQueryServer(c.app.GRPCQueryRouter(), intentskeeper.NewQueryServerImpl(c.intents))
 	market.RegisterQueryServer(c.app.GRPCQueryRouter(), marketkeeper.NewQueryServerImpl(c.market))
 	topics.RegisterQueryServer(c.app.GRPCQueryRouter(), topicskeeper.NewQueryServerImpl(c.topics))
-	collateral.RegisterQueryServer(c.app.GRPCQueryRouter(), collateralkeeper.NewQueryServerImpl(c.funds))
 	authtypes.RegisterQueryServer(c.app.GRPCQueryRouter(), authkeeper.NewQueryServer(c.auth))
 	consensustypes.RegisterQueryServer(c.app.GRPCQueryRouter(), &paramService{c: c})
 	banktypes.RegisterQueryServer(c.app.GRPCQueryRouter(), &balanceService{c: c})
@@ -451,7 +450,7 @@ func (s blockService) GetBlockByHeight(_ context.Context, r *cmtservice.GetBlock
 	defer s.c.mu.Unlock()
 	for _, b := range s.c.blocks {
 		if b.height == r.Height {
-			return &cmtservice.GetBlockByHeightResponse{SdkBlock: &cmtservice.Block{Header: cmtservice.Header{ChainID: chainID, Height: b.height, Time: b.unix}, Data: cmtproto.Data{Txs: b.raw}}}, nil
+			return &cmtservice.GetBlockByHeightResponse{SdkBlock: &cmtservice.Block{Header: cmtservice.Header{ChainID: chainID, Height: b.height, Time: b.unix, ProposerAddress: fmt.Sprint("validator-", b.height%3)}, Data: cmtproto.Data{Txs: b.raw}}}, nil
 		}
 	}
 	return nil, status.Error(codes.InvalidArgument, "no such block")

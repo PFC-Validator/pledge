@@ -1,12 +1,10 @@
 package main
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"time"
 
@@ -16,14 +14,12 @@ import (
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
-	market "github.com/terra-money/core/v2/x/marketexecution/types"
 )
 
 // This part of the audit asks whether a gateway was as quick as it promised,
-// and whether it kept the order. A broken promise is proved only when nothing
-// else can have been the reason, by the receipt and by the blocks and states at
-// the heights that it is about. All else is left open and listed, because an
-// honest gateway must never be convicted.
+// and whether it kept the order. A broken promise is no proof, because proposers
+// can leave out what an honest gateway sends. So a request that quiet blocks
+// passed over is listed with these blocks and who proposed them.
 
 // errUnsure is something that the auditor's node does not have. It says what
 // would settle the question.
@@ -51,7 +47,7 @@ func (a auditor) block(ctx context.Context, height int64) (*block, error) {
 // use measures a block by the limits that it had, and not by today's.
 func (a auditor) use(ctx context.Context, b *block) (full, error) {
 	if len(b.txs) == 0 {
-		return full{Height: b.height}, nil
+		return use(b, room{}), nil
 	}
 	limits, ok := a.rooms[b.height]
 	if !ok {
@@ -95,7 +91,6 @@ func (a auditor) punctual(ctx context.Context, head clock, c *audited, add adder
 	if err != nil && !errors.As(err, &open) {
 		return err
 	}
-	proof := broken && a.omitted(ctx, c)
 	if c.unasked && broken {
 		detail += ". To settle it: the receipts that the gateway has for the request, because one could give a reason"
 	}
@@ -109,11 +104,11 @@ func (a auditor) punctual(ctx context.Context, head clock, c *audited, add adder
 		case detail == "":
 			detail = fmt.Sprintf("The promise was for block %d", p.ByHeight)
 		}
-		add(c.signed, foundDropped, proof, "%s. %s%s", c.lost, detail, reason(c.said))
+		add(c.signed, foundDropped, false, "%s. %s%s", c.lost, detail, reason(c.said))
 	case err != nil:
 		add(c.signed, foundUnknown, false, "it was not on the chain at height %d as promised, and it is open why: %s", p.ByHeight, open.why)
 	case detail != "":
-		add(c.signed, foundLate, proof, "%s%s", detail, reason(c.said))
+		add(c.signed, foundLate, false, "%s%s", detail, reason(c.said))
 	default:
 		return a.idle(ctx, head, c, add)
 	}
@@ -121,8 +116,8 @@ func (a auditor) punctual(ctx context.Context, head clock, c *audited, add adder
 }
 
 // promised looks at the promise itself. malformed means that it says nothing: it
-// ends before it starts, or starts after it was signed, which an honest gateway
-// never does because the time that it signs is not before the block it has seen.
+// ends before it starts or after its own latest block, or starts after it was
+// signed. An honest gateway never does that because the time that it signs is not before the block it has seen.
 func (a auditor) promised(ctx context.Context, head clock, c *audited, add adder) (malformed bool) {
 	for _, r := range c.receipts {
 		var from, by int64
@@ -137,6 +132,8 @@ func (a auditor) promised(ctx context.Context, head clock, c *audited, add adder
 		wrong := ""
 		if by < from {
 			wrong = fmt.Sprintf("the promise is from height %d to %d", from, by)
+		} else if p := r.Promise(); p != nil && p.Latest > 0 && by > p.Latest {
+			wrong = fmt.Sprintf("the receipt promises block %d, and says itself that the client takes %d at the latest", by, p.Latest)
 		} else {
 			// The blocks after the last one are not older than it.
 			start := head
@@ -153,15 +150,14 @@ func (a auditor) promised(ctx context.Context, head clock, c *audited, add adder
 			}
 		}
 		if wrong != "" {
-			malformed = malformed || r.SteppedAside == nil
-			add(c.signed, foundMalformed, true, "%s", wrong)
+			malformed = malformed || r.Promise() == c.promise && c.promise != nil
+			add(c.signed, foundMalformed, a.sure(r.UnixMs), "%s", wrong)
 		}
 	}
 	p, latest := c.promise, c.signed.Latest
 	switch {
 	case p == nil:
 	case p.Latest > 0 && p.ByHeight > p.Latest:
-		add(c.signed, foundFar, true, "the receipt promises block %d, and says itself that the client takes %d at the latest", p.ByHeight, p.Latest)
 	case latest > 0 && p.Latest != latest:
 		add(c.signed, foundFar, false, "the client takes block %d at the latest, and the receipt promises %d and says %d. A client has to refuse such a receipt at once", latest, p.ByHeight, p.Latest)
 	case p.ByHeight-p.Height > a.far:
@@ -190,7 +186,9 @@ func (a auditor) late(ctx context.Context, head clock, c *audited) (broken bool,
 		return false, "", err
 	}
 	excuses := ledger{request: c.signed.Key()}
-	most, spent, aside := p.ByHeight-p.Height, int64(0), false
+	// quiet are the blocks that passed it over for no reason.
+	var quiet []full
+	most, aside := p.ByHeight-p.Height, false
 	h, came := p.Height+1, false
 	for ; h <= head.height && h != first; h++ {
 		b, err := a.block(ctx, h)
@@ -207,7 +205,7 @@ func (a auditor) late(ctx context.Context, head clock, c *audited) (broken bool,
 		}
 		// What stepped aside has a promise of its own from there on.
 		if s := c.aside; s != nil && !aside && s.ByHeight > 0 && s.Height < h {
-			aside, spent, most = true, 0, s.ByHeight-s.Height
+			aside, quiet, most = true, nil, s.ByHeight-s.Height
 		}
 		f, err := a.use(ctx, b)
 		if err != nil {
@@ -228,11 +226,11 @@ func (a auditor) late(ctx context.Context, head clock, c *audited) (broken bool,
 			}
 			if why != "" {
 				excuses.of(excusedAccount, h, why)
-				spent = 0
+				quiet = nil
 				continue
 			}
 		}
-		if spent++; spent < most {
+		if quiet = append(quiet, f); int64(len(quiet)) < most {
 			continue
 		}
 		// Somebody can have brought it in a way that this program does not see
@@ -244,6 +242,13 @@ func (a auditor) late(ctx context.Context, head clock, c *audited) (broken bool,
 		if has {
 			break
 		}
+		for _, e := range excuses.all {
+			a.note(e)
+		}
+		a.note(excuse{
+			Request: c.signed.Key(), Kind: excusedUnexplained, Blocks: int64(len(quiet)), From: quiet[0].Height, To: h, Full: quiet,
+			Detail: fmt.Sprintf("these blocks had room for it, and block %d was promised", p.ByHeight),
+		})
 		return true, fmt.Sprintf("the chain did not have it in block %d, when %d blocks with room for it had passed since height %d and the promise was over", h, most, p.Height), nil
 	}
 	if came && h <= p.ByHeight {
@@ -371,8 +376,8 @@ func (a auditor) idle(ctx context.Context, head clock, c *audited, add adder) er
 }
 
 // overtaken reports a request that the chain has before one that is ahead of
-// it in the queue. It is proved when the gateway's own outcomes name both
-// transactions and the blocks have them the wrong way round.
+// it in the queue. Anybody can bring a request, and a proposer can leave one out,
+// so this proves nothing.
 func (a auditor) overtaken(ctx context.Context, first, late *audited, add adder) error {
 	if first.signed.Queue != late.signed.Queue || first.rank.order != late.rank.order || first.rank.at >= late.rank.at ||
 		late.signed.Queue == entry.Queue_QUEUE_CANCEL || late.opened == 0 || first.opened > 0 && first.opened < late.opened {
@@ -399,7 +404,6 @@ func (a auditor) overtaken(ctx context.Context, first, late *audited, add adder)
 			return nil
 		}
 	}
-	proof := false
 	if first.opened == late.opened {
 		x, err := a.place(ctx, b, first)
 		y, bad := a.place(ctx, b, late)
@@ -410,17 +414,11 @@ func (a auditor) overtaken(ctx context.Context, first, late *audited, add adder)
 			return nil
 		}
 	}
-	if first.opened > 0 && late.rank.order == ownOrder && first.aside == nil {
-		one, x, ok := a.sent(ctx, first)
-		two, y, good := a.sent(ctx, late)
-		proof = ok && good && (two < one || two == one && y < x)
-	}
 	why := ""
 	switch s := first.aside; {
-	case b.passed(first.signed.Deadline), first.refused > 0 && first.refused < late.opened:
+	case first.opened == 0 && (b.passed(first.signed.Deadline) || first.refused > 0 && first.refused < late.opened):
+		// It is listed for not being on the chain.
 		return nil
-	case first.refused == late.opened:
-		why = ". The chain refused that one in the same block"
 	case first.opened == 0 && first.said != nil && first.said.State == entry.State_STATE_REFUSED && first.said.TxHash == "":
 		return nil
 	case s != nil && s.Height <= late.opened && first.borne:
@@ -432,6 +430,8 @@ func (a auditor) overtaken(ctx context.Context, first, late *audited, add adder)
 			return nil
 		}
 		why = fmt.Sprintf(". After %d blocks at most the queue goes on. The gateway let go of the settlement at height %d, when the book still gave its result", maxHold, s.Height)
+	case first.refused > 0 && first.refused <= late.opened:
+		why = fmt.Sprintf(". The chain refused that one at height %d: %s", first.refused, first.refusal)
 	case s != nil && s.Height <= late.opened:
 		why = fmt.Sprintf(". The gateway says that the chain would have refused the first one at height %d: %s", s.Height, s.Reason)
 	}
@@ -442,7 +442,7 @@ func (a auditor) overtaken(ctx context.Context, first, late *audited, add adder)
 	if first.opened == late.opened {
 		came = "came behind it in the same block"
 	}
-	add(late.signed, foundOvertaken, proof, "position %d is at height %d, and position %d %s%s", late.rank.at, late.opened, first.rank.at, came, why)
+	add(late.signed, foundOvertaken, false, "position %d is at height %d, and position %d %s%s", late.rank.at, late.opened, first.rank.at, came, why)
 	return nil
 }
 
@@ -471,90 +471,6 @@ func (a auditor) place(ctx context.Context, b *block, c *audited) (int, error) {
 		}
 	}
 	return 0, unsure("a program that knows all messages of the block", "block %d does not show the request", b.height)
-}
-
-// sent is where the transaction that the gateway names has an order. The
-// gateway signed that it did what was asked, and the block has the bytes, so it
-// takes nobody else's word.
-func (a auditor) sent(ctx context.Context, c *audited) (height int64, position int, ok bool) {
-	o := c.said
-	if o == nil || c.unasked || c.signed.Kind != entry.KindPlace || o.State != entry.State_STATE_ACCEPTED || o.TxHash == "" {
-		return 0, 0, false
-	}
-	b, err := a.block(ctx, o.Height)
-	if err != nil {
-		return 0, 0, false
-	}
-	for i, tx := range b.txs {
-		hash := hashOf(tx)
-		if !strings.EqualFold(hash, o.TxHash) {
-			continue
-		}
-		for j, m := range contents(tx).messages {
-			if a.carries(result{messages: []sdk.Msg{m}}, hash, c.signed) {
-				return o.Height, positionOf(i, j), true
-			}
-		}
-	}
-	return 0, 0, false
-}
-
-// omitted reports whether nothing but the gateway can have kept an order from
-// the chain between two heights. Each state there would have taken it, and all
-// that the blocks have is coins sent between others. It is narrow on purpose:
-// anything else can have changed the market inside a block and back again, and
-// then an honest gateway failed without a trace in the states.
-func (a auditor) omitted(ctx context.Context, c *audited) bool {
-	p, q := c.promise, c.signed
-	if q.Kind != entry.KindPlace || q.Request.Place.MandateId != "" || !slices.Contains(a.rules.Orders, q.Request.Place.Doc.Type) ||
-		c.rank.order != ownOrder || c.unasked || c.aside != nil || c.came() > 0 && c.came() <= p.ByHeight || p.Height < 1 || p.Height >= p.ByHeight {
-		return false
-	}
-	// A refusal in a transaction can be from before the promise.
-	if o := c.said; o != nil && (o.RefusedTxHash != "" || o.TxHash != "" && o.Height <= p.ByHeight) {
-		return false
-	}
-	var o market.OrderPayload
-	if o.Unmarshal(q.Request.Place.Doc.Payload) != nil {
-		return false
-	}
-	for h := p.Height; h <= p.ByHeight; h++ {
-		if why, err := a.node.takes(ctx, o, h); err != nil || why != "" {
-			return false
-		}
-		if h == p.Height {
-			continue
-		}
-		b, err := a.block(ctx, h)
-		if err != nil {
-			return false
-		}
-		if f, err := a.use(ctx, b); err != nil || f.crowded(q) {
-			return false
-		}
-		for _, tx := range b.txs {
-			if !sendsOnly(tx, q.Signer, o.Market, o.Vault, o.Reservation) {
-				return false
-			}
-		}
-	}
-	return true
-}
-
-// sendsOnly reports whether a transaction does nothing but send coins, and does
-// not mention any of these names.
-func sendsOnly(tx []byte, names ...string) bool {
-	var raw txtypes.TxRaw
-	var body txtypes.TxBody
-	if raw.Unmarshal(tx) != nil || body.Unmarshal(raw.BodyBytes) != nil || len(body.Messages) == 0 {
-		return false
-	}
-	for _, m := range body.Messages {
-		if m.TypeUrl != sdk.MsgTypeURL(&banktypes.MsgSend{}) {
-			return false
-		}
-	}
-	return !slices.Contains(names, contents(tx).sender) && !slices.ContainsFunc(names, func(n string) bool { return n != "" && bytes.Contains(tx, []byte(n)) })
 }
 
 // steppedAside looks for what a gateway gives as the reason to pass over a

@@ -22,7 +22,8 @@ type excuse struct {
 	From   int64  `json:"from"`
 	To     int64  `json:"to"`
 	Detail string `json:"detail,omitempty"`
-	// Full has the blocks that were too full.
+	// Full has the blocks that were too full, or those that had room and were
+	// not used.
 	Full []full `json:"full,omitempty"`
 	// Settlement is the one that kept the queue, as the receipt names it, and
 	// Ended what became of it.
@@ -38,14 +39,21 @@ const (
 	excusedAside      = "stepped aside"
 	// excusedFalsely is a reason to step aside that the chain does not show.
 	excusedFalsely = "false excuse"
+	// excusedUnexplained is a request that a whole promise of blocks with room
+	// went by without. The gateway kept it, or the proposers left it out. Nothing
+	// below proof is stronger.
+	excusedUnexplained = "unexplained"
 	// excusedUnknown is what nothing explains and nothing proves.
 	excusedUnknown = "unknown"
+	// excusedOpen is a request whose time is not over.
+	excusedOpen = "open"
 )
 
-// full is a block with more than half of its bytes or gas taken. A limit of
-// zero is none.
+// full is how full a block was, and who proposed it. A limit of zero is none, or
+// was not looked up because the block is empty.
 type full struct {
 	Height   int64   `json:"height"`
+	Proposer string  `json:"proposer"`
 	Gas      int64   `json:"gas"`
 	MaxGas   int64   `json:"max_gas"`
 	Bytes    int64   `json:"bytes"`
@@ -64,7 +72,7 @@ type share struct {
 // use measures a block. A proposer counts the gas that is asked for and not
 // what is used.
 func use(b *block, limits room) full {
-	f := full{Height: b.height, MaxGas: limits.gas, MaxBytes: limits.bytes}
+	f := full{Height: b.height, Proposer: b.proposer, MaxGas: limits.gas, MaxBytes: limits.bytes}
 	by := map[string]*share{}
 	for _, tx := range b.txs {
 		c := contents(tx)
@@ -122,7 +130,7 @@ func (e excuse) String() string {
 	if e.Detail != "" {
 		out += " (" + e.Detail + ")"
 	}
-	if len(e.Full) > 0 {
+	if e.Kind == excusedFull {
 		if by := fillers(e.Full); len(by) > 0 {
 			out += fmt.Sprintf(", most of it by %s in %d of them", by[0].Sender, by[0].Blocks)
 		}
@@ -186,11 +194,17 @@ type totals struct {
 	// used the blocks that settlements add.
 	Excused int `json:"excused"`
 	// FalseExcuses and Unknown count the excuses of these kinds.
-	FalseExcuses int      `json:"false_excuses"`
-	Unknown      int      `json:"unknown"`
-	FullBlocks   int      `json:"full_blocks"`
-	Fillers      []filler `json:"fillers"`
-	Matchers     []keeper `json:"matchers"`
+	FalseExcuses int `json:"false_excuses"`
+	Unknown      int `json:"unknown"`
+	// Unexplained counts requests, QuietBlocks the blocks that went by without
+	// them, and Proposers whose blocks these were. A gateway that keeps requests
+	// is passed over by all proposers alike.
+	Unexplained int        `json:"unexplained"`
+	QuietBlocks int        `json:"quiet_blocks"`
+	Proposers   []proposer `json:"proposers"`
+	FullBlocks  int        `json:"full_blocks"`
+	Fillers     []filler   `json:"fillers"`
+	Matchers    []keeper   `json:"matchers"`
 }
 
 // filler is somebody whose transactions were in blocks that were too full.
@@ -200,6 +214,12 @@ type filler struct {
 	Txs    int    `json:"txs"`
 	Gas    int64  `json:"gas"`
 	Bytes  int64  `json:"bytes"`
+}
+
+// proposer is a validator whose blocks had room for a request and left it out.
+type proposer struct {
+	Proposer string `json:"proposer"`
+	Blocks   int    `json:"blocks"`
 }
 
 // keeper is a matcher whose settlements kept others waiting.
@@ -231,13 +251,13 @@ func fillers(blocks []full) (out []filler) {
 }
 
 func sum(gateway string, requests int, found []finding, excuses []excuse) totals {
-	t := totals{Gateway: gateway, Requests: requests, Findings: len(found), Matchers: []keeper{}}
+	t := totals{Gateway: gateway, Requests: requests, Findings: len(found), Matchers: []keeper{}, Proposers: []proposer{}}
 	for _, f := range found {
 		if f.Proof {
 			t.Proved++
 		}
 	}
-	excused, seen := map[string]bool{}, map[int64]bool{}
+	excused, seen, quiet := map[string]bool{}, map[int64]bool{}, map[int64]string{}
 	var blocks []full
 	// The longest wait for a settlement is how long it kept the queue.
 	longest := map[string]excuse{}
@@ -247,6 +267,13 @@ func sum(gateway string, requests int, found []finding, excuses []excuse) totals
 			t.FalseExcuses++
 		case excusedUnknown:
 			t.Unknown++
+		case excusedOpen:
+		case excusedUnexplained:
+			t.Unexplained++
+			for _, f := range e.Full {
+				quiet[f.Height] = f.Proposer
+			}
+			continue
 		default:
 			excused[e.Request] = true
 		}
@@ -259,6 +286,17 @@ func sum(gateway string, requests int, found []finding, excuses []excuse) totals
 			longest[e.Settlement] = e
 		}
 	}
+	proposed := map[string]int{}
+	for _, who := range quiet {
+		proposed[who]++
+	}
+	for who, n := range proposed {
+		t.Proposers = append(t.Proposers, proposer{who, n})
+	}
+	slices.SortFunc(t.Proposers, func(a, b proposer) int {
+		return cmp.Or(cmp.Compare(b.Blocks, a.Blocks), cmp.Compare(a.Proposer, b.Proposer))
+	})
+	t.QuietBlocks = len(quiet)
 	by := map[string]*keeper{}
 	for _, e := range longest {
 		k := by[e.Matcher]

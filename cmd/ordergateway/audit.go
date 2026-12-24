@@ -36,8 +36,9 @@ type kept struct {
 }
 
 // finding is something that an honest gateway would not have done, or that
-// needs a look. Proof is only for what the gateway's own signatures contradict, or
-// the bytes of a block. Whatever else a node says is a reason to look.
+// needs a look. Proof is only for an order that the bytes of a block show
+// altered, for two signed records that conflict, and for a malformed promise.
+// Whatever else a node says is a reason to look.
 type finding struct {
 	Request string `json:"request,omitempty"`
 	Kind    string `json:"kind"`
@@ -98,6 +99,8 @@ type audited struct {
 	promise  *entry.Promise
 	aside    *entry.SteppedAside
 	said     *entry.Outcome
+	// saidMs is when it was signed.
+	saidMs int64
 	// unasked means that the gateway did not say whether it has more receipts.
 	unasked bool
 	// rank is the request's place in the order of its queue.
@@ -106,6 +109,9 @@ type audited struct {
 	// which a settlement went on the topic, and refused the one in which the
 	// chain itself first turned the request down.
 	opened, put, refused int64
+	// well means that this is what the client wanted. A settlement can end on
+	// the topic and a cancel in a block without it.
+	well bool
 	// sought is the height of the state in which the auditor looked for it.
 	sought int64
 	// refusal is what the chain said then.
@@ -119,7 +125,7 @@ type audited struct {
 }
 
 // rank is a position in one of the orders that a queue can have: the gateway's
-// own, a partition's, or a committee's.
+// own or a committee's.
 type rank struct {
 	order string
 	at    uint64
@@ -127,14 +133,19 @@ type rank struct {
 
 const ownOrder = "gateway"
 
+// sure reports whether records signed at these times can prove anything.
+func (a auditor) sure(ms ...int64) bool { return !slices.ContainsFunc(ms, a.keys.Rotates) }
+
 func (a auditor) run(ctx context.Context, cases []kept) (out []finding, err error) {
 	add := func(q entry.Signed, kind string, proof bool, format string, args ...any) {
 		out = append(out, finding{Request: q.Key(), Kind: kind, Proof: proof, Detail: fmt.Sprintf(format, args...)})
 	}
 	a.blocks, a.rooms, a.far = map[int64]*block{}, map[int64]room{}, cmp.Or(a.far, farPromise)
+	// explained has the requests with an excuse, and whether that is the line
+	// for one that was left out.
 	explained, tell := map[string]bool{}, a.note
 	a.note = func(e excuse) {
-		explained[e.Request] = true
+		explained[e.Request] = explained[e.Request] || e.Kind == excusedUnexplained
 		if tell != nil {
 			tell(e)
 		}
@@ -177,7 +188,7 @@ func (a auditor) run(ctx context.Context, cases []kept) (out []finding, err erro
 	for i, r := range genuine {
 		for _, other := range genuine[:i] {
 			if entry.Contradicts(r, other) {
-				out = append(out, finding{Request: r.Signer + "/" + r.RequestId, Kind: foundConflict, Proof: true,
+				out = append(out, finding{Request: r.Signer + "/" + r.RequestId, Kind: foundConflict, Proof: a.sure(r.UnixMs, other.UnixMs),
 					Detail: fmt.Sprintf("two receipts for position %d of the %s queue contradict each other", r.Sequence, queueNames[r.Queue])})
 			}
 		}
@@ -208,14 +219,15 @@ func (a auditor) run(ctx context.Context, cases []kept) (out []finding, err erro
 			}
 		}
 	}
-	a.unexplained(head, all, out, explained)
+	a.unfinished(head, all, out, explained)
 	return out, nil
 }
 
-// unexplained lists every request that something is open about and that has no
-// excuse yet. A request without a finding or an excuse was on the chain as
-// promised, or its promise is not over.
-func (a auditor) unexplained(head clock, all []*audited, found []finding, explained map[string]bool) {
+// unfinished lists every request that did not reach its proper end by the first
+// block that was promised, whatever became of it otherwise. What the gateway
+// signed about it is in the other findings and excuses, and takes nothing off
+// this list. A finding without proof is listed too, unless an excuse is there.
+func (a auditor) unfinished(head clock, all []*audited, found []finding, explained map[string]bool) {
 	open := map[string]string{}
 	for _, f := range found {
 		if !f.Proof && open[f.Request] == "" {
@@ -223,23 +235,30 @@ func (a auditor) unexplained(head clock, all []*audited, found []finding, explai
 		}
 	}
 	for _, c := range all {
-		key, came, p := c.signed.Key(), c.came(), c.promise
-		why := open[key]
+		key, came, p := c.signed.Key(), cmp.Or(c.put, c.opened), c.promise
+		leftOut, listed := explained[key]
+		e := excuse{Request: key, Kind: excusedUnknown, To: cmp.Or(came, head.height)}
 		switch {
-		case why != "" || slices.ContainsFunc(found, func(f finding) bool { return f.Request == key }):
+		case leftOut:
+			continue
 		case p == nil:
-			why = "no receipt promises a block"
+			e.Detail = "no receipt promises a block"
 		case c.rank.order == "":
-			why = "nothing shows its place in the queue"
-		case came == 0 && head.height >= p.ByHeight:
-			why = fmt.Sprintf("the chain does not have it, and block %d was promised", p.ByHeight)
+			e.Detail = "nothing shows its place in the queue"
 		case came > p.ByHeight:
-			why = fmt.Sprintf("it came in block %d, and block %d was promised", came, p.ByHeight)
-		}
-		if why == "" || explained[key] {
+			e.Detail = fmt.Sprintf("it came in block %d, and block %d was promised", came, p.ByHeight)
+		case !c.well && c.refused == 0 && (head.height < p.ByHeight || c.put > 0 && c.opened == 0):
+			e.Kind, e.Detail = excusedOpen, fmt.Sprintf("the chain has not done it yet, and block %d was promised", p.ByHeight)
+		case !c.well:
+			e.Detail = fmt.Sprintf("the chain has not done it, and block %d was promised", p.ByHeight)
+		case open[key] != "" && !listed:
+			e.Detail = open[key]
+		default:
 			continue
 		}
-		e := excuse{Request: key, Kind: excusedUnknown, To: cmp.Or(came, head.height), Detail: why}
+		if c.refused > 0 && !c.well {
+			e.Detail += fmt.Sprintf(". It refused it at height %d: %s", c.refused, c.refusal)
+		}
 		if p != nil {
 			e.From = min(p.Height, e.To)
 			e.Blocks = e.To - e.From
@@ -264,14 +283,15 @@ func (c *audited) take(r entry.Receipt) {
 	if r.Received != nil {
 		c.received = &r
 	}
-	if p := r.Promise(); p != nil {
+	// The earliest counts, or another receipt could take a promise back.
+	if p := r.Promise(); p != nil && (c.promise == nil || p.ByHeight < c.promise.ByHeight) {
 		c.promise = p
 	}
 	if r.SteppedAside != nil {
 		c.aside = r.SteppedAside
 	}
 	if r.Outcome != nil {
-		c.said = r.Outcome
+		c.said, c.saidMs = r.Outcome, r.UnixMs
 	}
 }
 
@@ -298,15 +318,11 @@ func (a auditor) complete(ctx context.Context, c *audited) (genuine []entry.Rece
 	return genuine
 }
 
-// ranked finds the order that the request has a place in.
+// ranked finds the order that the request has a place in. Every receipt has the
+// gateway's own, and a gateway hands requests to a broker in that order.
 func (a auditor) ranked(c *audited, proof []byte) error {
-	if c.received != nil {
-		c.rank = rank{ownOrder, c.received.Sequence}
-	}
-	for _, r := range c.receipts {
-		if q := r.Queued; q != nil {
-			c.rank = rank{fmt.Sprintf("%s/%s/%d", q.Cluster, q.TopicId, q.Partition), uint64(q.Offset)}
-		}
+	if len(c.receipts) > 0 {
+		c.rank = rank{ownOrder, c.receipts[0].Sequence}
 	}
 	if !a.rules.Certified || c.signed.Queue != entry.Queue_QUEUE_REGULAR {
 		return nil
@@ -388,7 +404,7 @@ func (a auditor) compare(ctx context.Context, q entry.Queue, all []*audited, add
 	// Only a log that leads to the signed head is the gateway's word.
 	for _, c := range all {
 		if e, ok := changed[c]; ok {
-			add(c.signed, foundRewritten, true, "position %d of the %s queue now has digest %x", e.Sequence, queueNames[q], e.Digest)
+			add(c.signed, foundRewritten, a.sure(c.received.UnixMs, first.Head.UnixMs), "position %d of the %s queue now has digest %x", e.Sequence, queueNames[q], e.Digest)
 		}
 	}
 	for at, missing := range want {
@@ -421,13 +437,14 @@ func (a auditor) outcome(ctx context.Context, head clock, c *audited, add adder)
 	switch said.State {
 	case ends[c.signed.Kind], entry.State_STATE_REFUSED, entry.State_STATE_EXPIRED:
 	default:
-		add(c.signed, foundFalse, true, "a %s cannot end as %s", c.signed.Kind, stateName(said.State))
-		return nil
+		add(c.signed, foundFalse, false, "a %s cannot end as %s", c.signed.Kind, stateName(said.State))
+		c.said = nil
+		return a.dropped(ctx, head, c, false, add)
 	}
 	excused := false
 	if said.TxHash != "" {
-		tx, known, err := a.named(ctx, c.signed, said.TxHash, said.Height, add)
-		if err != nil || !known {
+		tx, err := a.named(ctx, c, said.TxHash, said.Height, add)
+		if err != nil {
 			return err
 		}
 		if tx == nil {
@@ -438,8 +455,8 @@ func (a auditor) outcome(ctx context.Context, head clock, c *audited, add adder)
 		}
 	}
 	if said.RefusedTxHash != "" {
-		tx, known, err := a.named(ctx, c.signed, said.RefusedTxHash, 0, add)
-		if err != nil || !known {
+		tx, err := a.named(ctx, c, said.RefusedTxHash, 0, add)
+		if err != nil {
 			return err
 		}
 		switch {
@@ -459,20 +476,19 @@ func (a auditor) outcome(ctx context.Context, head clock, c *audited, add adder)
 	}
 	early := c.signed.Deadline.UnixTime == 0 && said.Height < c.signed.Deadline.Height
 	if said.State == entry.State_STATE_EXPIRED && said.Height <= head.height && (early || !head.passed(c.signed.Deadline)) {
-		// What became of a command is the topic's word.
-		add(c.signed, foundFalse, early && !command(c.signed), "the gateway says that it expired at height %d, before its deadline", said.Height)
+		add(c.signed, foundFalse, false, "the gateway says that it expired at height %d, before its deadline", said.Height)
 	}
 	return a.dropped(ctx, head, c, excused, add)
 }
 
 // named returns the transaction that a gateway names, when it is on the chain
-// and has the request. Only the bytes of the block prove that it is not there or
-// has something else, because the index of a node can be behind. known is false
-// when neither shows it.
-func (a auditor) named(ctx context.Context, q entry.Signed, hash string, height int64, add adder) (tx *result, known bool, err error) {
+// and has the request. Only the bytes of the block prove that it has something
+// else, because the index is the node's word.
+func (a auditor) named(ctx context.Context, c *audited, hash string, height int64, add adder) (tx *result, err error) {
+	q := c.signed
 	tx, err = a.node.find(ctx, hash)
 	if err != nil {
-		return nil, false, err
+		return nil, err
 	}
 	if height == 0 && tx != nil {
 		height = tx.height
@@ -483,28 +499,28 @@ func (a auditor) named(ctx context.Context, q entry.Signed, hash string, height 
 		if b, err := a.block(ctx, height); err == nil {
 			raw := b.raw(hash)
 			if raw == nil {
-				add(q, foundFalse, true, "block %d does not have transaction %s", height, hash)
-				return nil, true, nil
+				add(q, foundFalse, false, "block %d does not have transaction %s", height, hash)
+				return nil, nil
 			}
 			if m := contents(raw).messages; len(m) > 0 && !slices.Contains(m, nil) && !a.carries(result{messages: m}, hash, q) {
-				add(q, foundFalse, true, "transaction %s does not have what was signed", hash)
-				return nil, true, nil
+				add(q, foundFalse, a.sure(c.saidMs), "transaction %s does not have what was signed", hash)
+				return nil, nil
 			}
 		}
 	}
 	if tx == nil {
 		add(q, foundUnknown, false, "the node's index has no transaction %s. To settle it: a node with the block at height %d and a complete index", hash, height)
-		return nil, false, nil
+		return nil, nil
 	}
 	if slices.Contains(tx.messages, nil) {
 		add(q, foundUnknown, false, "transaction %s has a message that this program does not know. To settle it: a program that knows it", hash)
-		return nil, false, nil
+		return nil, nil
 	}
 	if !a.carries(*tx, hash, q) {
 		add(q, foundFalse, false, "transaction %s does not have what was signed", hash)
-		return nil, true, nil
+		return nil, nil
 	}
-	return tx, true, nil
+	return tx, nil
 }
 
 // transaction checks what a gateway says of the transaction with the request.
@@ -590,7 +606,7 @@ func (a auditor) dropped(ctx context.Context, head clock, c *audited, excused bo
 	default:
 		c.opened, seen, err = a.node.opened(ctx, c.signed.DigestHex())
 	}
-	c.sought = seen
+	c.sought, c.well = seen, c.opened > 0
 	switch {
 	case err != nil:
 		return err
@@ -727,7 +743,7 @@ func (a auditor) settlement(ctx context.Context, head clock, c *audited, add add
 	}
 	o, closed := commandOutcome(*got)
 	if closed {
-		c.opened = o.Height
+		c.opened, c.well = o.Height, o.State == entry.State_STATE_SETTLED
 	}
 	switch said := c.said; {
 	case said != nil && !closed && said.Height > head.height:
@@ -747,7 +763,10 @@ func (a auditor) cancelled(ctx context.Context, c *audited, excused bool, add ad
 		return err
 	}
 	if tx != nil {
-		c.opened = tx.height
+		c.opened, c.well = tx.height, tx.code == 0
+		if tx.code != 0 {
+			c.refused, c.refusal = tx.height, tx.log
+		}
 		if said != nil && said.TxHash == "" {
 			// Its node's index can have been behind when it said so.
 			add(c.signed, foundFalse, false, "the gateway says %s and the chain has the transaction at height %d", stateName(said.State), tx.height)

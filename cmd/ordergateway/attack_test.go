@@ -362,8 +362,8 @@ func TestSpoiledRequestIsFound(t *testing.T) {
 		require.NotZero(t, tx.code)
 		found := l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx))
 		require.Equal(t, []string{foundDropped}, kinds(found))
-		// The promised blocks were empty.
-		proved(t, found)
+		l.open(found)
+		require.Equal(t, excusedUnexplained, l.excuses[0].Kind)
 	})
 	t.Run("a wrong reason, height or state", func(t *testing.T) {
 		l := newLying(t, one)
@@ -372,28 +372,20 @@ func TestSpoiledRequestIsFound(t *testing.T) {
 		good := outcomeOf(entry.State_STATE_ACCEPTED, hash, tx)
 		require.Empty(t, l.found(good))
 		l.c.block()
-		for _, lie := range []struct {
-			change func(*entry.Outcome)
-			proof  bool
-		}{
-			{func(o *entry.Outcome) { o.State = entry.State_STATE_REFUSED }, false},
-			// Its deadline, its kind and the block's bytes contradict these.
-			{func(o *entry.Outcome) { o.State = entry.State_STATE_EXPIRED }, true},
-			{func(o *entry.Outcome) { o.State = entry.State_STATE_SETTLED }, true},
-			{func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_EXPIRED, "" }, true},
-			{func(o *entry.Outcome) { o.Height++ }, true},
-			{func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_REFUSED, "" }, false},
-			{func(o *entry.Outcome) { o.TxHash = ""; o.Height++ }, false},
-			{func(o *entry.Outcome) { o.Codespace, o.Code = "pledgeway", 6 }, false},
-			{func(o *entry.Outcome) { o.RefusedTxHash = hash }, false},
+		for _, change := range []func(*entry.Outcome){
+			func(o *entry.Outcome) { o.State = entry.State_STATE_REFUSED },
+			func(o *entry.Outcome) { o.State = entry.State_STATE_EXPIRED },
+			func(o *entry.Outcome) { o.State = entry.State_STATE_SETTLED },
+			func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_EXPIRED, "" },
+			func(o *entry.Outcome) { o.Height++ },
+			func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_REFUSED, "" },
+			func(o *entry.Outcome) { o.TxHash = ""; o.Height++ },
+			func(o *entry.Outcome) { o.Codespace, o.Code = "pledgeway", 6 },
+			func(o *entry.Outcome) { o.RefusedTxHash = hash },
 		} {
 			o := good
-			lie.change(&o)
-			if found := l.found(o); lie.proof {
-				proved(t, found)
-			} else {
-				l.open(found)
-			}
+			change(&o)
+			l.open(l.found(o))
 		}
 	})
 	t.Run("given up too early", func(t *testing.T) {
@@ -419,7 +411,7 @@ func TestSpoiledCancelIsFound(t *testing.T) {
 	}
 	require.NotEmpty(t, l.found(entry.Outcome{State: entry.State_STATE_CANCELLED, Height: tx.height}))
 	l.open(l.found(entry.Outcome{State: entry.State_STATE_REFUSED, Height: tx.height, Reason: "another transaction used the account's sequence"}))
-	proved(t, l.found(entry.Outcome{State: entry.State_STATE_EXPIRED, Height: tx.height}))
+	l.open(l.found(entry.Outcome{State: entry.State_STATE_EXPIRED, Height: tx.height}))
 }
 
 func TestSpoiledQuoteSettlementIsFound(t *testing.T) {
