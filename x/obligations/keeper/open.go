@@ -209,7 +209,7 @@ func (k *Keeper) approve(ctx sdk.Context, msg *types.MsgApprove) error {
 	if err := k.checkApproval(ctx, o, msg.AttestationId); err != nil {
 		return err
 	}
-	o.State, o.Approval = types.ObligationState_OBLIGATION_STATE_APPROVED, msg.AttestationId
+	o.State, o.Approval, o.ApprovalEntry = types.ObligationState_OBLIGATION_STATE_APPROVED, msg.AttestationId, o.NextEntry
 	if _, err := k.post(ctx, &o, types.JournalEntry{Kind: types.EntryKind_ENTRY_KIND_APPROVED, Reference: o.Approval}); err != nil {
 		return err
 	}

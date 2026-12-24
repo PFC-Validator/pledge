@@ -91,7 +91,11 @@ message QueryJournalResponse {
 
 // QueryUnallocatedRequest is the request of Query/Unallocated.
 message QueryUnallocatedRequest {
+  // source is a transfer, or the attestation ID of a receipt or conversion,
+  // used or not.
   string source = 1;
+  // pagination is over the source's allocations.
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
 }
 
 // QueryUnallocatedResponse is the response of Query/Unallocated.
@@ -102,6 +106,7 @@ message QueryUnallocatedResponse {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  cosmos.base.query.v1beta1.PageResponse pagination = 3;
 }
 
 // QueryTransferRequest is the request of Query/Transfer.
@@ -124,6 +129,9 @@ message QueryExceptionsRequest {
 message QueryExceptionsResponse {
   repeated Exception exceptions = 1 [(gogoproto.nullable) = false];
   cosmos.base.query.v1beta1.PageResponse pagination = 2;
+  // pending_sources are the invalid approval, receipts and conversions whose
+  // exception on this obligation is due but not open yet.
+  repeated string pending_sources = 3;
 }
 
 // QueryCommitmentRequest is the request of Query/Commitment.

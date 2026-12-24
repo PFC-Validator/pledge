@@ -380,7 +380,8 @@ func (m *MsgWithdrawResponse) XXX_DiscardUnknown() {
 var xxx_messageInfo_MsgWithdrawResponse proto.InternalMessageInfo
 
 // MsgReserve is signed by the owner, or by a principal the vault's policy
-// grants "collateral.reserve".
+// grants "collateral.reserve". The policy's pauses and blocks bind the owner
+// too. A beneficiary still in cooldown can be reserved for, not paid.
 type MsgReserve struct {
 	Signer       string             `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	Id           string             `protobuf:"bytes,2,opt,name=id,proto3" json:"id,omitempty"`
@@ -708,7 +709,8 @@ func (m *MsgExpireResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgExpireResponse proto.InternalMessageInfo
 
-// MsgReplaceReservation is signed by the vault owner.
+// MsgReplaceReservation is signed by the vault owner. The policy judges the new
+// reservation as it does MsgReserve.
 type MsgReplaceReservation struct {
 	Owner       string             `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
 	Reservation string             `protobuf:"bytes,2,opt,name=reservation,proto3" json:"reservation,omitempty"`

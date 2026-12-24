@@ -99,6 +99,14 @@ func TestGenesisRefusesInconsistentState(t *testing.T) {
 		f := bareFixture(t)
 		require.Error(t, f.k.InitGenesis(f.ctx, g), name)
 	}
+	for name, sweep := range map[string]types.Sweep{
+		"a source in use": {Source: good.Transfers[0].Id, Kind: types.KindReceiptRevoked}, "an unknown source": {Source: "x", Kind: types.KindReceiptRevoked},
+		"an unknown kind": {Source: good.SourceUses[0].Source, Kind: types.KindDispute},
+	} {
+		g := *good
+		g.Sweeps = []types.Sweep{sweep}
+		require.Error(t, bareFixture(t).k.InitGenesis(bareFixture(t).ctx, g), name)
+	}
 	other := bareFixture(t)
 	require.ErrorContains(t, other.k.InitGenesis(other.ctx.WithChainID("Pledgeway-2"), *good), "commitment")
 	require.NoError(t, other.k.InitGenesis(other.ctx, *good))

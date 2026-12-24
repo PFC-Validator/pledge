@@ -20,6 +20,8 @@ const (
 	MandateDomain      = "pledge.agents.v1.MandateTerms"
 	DelegationDomain   = "pledge.agents.v1.DelegatedIntent"
 	WalletChangeDomain = "pledge.listoracle.v1.ChangeVote"
+	ChargeDomain       = "pledge.payments.v1.Charge"
+	DeliveryDomain     = "pledge.payments.x402.v1.Delivery"
 )
 
 // Domains of the commitments x/operationalrisk stores. Nobody signs these.
@@ -27,6 +29,19 @@ const (
 	RiskVersionDomain     = "pledge.operationalrisk.v1.VersionBinding"
 	RiskObservationDomain = "pledge.operationalrisk.v1.ObservationBinding"
 	RiskRequestDomain     = "pledge.operationalrisk.v1.RequestBinding"
+)
+
+// Domains of x/randomness. The committee's shares sign the first two. The
+// others separate hashes that anyone can repeat.
+const (
+	RandomnessRoundDomain        = "pledge.randomness.v1.Round"
+	RandomnessConfirmationDomain = "pledge.randomness.v1.KeyConfirmation"
+	RandomnessKeyDomain          = "pledge.randomness.v1.GroupKey"
+	RandomnessRequestDomain      = "pledge.randomness.v1.DrawRequest"
+	RandomnessPopulationDomain   = "pledge.randomness.v1.Population"
+	RandomnessOutputDomain       = "pledge.randomness.v1.Output"
+	RandomnessSeedDomain         = "pledge.randomness.v1.Seed"
+	RandomnessSampleDomain       = "pledge.randomness.v1.Sample"
 )
 
 func hash(b []byte) []byte { h := sha256.Sum256(b); return h[:] }

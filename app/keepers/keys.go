@@ -51,7 +51,7 @@ import (
 )
 
 func (keepers *TerraAppKeepers) GenerateKeys() {
-	keepers.keys = storetypes.NewKVStoreKeys(
+	keepers.keys = storetypes.NewKVStoreKeys(append([]string{
 		authtypes.StoreKey, banktypes.StoreKey, stakingtypes.StoreKey,
 		minttypes.StoreKey, distrtypes.StoreKey, slashingtypes.StoreKey,
 		govtypes.StoreKey, paramstypes.StoreKey, ibcexported.StoreKey,
@@ -61,7 +61,7 @@ func (keepers *TerraAppKeepers) GenerateKeys() {
 		consensusparamtypes.StoreKey, tokenfactorytypes.StoreKey, wasmtypes.StoreKey,
 		ibchookstypes.StoreKey, crisistypes.StoreKey, ratelimittypes.StoreKey,
 		alliancetypes.StoreKey, feesharetypes.StoreKey, liquidstakingtypes.StoreKey,
-	)
+	}, PledgewayStoreKeys...)...)
 
 	keepers.memKeys = storetypes.NewMemoryStoreKeys(capabilitytypes.MemStoreKey)
 	keepers.tkeys = storetypes.NewTransientStoreKeys(paramstypes.TStoreKey)

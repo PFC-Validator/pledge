@@ -119,11 +119,16 @@ message Obligation {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // open_exceptions blocks closing. A query verifies the approval, receipts
+  // and conversions and adds the exceptions still to be opened for them, so
+  // that an obligation never looks clean while one is due.
   uint32 open_exceptions = 12;
   // next_entry is the sequence of the next journal entry. The first is 1.
   uint64 next_entry = 13;
   int64 opened_height = 14;
   int64 closed_height = 15;
+  // approval_entry is the journal entry that recorded approval, or zero.
+  uint64 approval_entry = 16;
 }
 
 // TierBalance is what one tier is owed and has been paid.
@@ -236,9 +241,24 @@ message SourceUse {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // allocations are kept as records of their own, ordered by obligation and
+  // entry. Genesis holds all of them and a query one page.
   repeated Allocation allocations = 5 [(gogoproto.nullable) = false];
   // superseded marks a receipt or conversion that was revoked or corrected.
+  // A query sets it for any other reason not to rely on the record too.
   bool superseded = 6;
+}
+
+// Sweep is the unfinished work of opening an exception on every obligation
+// that a revoked or corrected receipt or conversion supports. Obligations it
+// has not reached yet cannot close.
+message Sweep {
+  string source = 1;
+  // kind and reason are those of the exceptions to open.
+  string kind = 2;
+  string reason = 3;
+  // after is the last obligation handled, in ID order.
+  string after = 4;
 }
 
 // Transfer is a payment this module's keeper made and can vouch for.
@@ -349,6 +369,8 @@ message FundPayload {
 // Params bound storage and set the servicing fee.
 message Params {
   uint32 max_waterfall_tiers = 1;
+  // max_allocations is the most allocations in one message. A receipt or
+  // transfer can have any number.
   uint32 max_allocations = 2;
   uint32 max_id_length = 3;
   uint32 max_note_length = 4;

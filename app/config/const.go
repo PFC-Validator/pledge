@@ -236,6 +236,7 @@ const (
 	Upgrade2_23   = "v2.23"
 	Upgrade2_23_2 = "v2.23.2"
 	Upgrade2_23_3 = "v2.23.3"
+	Upgrade2_24   = "v2.24"
 
 	// Historical Pisco upgrade.
 	Upgrade2_22_2_rc = "v2.22.2-rc"

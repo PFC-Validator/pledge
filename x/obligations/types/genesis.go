@@ -9,6 +9,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
+	attestation "github.com/terra-money/core/v2/x/attestation/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 )
 
@@ -93,7 +94,51 @@ func (g GenesisState) Validate() error {
 	if err := g.validateExceptions(obligations); err != nil {
 		return err
 	}
+	if err := g.validateSweeps(); err != nil {
+		return err
+	}
 	return g.validateRest()
+}
+
+// validateSweeps checks that every posting which rests on a superseded source
+// either has its exception or is still ahead of the source's sweep.
+func (g GenesisState) validateSweeps() error {
+	sweeps := make(map[string]Sweep, len(g.Sweeps))
+	for _, s := range g.Sweeps {
+		if _, ok := sweeps[s.Source]; ok {
+			return invalid("the sweep of %.80q appears twice", s.Source)
+		}
+		switch s.Kind {
+		case KindReceiptRevoked, KindReceiptCorrected, KindConversionRevoked, KindConversionCorrected:
+		default:
+			return invalid("the sweep of %.80q has the unknown kind %.80q", s.Source, s.Kind)
+		}
+		sweeps[s.Source] = s
+	}
+	type cause struct{ obligation, source string }
+	raised := make(map[cause]bool, len(g.Exceptions))
+	for _, e := range g.Exceptions {
+		raised[cause{e.Obligation, e.Reference}] = true
+	}
+	superseded := 0
+	for _, u := range g.SourceUses {
+		s, sweeping := sweeps[u.Source]
+		if !u.Superseded {
+			continue
+		}
+		if sweeping {
+			superseded++
+		}
+		for _, a := range u.Allocations {
+			if a.ReversedBy == 0 && !raised[cause{a.Obligation, u.Source}] && (!sweeping || a.Obligation <= s.After) {
+				return invalid("obligation %s has no exception for the superseded source %s", a.Obligation, u.Source)
+			}
+		}
+	}
+	if superseded != len(sweeps) {
+		return invalid("a sweep is for a source that is not superseded")
+	}
+	return nil
 }
 
 // validateAgainst compares an obligation with what its journal adds up to.
@@ -120,6 +165,10 @@ func (o Obligation) validateAgainst(journal []JournalEntry, paid map[uint32]sdkm
 	if approved := o.State != ObligationState_OBLIGATION_STATE_PROPOSED && o.State != ObligationState_OBLIGATION_STATE_CANCELLED; approved && o.Approval == "" ||
 		o.State == ObligationState_OBLIGATION_STATE_PROPOSED && o.Approval != "" {
 		return invalid("the approval of obligation %s does not fit its state", o.Id)
+	}
+	if n := o.ApprovalEntry; (n != 0) != (o.Approval != "") || n > uint64(len(journal)) ||
+		n != 0 && (journal[n-1].Kind != EntryKind_ENTRY_KIND_APPROVED || journal[n-1].Reference != o.Approval) {
+		return invalid("the approval of obligation %s is not entry %d", o.Id, n)
 	}
 	if t.Funded.IsPositive() != (o.Funding != nil) {
 		return invalid("the funding of obligation %s does not fit its journal", o.Id)
@@ -169,6 +218,8 @@ func (g GenesisState) validateSources(journals map[string][]JournalEntry) error 
 	}
 	uses := make(map[string]SourceUse, len(g.SourceUses))
 	posted := map[entryKey]Allocation{}
+	type support struct{ obligation, source string }
+	supported, sources := map[support]bool{}, map[string]int{}
 	entry := func(a Allocation) (JournalEntry, bool) {
 		j := journals[a.Obligation]
 		if a.Entry == 0 || a.Entry > uint64(len(j)) {
@@ -188,7 +239,16 @@ func (g GenesisState) validateSources(journals map[string][]JournalEntry) error 
 		if isTransfer && (t.Amount.Denom != u.Unit || !t.Amount.Amount.Equal(u.Total)) {
 			return invalid("source %s does not match its transfer", u.Source)
 		}
+		if !isTransfer && !attestation.IsAttestationID(u.Source) {
+			return invalid("source %.80q is neither a transfer nor an attestation", u.Source)
+		}
 		for _, a := range u.Allocations {
+			if key := (support{a.Obligation, u.Source}); !isTransfer && a.ReversedBy == 0 && !supported[key] {
+				supported[key] = true
+				if sources[a.Obligation]++; sources[a.Obligation] > MaxSources {
+					return invalid("obligation %s rests on more than %d receipts and conversions", a.Obligation, MaxSources)
+				}
+			}
 			e, ok := entry(a)
 			if !ok {
 				return invalid("an allocation of %s has no journal entry", u.Source)
@@ -264,9 +324,6 @@ func (u SourceUse) validate() error {
 	if err := ValidateAmount("the total of "+u.Source, u.Total); err != nil {
 		return err
 	}
-	if len(u.Allocations) > int(Ceilings().MaxAllocations) {
-		return invalid("source %s has too many allocations", u.Source)
-	}
 	sum := sdkmath.ZeroInt()
 	for _, a := range u.Allocations {
 		if err := ValidateAmount("an allocation of "+u.Source, a.Amount); err != nil {
@@ -286,16 +343,12 @@ func (u SourceUse) validate() error {
 }
 
 // Cause is what an obligation has at most one open exception for: an approval,
-// a party's dispute, or overpaid tiers. It is empty for a receipt or a
-// conversion, whose own record already shows that it was dealt with.
+// a receipt, a conversion, a party's dispute, or overpaid tiers.
 func (e Exception) Cause() string {
-	switch e.Kind {
-	case KindApprovalRevoked, KindDispute:
-		return e.Reference
-	case KindOverpaid:
+	if e.Kind == KindOverpaid {
 		return KindOverpaid
 	}
-	return ""
+	return e.Reference
 }
 
 func (g GenesisState) validateExceptions(obligations map[string]Obligation) error {

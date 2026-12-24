@@ -207,7 +207,11 @@ message MsgClose {
 }
 
 // MsgCloseResponse is the response to MsgClose.
-message MsgCloseResponse {}
+message MsgCloseResponse {
+  // closed is false when evidence of the obligation turned out to be invalid.
+  // The obligation is then still open and has a new exception for each.
+  bool closed = 1;
+}
 
 // MsgUpdateParams replaces every parameter.
 message MsgUpdateParams {

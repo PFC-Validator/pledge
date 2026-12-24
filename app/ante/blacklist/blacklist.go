@@ -521,7 +521,7 @@ func (b BlacklistAnteHandler) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bo
 		}
 	}
 	if feeTx, ok := tx.(sdk.FeeTx); ok && len(feeTx.FeeGranter()) > 0 {
-		if err := checkAddress(ctx, sdk.AccAddress(feeTx.FeeGranter()), "fee granter"); err != nil {
+		if err := CheckAddress(ctx, sdk.AccAddress(feeTx.FeeGranter()), "fee granter"); err != nil {
 			return ctx, err
 		}
 	}
@@ -536,14 +536,16 @@ func (b BlacklistAnteHandler) AnteHandle(ctx sdk.Context, tx sdk.Tx, simulate bo
 
 func checkSigners(ctx sdk.Context, signers [][]byte) error {
 	for _, signer := range signers {
-		if err := checkAddress(ctx, sdk.AccAddress(signer), "signer"); err != nil {
+		if err := CheckAddress(ctx, sdk.AccAddress(signer), "signer"); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func checkAddress(ctx sdk.Context, address sdk.AccAddress, role string) error {
+// CheckAddress refuses a blacklisted address. role says what the address was
+// about to do.
+func CheckAddress(ctx sdk.Context, address sdk.AccAddress, role string) error {
 	encoded := address.String()
 	if Blacklist[encoded] || (ctx.ChainID() == "blacklist-v222-test-1" && testChainBlacklist[encoded]) {
 		return fmt.Errorf("%s %s is blacklisted", role, encoded)

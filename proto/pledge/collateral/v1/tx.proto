@@ -96,7 +96,8 @@ message MsgWithdrawResponse {
 }
 
 // MsgReserve is signed by the owner, or by a principal the vault's policy
-// grants "collateral.reserve".
+// grants "collateral.reserve". The policy's pauses and blocks bind the owner
+// too. A beneficiary still in cooldown can be reserved for, not paid.
 message MsgReserve {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "collateral/MsgReserve";
@@ -151,7 +152,8 @@ message MsgExpireResponse {
   ];
 }
 
-// MsgReplaceReservation is signed by the vault owner.
+// MsgReplaceReservation is signed by the vault owner. The policy judges the new
+// reservation as it does MsgReserve.
 message MsgReplaceReservation {
   option (cosmos.msg.v1.signer) = "owner";
   option (amino.name) = "collateral/MsgReplaceReservation";

@@ -35,6 +35,9 @@ const (
 	HandlerFund = "obligations.fund"
 	// HandlerGuarantee is the intent handler that pays a guarantee claim.
 	HandlerGuarantee = "collateral.guarantee"
+	// HandlerDrawResult is the x/topics handler that waits for a draw's
+	// result. Its body is a randomness.DeliverDraw.
+	HandlerDrawResult = "randomness.result"
 )
 
 // Bank is the part of the bank keeper the modules use. The application passes

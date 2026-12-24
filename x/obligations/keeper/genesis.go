@@ -9,6 +9,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 
+	attestation "github.com/terra-money/core/v2/x/attestation/types"
 	"github.com/terra-money/core/v2/x/obligations/types"
 )
 
@@ -61,7 +62,21 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 		each(g.Entries, func(e types.JournalEntry) error {
 			return k.Entries.Set(ctx, collections.Join(e.Obligation, e.Sequence), e)
 		}),
-		each(g.SourceUses, func(u types.SourceUse) error { return k.SourceUses.Set(ctx, u.Source, u) }),
+		each(g.SourceUses, func(u types.SourceUse) error {
+			for _, a := range u.Allocations {
+				if err := k.Allocations.Set(ctx, collections.Join3(u.Source, a.Obligation, a.Entry), a); err != nil {
+					return err
+				}
+				if a.ReversedBy == 0 && attestation.IsAttestationID(u.Source) {
+					if err := k.support(ctx, a.Obligation, u.Source); err != nil {
+						return err
+					}
+				}
+			}
+			u.Allocations = nil
+			return k.SourceUses.Set(ctx, u.Source, u)
+		}),
+		each(g.Sweeps, func(s types.Sweep) error { return k.Sweeps.Set(ctx, s.Source, s) }),
 		each(g.Transfers, func(t types.Transfer) error { return k.Transfers.Set(ctx, t.Id, t) }),
 		each(g.Exceptions, func(e types.Exception) error {
 			if err := k.Exceptions.Set(ctx, e.Id, e); err != nil {
@@ -104,7 +119,14 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 			return types.TierPayment{Obligation: key.K1(), Tier: key.K2(), Paid: paid}, nil
 		}),
 		collect(ctx, k.Entries, &g.Entries, same),
-		collect(ctx, k.SourceUses, &g.SourceUses, same),
+		collect(ctx, k.SourceUses, &g.SourceUses, func(id string, u types.SourceUse) (types.SourceUse, error) {
+			it, err := k.Allocations.Iterate(ctx, collections.NewPrefixedTripleRange[string, string, uint64](id))
+			if err == nil {
+				u.Allocations, err = it.Values()
+			}
+			return u, err
+		}),
+		collect(ctx, k.Sweeps, &g.Sweeps, same),
 		collect(ctx, k.Transfers, &g.Transfers, same),
 		collect(ctx, k.Exceptions, &g.Exceptions, same),
 		func() (err error) { g.NextExceptionId, err = k.NextException.Peek(ctx); return err },

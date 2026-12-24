@@ -69,6 +69,11 @@ func (q queryServer) Obligation(goCtx context.Context, req *types.QueryObligatio
 	if err != nil {
 		return nil, err
 	}
+	pending, err := q.k.unreported(ctx, o)
+	if err != nil {
+		return nil, err
+	}
+	o.OpenExceptions += uint32(len(pending))
 	res := &types.QueryObligationResponse{Obligation: o}
 	for i, due := range types.Due(o.Terms.Waterfall, o.Collected) {
 		res.Tiers = append(res.Tiers, types.TierBalance{Tier: uint32(i), Recipient: o.Terms.Waterfall[i].Recipient, Due: due, Paid: paid[i]})
@@ -90,7 +95,11 @@ func (q queryServer) Obligations(goCtx context.Context, req *types.QueryObligati
 	}
 	found, next, err := query.CollectionPaginate(goCtx, q.k.Obligations, page, func(_ pairKey, o types.Obligation) (types.Obligation, error) {
 		terms, err := q.k.Terms.Get(goCtx, o.Id)
-		o.Terms = terms
+		if err != nil {
+			return o, err
+		}
+		pending, err := q.k.unreported(sdk.UnwrapSDKContext(goCtx), o)
+		o.Terms, o.OpenExceptions = terms, o.OpenExceptions+uint32(len(pending))
 		return o, err
 	}, within...)
 	if err != nil {
@@ -125,16 +134,25 @@ func (q queryServer) Unallocated(goCtx context.Context, req *types.QueryUnalloca
 	if req == nil {
 		return nil, errEmptyRequest
 	}
-	ctx := sdk.UnwrapSDKContext(goCtx)
-	use, err := q.k.source(ctx, req.Source)
+	page, err := q.page(goCtx, req.Pagination)
+	if err != nil {
+		return nil, err
+	}
+	use, left, err := q.k.residual(sdk.UnwrapSDKContext(goCtx), req.Source)
 	if err != nil {
 		return nil, queryError(err)
 	}
-	left, err := q.k.unallocated(ctx, use)
+	found, next, err := query.CollectionPaginate(goCtx, q.k.Allocations, page,
+		func(_ allocationKey, a types.Allocation) (types.Allocation, error) { return a, nil },
+		func(o *query.CollectionsPaginateOptions[allocationKey]) {
+			prefix := collections.TriplePrefix[string, string, uint64](req.Source)
+			o.Prefix = &prefix
+		})
 	if err != nil {
 		return nil, queryError(err)
 	}
-	return &types.QueryUnallocatedResponse{Use: use, Unallocated: left}, nil
+	use.Allocations = found
+	return &types.QueryUnallocatedResponse{Use: use, Unallocated: left, Pagination: next}, nil
 }
 
 func (q queryServer) Transfer(goCtx context.Context, req *types.QueryTransferRequest) (*types.QueryTransferResponse, error) {
@@ -156,7 +174,8 @@ func (q queryServer) Exceptions(goCtx context.Context, req *types.QueryException
 	if err != nil {
 		return nil, err
 	}
-	if _, err := q.k.GetObligation(sdk.UnwrapSDKContext(goCtx), req.Obligation); err != nil {
+	o, err := q.k.GetObligation(sdk.UnwrapSDKContext(goCtx), req.Obligation)
+	if err != nil {
 		return nil, queryError(err)
 	}
 	found, next, err := query.CollectionPaginate(goCtx, q.k.ExceptionsByObligation, page,
@@ -166,7 +185,15 @@ func (q queryServer) Exceptions(goCtx context.Context, req *types.QueryException
 	if err != nil {
 		return nil, queryError(err)
 	}
-	return &types.QueryExceptionsResponse{Exceptions: found, Pagination: next}, nil
+	pending, err := q.k.unreported(sdk.UnwrapSDKContext(goCtx), o)
+	if err != nil {
+		return nil, err
+	}
+	res := &types.QueryExceptionsResponse{Exceptions: found, Pagination: next}
+	for _, e := range pending {
+		res.PendingSources = append(res.PendingSources, e.Reference)
+	}
+	return res, nil
 }
 
 func (q queryServer) Commitment(goCtx context.Context, req *types.QueryCommitmentRequest) (*types.QueryCommitmentResponse, error) {

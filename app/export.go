@@ -1,19 +1,24 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
 
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	"github.com/cosmos/cosmos-sdk/x/staking"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+
+	"github.com/terra-money/core/v2/app/keepers"
 )
 
 // ExportAppStateAndValidators exports the state of the application for a genesis
@@ -38,6 +43,12 @@ func (app *TerraApp) ExportAppStateAndValidators(
 	if err != nil {
 		return servertypes.ExportedApp{}, err
 	}
+	if forZeroHeight && app.hasPledgewayState(genState) {
+		// These records hold heights: when a signature was accepted, when a
+		// delay ends. Signed documents quote some, so they cannot be moved
+		// back. The new chain keeps the records by continuing the numbering.
+		height = app.LastBlockHeight() + 1
+	}
 	appState, err := json.MarshalIndent(genState, "", "  ")
 	if err != nil {
 		return servertypes.ExportedApp{}, err
@@ -53,6 +64,17 @@ func (app *TerraApp) ExportAppStateAndValidators(
 		Height:          height,
 		ConsensusParams: app.BaseApp.GetConsensusParams(ctx),
 	}, nil
+}
+
+// hasPledgewayState tells whether any of the modules of v2.24 was used.
+func (app *TerraApp) hasPledgewayState(state map[string]json.RawMessage) bool {
+	unused := app.DefaultGenesis()
+	for _, name := range keepers.PledgewayStoreKeys {
+		if !bytes.Equal(state[name], unused[name]) {
+			return true
+		}
+	}
+	return false
 }
 
 // prepare for fresh start at zero height
@@ -90,7 +112,7 @@ func (app *TerraApp) prepForZeroHeightGenesis(ctx context.Context, jailAllowedAd
 			panic(err)
 		}
 		_, err = app.Keepers.DistrKeeper.WithdrawValidatorCommission(ctx, operatorAddr)
-		if err != nil {
+		if err != nil && !errors.Is(err, distrtypes.ErrNoValidatorCommission) {
 			panic(err)
 		}
 		return false
@@ -201,7 +223,7 @@ func (app *TerraApp) prepForZeroHeightGenesis(ctx context.Context, jailAllowedAd
 	counter := int16(0)
 
 	for ; iter.Valid(); iter.Next() {
-		addr := sdk.ValAddress(iter.Key()[1:])
+		addr := sdk.ValAddress(stakingtypes.AddressFromValidatorsKey(iter.Key()))
 		validator, err := app.Keepers.StakingKeeper.GetValidator(ctx, addr)
 		if err != nil {
 			panic(err)

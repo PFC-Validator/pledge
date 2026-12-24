@@ -70,6 +70,7 @@ func randomRun(t *testing.T, seed int64, steps int) {
 	l := ledger{map[string]int64{}, map[string]int64{}, map[string]int64{}, map[string]map[string]int64{}, map[string]int64{}}
 	var receipts, transfers []string
 	var live []intents.Intent
+	var late []string            // invalid already, but the module has not been told
 	totals := map[string]int64{} // what each receipt or transfer is for
 	parent := map[string]string{}
 	closings, kept := map[string]int{}, map[string][]types.JournalEntry{}
@@ -93,6 +94,11 @@ func randomRun(t *testing.T, seed int64, steps int) {
 		if op > 13 { // money mostly moves
 			op = 3 + op%8
 		}
+		if len(late) > 0 && r.Intn(20) == 0 {
+			f.invalidate(late[0], attestation.ReasonKeyCompromised)
+			late = late[1:]
+		}
+	op:
 		switch op {
 		case 0:
 			name = "approve"
@@ -206,9 +212,14 @@ func randomRun(t *testing.T, seed int64, steps int) {
 			if f.w.invalid[rc] != "" {
 				continue
 			}
-			if r.Intn(2) == 0 {
+			switch r.Intn(4) {
+			case 0:
 				f.invalidate(rc, attestation.ReasonRevoked)
-				break
+				break op
+			case 1:
+				f.w.invalid[rc] = attestation.ReasonKeyCompromised
+				late = append(late, rc)
+				break op
 			}
 			amount := 1 + r.Int63n(900)
 			next := f.correction(amount, rc)
@@ -244,7 +255,8 @@ func randomRun(t *testing.T, seed int64, steps int) {
 			o := f.get(id)
 			left := o.FaceToCollect().Sub(o.Cleared).Int64()
 			amount := r.Int63n(120) - 60
-			if left > 0 && left < 300 {
+			finish := left >= 0 && r.Intn(2) == 0
+			if finish || left > 0 && left < 300 {
 				amount = left
 			}
 			if err = f.tx(func(ctx sdk.Context) error {
@@ -252,6 +264,22 @@ func randomRun(t *testing.T, seed int64, steps int) {
 				return err
 			}); err == nil {
 				l.adjusted[id] += amount
+			}
+			if finish { // pay what is owed, so that nothing but its evidence can keep it open
+				res, qerr := f.query.Obligation(f.ctx, &types.QueryObligationRequest{Id: id})
+				require.NoError(t, qerr)
+				for _, tier := range res.Tiers {
+					owed := tier.Due.Sub(tier.Paid).Int64()
+					if f.w.failSends || owed <= 0 || o.State != types.ObligationState_OBLIGATION_STATE_FUNDED {
+						continue
+					}
+					tid, a := f.send(tier.Recipient, owed), to(id, owed)
+					a.Tier = tier.Tier
+					_, rerr := f.remit(tid, a)
+					require.NoError(t, rerr)
+					transfers, totals[tid], l.from[tid] = append(transfers, tid), owed, owed
+					l.remitted[id] += owed
+				}
 			}
 			_ = f.tx(func(ctx sdk.Context) error {
 				_, err := f.msgs.Close(ctx, &types.MsgClose{Signer: servicer, Obligation: id})
@@ -266,6 +294,13 @@ func randomRun(t *testing.T, seed int64, steps int) {
 
 		g := f.check()
 		require.Equal(t, supply, total(), "coins appeared or vanished")
+		reported := map[[2]string]int{}
+		for _, e := range g.Exceptions {
+			if attestation.IsAttestationID(e.Reference) {
+				reported[[2]string{e.Obligation, e.Reference}]++
+				require.Equal(t, 1, reported[[2]string{e.Obligation, e.Reference}], "reported twice")
+			}
+		}
 		advanced, sent := int64(0), int64(0)
 		for _, o := range g.Obligations {
 			require.Equal(t, l.cleared[o.Id], o.Cleared.Int64())
@@ -289,6 +324,11 @@ func randomRun(t *testing.T, seed int64, steps int) {
 			for _, e := range now[len(old):] {
 				if e.Kind == types.EntryKind_ENTRY_KIND_CLOSED {
 					closings[o.Id]++
+					for rc, posted := range l.posted {
+						if posted[o.Id] > 0 && f.w.invalid[rc] != "" {
+							require.Equal(t, 1, reported[[2]string{o.Id, rc}], "closed on an invalid receipt")
+						}
+					}
 				}
 			}
 			kept[o.Id] = now
@@ -346,10 +386,16 @@ func (f *fixture) settle(id string) {
 			require.NoError(f.t, err)
 		}
 	}
-	if f.get(id).State != closed { // an adjustment did the last of it
-		_, err := f.msgs.Close(f.ctx, &types.MsgClose{Signer: servicer, Obligation: id})
+	if f.get(id).OpenExceptions == 0 && f.get(id).State != closed { // an adjustment did the last of it
+		_, err := f.close(id)
 		require.NoError(f.t, err)
 	}
+	for _, e := range f.exceptions(id) { // about receipts the module had not been told of
+		if e.State == types.ExceptionState_EXCEPTION_STATE_OPEN {
+			require.NoError(f.t, f.resolve(e.Id, false))
+		}
+	}
+	requireState(f.t, f, id, closed)
 }
 
 // restart moves the module's state to a new store through its JSON genesis.

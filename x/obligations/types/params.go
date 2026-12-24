@@ -9,16 +9,14 @@ import (
 
 // DefaultParams returns the starting limits, with no servicing fee.
 func DefaultParams() Params {
-	return Params{MaxWaterfallTiers: 8, MaxAllocations: 24, MaxIdLength: 64, MaxNoteLength: 256, MaxPageSize: 100}
+	return Params{MaxWaterfallTiers: 8, MaxAllocations: 500, MaxIdLength: 64, MaxNoteLength: 256, MaxPageSize: 100}
 }
 
 // Ceilings are the highest limits governance can set. Genesis is checked
 // against them and not against the current parameters, because a record
-// accepted before a limit was lowered must still import. MaxAllocations also
-// bounds how many exceptions one revoked receipt can open. All of them, with
-// IDs of MaxIdLength, must fit in the gas that x/attestation allows a hook.
+// accepted before a limit was lowered must still import.
 func Ceilings() Params {
-	return Params{MaxWaterfallTiers: 16, MaxAllocations: 24, MaxIdLength: 64, MaxNoteLength: 1_024, MaxPageSize: 1_000}
+	return Params{MaxWaterfallTiers: 16, MaxAllocations: 1_000, MaxIdLength: 128, MaxNoteLength: 1_024, MaxPageSize: 1_000}
 }
 
 // Validate checks every limit for a usable range, and the fee.

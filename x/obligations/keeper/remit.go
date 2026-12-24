@@ -93,7 +93,7 @@ func (k *Keeper) recordRemittance(ctx sdk.Context, msg *types.MsgRecordRemittanc
 	if err != nil {
 		return none, nil, err
 	}
-	if err := checkAllocations(msg.Allocations, len(use.Allocations), params); err != nil {
+	if err := checkAllocations(msg.Allocations, params); err != nil {
 		return none, nil, err
 	}
 	for _, alloc := range msg.Allocations {
@@ -137,7 +137,9 @@ func (k *Keeper) recordRemittance(ctx sdk.Context, msg *types.MsgRecordRemittanc
 		if err := k.save(ctx, o); err != nil {
 			return none, nil, err
 		}
-		use.Allocated, use.Allocations = use.Allocated.Add(alloc.Amount), append(use.Allocations, alloc)
+		if err := k.allocate(ctx, &use, alloc); err != nil {
+			return none, nil, err
+		}
 		emit(ctx, types.EventProceedsRemitted, o.Id, msg.OperationId, attribute(types.AttributeSource, t.Id), attribute(types.AttributeTier, types.Sequence(uint64(alloc.Tier))),
 			attribute(types.AttributeRecipient, t.Beneficiary), attribute(types.AttributeAmount, alloc.Amount.String()), attribute(types.AttributeUnit, t.Amount.Denom))
 	}

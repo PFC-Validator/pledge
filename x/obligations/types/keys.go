@@ -21,6 +21,19 @@ const (
 	// MaxCurrencyLength and MaxLabelLength bound text in the terms.
 	MaxCurrencyLength = 32
 	MaxLabelLength    = 64
+
+	// SweepFirstPage is how many obligations an invalidated source is followed
+	// to at once, within the gas that x/attestation allows a hook, and
+	// SweepBlockPage how many are done in each later block.
+	SweepFirstPage = 10
+	SweepBlockPage = 100
+	// MaxPostings bounds the postings of one receipt to one obligation, all of
+	// which one transaction must be able to reverse.
+	MaxPostings = 200
+	// MaxSources bounds the distinct receipts and conversions that support one
+	// obligation, all of which are verified again before it closes. A converted
+	// collection uses two. Reversing a posting makes room.
+	MaxSources = 200
 )
 
 var (
@@ -37,6 +50,9 @@ var (
 	NextExceptionKey          = collections.NewPrefix(11)
 	OperationsKey             = collections.NewPrefix(12)
 	OpenFundingsKey           = collections.NewPrefix(13)
+	AllocationsKey            = collections.NewPrefix(14)
+	SweepsKey                 = collections.NewPrefix(15)
+	SupportKey                = collections.NewPrefix(16)
 )
 
 // MaxAmount bounds every amount, so that sums and shares cannot overflow.
@@ -78,6 +94,7 @@ const (
 	EventCollectionReversed  = "CollectionReversed"
 	EventTransferred         = "TransferRecorded"
 	EventProceedsRemitted    = "ProceedsRemitted"
+	EventSourceSuperseded    = "SourceSuperseded"
 	EventExceptionOpened     = "ExceptionOpened"
 	EventExceptionResolved   = "ExceptionResolved"
 	EventAdjusted            = "ObligationAdjusted"

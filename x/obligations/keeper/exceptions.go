@@ -3,6 +3,7 @@ package keeper
 import (
 	"errors"
 	"fmt"
+	"math"
 
 	"cosmossdk.io/collections"
 	errorsmod "cosmossdk.io/errors"
@@ -38,7 +39,7 @@ func (k *Keeper) raise(ctx sdk.Context, o *types.Obligation, e types.Exception) 
 }
 
 func (k *Keeper) index(ctx sdk.Context, e types.Exception) error {
-	if err := k.ExceptionsByObligation.Set(ctx, collections.Join(e.Obligation, e.Id)); err != nil || e.Cause() == "" {
+	if err := k.ExceptionsByObligation.Set(ctx, collections.Join(e.Obligation, e.Id)); err != nil {
 		return err
 	}
 	return k.ExceptionsByCause.Set(ctx, collections.Join(e.Obligation, e.Cause()), e.Id)
@@ -61,9 +62,12 @@ func (k *Keeper) latest(ctx sdk.Context, obligation, cause string) (e types.Exce
 //
 // An approval lost before funding returns the obligation to proposed, where
 // it cannot be funded until the buyer approves again. After funding it opens
-// an exception, because the payment has happened. A receipt or conversion
-// opens one exception on each obligation that a posting from it still
-// supports. The postings stay until the resolver reverses them.
+// an exception, because the payment has happened. A receipt or conversion is
+// marked superseded, which stops new allocations. One exception on each
+// obligation it supports follows, the first few here and the rest in later
+// blocks: a receipt can support more obligations than one transaction could
+// reach. One that would close before that gets its exception at that moment.
+// The postings stay until the resolver reverses them.
 //
 // A closed obligation stays closed: its closing was right when it happened,
 // and the open exception shows that it is in question. Reversing a
@@ -88,11 +92,8 @@ func (k *Keeper) approvalLost(ctx sdk.Context, record attestation.Attestation, r
 	}
 	switch o.State {
 	case types.ObligationState_OBLIGATION_STATE_APPROVED:
-		approved, err := k.lastApproval(ctx, o)
-		if err != nil {
-			return err
-		}
-		o.State, o.Approval = types.ObligationState_OBLIGATION_STATE_PROPOSED, ""
+		approved := o.ApprovalEntry
+		o.State, o.Approval, o.ApprovalEntry = types.ObligationState_OBLIGATION_STATE_PROPOSED, "", 0
 		if _, err := k.post(ctx, &o, types.JournalEntry{Kind: types.EntryKind_ENTRY_KIND_REVERSED, Reference: types.Sequence(approved), Note: reason}); err != nil {
 			return err
 		}
@@ -110,26 +111,6 @@ func (k *Keeper) approvalLost(ctx sdk.Context, record attestation.Attestation, r
 	return k.save(ctx, o)
 }
 
-// lastApproval returns the sequence of the entry that approved o. Only
-// exceptions of parties can have been posted since, so it is near the end.
-func (k *Keeper) lastApproval(ctx sdk.Context, o types.Obligation) (uint64, error) {
-	it, err := k.Entries.Iterate(ctx, collections.NewPrefixedPairRange[string, uint64](o.Id).Descending())
-	if err != nil {
-		return 0, err
-	}
-	defer it.Close()
-	for ; it.Valid(); it.Next() {
-		e, err := it.Value()
-		if err != nil {
-			return 0, err
-		}
-		if e.Kind == types.EntryKind_ENTRY_KIND_APPROVED {
-			return e.Sequence, nil
-		}
-	}
-	return 0, errorsmod.Wrapf(sdkerrors.ErrLogic, "obligation %s has no approval entry", o.Id)
-}
-
 func (k *Keeper) sourceLost(ctx sdk.Context, record attestation.Attestation, reason string) error {
 	use, err := k.SourceUses.Get(ctx, record.Id)
 	if errors.Is(err, collections.ErrNotFound) || err == nil && use.Superseded {
@@ -142,34 +123,148 @@ func (k *Keeper) sourceLost(ctx sdk.Context, record attestation.Attestation, rea
 	if err := k.SourceUses.Set(ctx, record.Id, use); err != nil {
 		return err
 	}
+	emit(ctx, types.EventSourceSuperseded, record.Id, "", attribute(types.AttributeReason, reason))
+	_, err = k.sweep(ctx, types.Sweep{Source: record.Id, Kind: lostKind(record, reason), Reason: reason}, types.SweepFirstPage)
+	return err
+}
+
+// lostKind is the kind of exception for a receipt or conversion that became
+// invalid.
+func lostKind(record attestation.Attestation, reason string) string {
 	conversion, corrected := record.Statement.Schema == types.SchemaConversion, reason == attestation.ReasonCorrected
-	kind := types.KindReceiptRevoked
 	switch {
 	case conversion && corrected:
-		kind = types.KindConversionCorrected
+		return types.KindConversionCorrected
 	case conversion:
-		kind = types.KindConversionRevoked
+		return types.KindConversionRevoked
 	case corrected:
-		kind = types.KindReceiptCorrected
+		return types.KindReceiptCorrected
 	}
-	seen := map[string]bool{}
-	for _, a := range use.Allocations {
-		if a.ReversedBy != 0 || seen[a.Obligation] {
+	return types.KindReceiptRevoked
+}
+
+// sweep opens the exceptions of the next obligations that a superseded source
+// supports, in ID order. It visits at most limit of them, saves where it got
+// to, and returns how many it visited.
+func (k *Keeper) sweep(ctx sdk.Context, s types.Sweep, limit int) (int, error) {
+	for visited := range limit {
+		id, err := k.nextObligation(ctx, s.Source, s.After)
+		if err != nil {
+			return visited, err
+		}
+		if id == "" {
+			return visited, k.Sweeps.Remove(ctx, s.Source)
+		}
+		s.After = id
+		due, err := k.exceptionDue(ctx, s.Source, id)
+		if err != nil {
+			return visited, err
+		}
+		if !due {
 			continue
 		}
-		seen[a.Obligation] = true
 		// The terms are not needed, and reading them would cost gas that
 		// x/attestation limits.
-		o, err := k.Obligations.Get(ctx, keyOf(a.Obligation))
+		o, err := k.Obligations.Get(ctx, keyOf(id))
 		if err != nil {
-			return err
+			return visited, err
 		}
-		if _, err := k.raise(ctx, &o, types.Exception{Kind: kind, Reference: record.Id, OpenedBy: attestation.ModuleName, Reason: reason}); err != nil {
-			return err
+		if _, err := k.raise(ctx, &o, types.Exception{Kind: s.Kind, Reference: s.Source, OpenedBy: attestation.ModuleName, Reason: s.Reason}); err != nil {
+			return visited, err
 		}
 		if err := k.save(ctx, o); err != nil {
+			return visited, err
+		}
+	}
+	return limit, k.Sweeps.Set(ctx, s.Source, s)
+}
+
+// nextObligation returns the first obligation after one that a source has an
+// allocation to, or nothing.
+func (k *Keeper) nextObligation(ctx sdk.Context, source, after string) (string, error) {
+	// No journal is that long, so this is behind every allocation to after.
+	from := collections.Join3(source, after, uint64(math.MaxUint64))
+	it, err := k.Allocations.Iterate(ctx, new(collections.Range[allocationKey]).StartExclusive(from))
+	if err != nil {
+		return "", err
+	}
+	defer it.Close()
+	if !it.Valid() {
+		return "", nil
+	}
+	key, err := it.Key()
+	if err != nil || key.K1() != source {
+		return "", err
+	}
+	return key.K2(), nil
+}
+
+// exceptionDue reports whether a superseded source still supports an
+// obligation that has had no exception for it.
+func (k *Keeper) exceptionDue(ctx sdk.Context, source, obligation string) (bool, error) {
+	if had, err := k.ExceptionsByCause.Has(ctx, collections.Join(obligation, source)); err != nil || had {
+		return false, err
+	}
+	return k.Support.Has(ctx, collections.Join(obligation, source))
+}
+
+// unreported verifies the approval of a funded or closed obligation and every
+// receipt and conversion that still supports it, and returns the exceptions it
+// should have for them and has never had. Evidence that only expired was valid
+// when it was used and needs none.
+func (k *Keeper) unreported(ctx sdk.Context, o types.Obligation) (lost []types.Exception, err error) {
+	if o.State != types.ObligationState_OBLIGATION_STATE_FUNDED && o.State != types.ObligationState_OBLIGATION_STATE_CLOSED {
+		return nil, nil
+	}
+	check := func(id string) error {
+		if had, err := k.ExceptionsByCause.Has(ctx, collections.Join(o.Id, id)); err != nil || had {
 			return err
 		}
+		record, v, err := k.attestation.Verify(ctx, id)
+		if err != nil || v.Valid || v.Reason == attestation.ReasonExpired {
+			return err
+		}
+		kind := types.KindApprovalRevoked
+		if id != o.Approval {
+			kind = lostKind(record, v.Reason)
+		}
+		lost = append(lost, types.Exception{Kind: kind, Reference: id, OpenedBy: attestation.ModuleName, Reason: v.Reason})
+		return nil
+	}
+	if err := check(o.Approval); err != nil {
+		return nil, err
+	}
+	err = k.Support.Walk(ctx, collections.NewPrefixedPairRange[string, string](o.Id), func(key pairKey, _ uint64) (bool, error) {
+		err := check(key.K2())
+		return err != nil, err
+	})
+	return lost, err
+}
+
+// EndBlocker carries on with the sweeps of superseded sources. One that fails
+// is logged and tried again in the next block. The obligations it has not
+// reached cannot close meanwhile, so nothing is lost by not stopping the chain.
+func (k *Keeper) EndBlocker(ctx sdk.Context) error {
+	var sweeps []types.Sweep
+	if err := k.Sweeps.Walk(ctx, nil, func(_ string, s types.Sweep) (bool, error) {
+		sweeps = append(sweeps, s)
+		return len(sweeps) == types.SweepBlockPage, nil
+	}); err != nil {
+		return err
+	}
+	left := types.SweepBlockPage
+	for _, s := range sweeps {
+		if left <= 0 {
+			break
+		}
+		visited := 0
+		if err := atomically(ctx, func(ctx sdk.Context) (err error) {
+			visited, err = k.sweep(ctx, s, left)
+			return err
+		}); err != nil {
+			ctx.Logger().Error("cannot open the exceptions of a superseded source", "module", types.ModuleName, "source", s.Source, "error", err)
+		}
+		left -= visited + 1
 	}
 	return nil
 }
@@ -273,13 +368,13 @@ func (k *Keeper) reverse(ctx sdk.Context, o *types.Obligation, e types.Exception
 	default:
 		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "exception %d (%s) is not about a collection", e.Id, e.Kind)
 	}
-	use, err := k.source(ctx, e.Reference)
+	posted, err := k.allocations(ctx, e.Reference, o.Id)
 	if err != nil {
 		return err
 	}
 	last := uint64(0)
-	for _, a := range use.Allocations {
-		if a.Obligation != o.Id || a.ReversedBy != 0 {
+	for _, a := range posted {
+		if a.ReversedBy != 0 {
 			continue
 		}
 		if last, err = k.reverseEntry(ctx, o, a.Entry, e.Id, msg.OperationId); err != nil {
@@ -343,13 +438,19 @@ func (k *Keeper) markReversed(ctx sdk.Context, source, obligation string, sequen
 	if err != nil {
 		return "", err
 	}
-	for i := range use.Allocations {
-		if a := &use.Allocations[i]; a.Obligation == obligation && a.Entry == sequence {
-			a.ReversedBy, use.Allocated = by, use.Allocated.Sub(a.Amount)
-			return a.Conversion, k.SourceUses.Set(ctx, source, use)
-		}
+	key := collections.Join3(source, obligation, sequence)
+	a, err := k.Allocations.Get(ctx, key)
+	if err != nil {
+		return "", err
 	}
-	return "", errorsmod.Wrapf(sdkerrors.ErrLogic, "entry %d of %s has no allocation of %s", sequence, obligation, source)
+	a.ReversedBy, use.Allocated = by, use.Allocated.Sub(a.Amount)
+	if err := k.Allocations.Set(ctx, key, a); err != nil {
+		return "", err
+	}
+	if err := k.unsupport(ctx, obligation, source); err != nil {
+		return "", err
+	}
+	return a.Conversion, k.SourceUses.Set(ctx, source, use)
 }
 
 // adjust changes what is still to collect. It never closes the obligation:

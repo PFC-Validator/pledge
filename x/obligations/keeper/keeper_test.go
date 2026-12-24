@@ -1,11 +1,9 @@
 package keeper_test
 
 import (
-	"strings"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
-	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	"github.com/cosmos/cosmos-sdk/types/query"
@@ -395,7 +393,7 @@ func TestCollectionRefusals(t *testing.T) {
 		"an assigned entry":   {set(func(a *types.Allocation) { a.Entry = 1 })},
 		"an assigned reverse": {set(func(a *types.Allocation) { a.ReversedBy = 1 })},
 		"a conversion":        {set(func(a *types.Allocation) { a.Conversion = receipt })},
-		"too many":            make([]types.Allocation, 25),
+		"too many":            make([]types.Allocation, 501),
 	} {
 		require.Error(t, f.collect(receipt, a...), name)
 	}
@@ -719,32 +717,6 @@ func TestDispute(t *testing.T) {
 	require.NoError(t, err)
 	require.Greater(t, third, other)
 	require.Equal(t, uint32(2), f.get(r1).OpenExceptions)
-	f.check()
-}
-
-// x/attestation gives a hook limited gas and carries on without it when that
-// runs out, so the widest receipt with the longest IDs must fit.
-func TestHookFitsItsGasLimit(t *testing.T) {
-	f := newFixture(t)
-	_, err := f.msgs.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: authority, Params: types.Ceilings()})
-	require.NoError(t, err)
-	namespace := strings.Repeat("n", int(types.Ceilings().MaxIdLength))
-	for _, name := range []string{"/buyer", "/bank"} {
-		f.w.issuers[namespace+name] = f.w.issuers["ns"+name]
-	}
-	var allocations []types.Allocation
-	for i := range int(types.Ceilings().MaxAllocations) {
-		name := f.next("obligation")
-		id := namespace + "/" + name + strings.Repeat("x", int(types.Ceilings().MaxIdLength)-len(name))
-		f.funded(id, func(t *types.Terms) { t.BuyerIssuer, t.ServicerIssuer = namespace+"/buyer", namespace+"/bank" })
-		allocations = append(allocations, to(id, int64(i+1)))
-	}
-	receipt := f.attest(namespace+"/bank", types.SchemaClearedReceipt, "statement", "", &types.ClearedReceipt{Currency: "USD", Amount: sdkmath.NewInt(100_000)})
-	require.NoError(t, f.collect(receipt, allocations...))
-	ctx := f.ctx.WithGasMeter(storetypes.NewInfiniteGasMeter())
-	require.NoError(t, f.k.AttestationInvalidated(ctx, f.w.records[receipt], attestation.ReasonKeyCompromised))
-	t.Logf("%d obligations cost %d gas", len(allocations), ctx.GasMeter().GasConsumed())
-	require.Less(t, ctx.GasMeter().GasConsumed(), uint64(attestation.HookGasLimit)*3/4)
 	f.check()
 }
 

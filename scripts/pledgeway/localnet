@@ -1,0 +1,219 @@
+#!/usr/bin/env python3
+"""Run Pledgeway-1 as one local validator with named test accounts.
+
+  localnet up      build terrad, make a new chain and start it
+  localnet start   start a stopped node again
+  localnet stop    stop the node and let it finish its writes
+  localnet kill    stop the node with SIGKILL, as a crash would
+
+Everything binds to loopback. The keys are made for each chain, sit in an
+unencrypted test keyring under --home, and must never hold real funds.
+"""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import time
+from urllib.request import urlopen
+
+root = Path(__file__).resolve().parents[2]
+chain = "Pledgeway-1"
+dollar, gas = "utestusd", "uluna"
+# Test dollars held at genesis, in millionths. The collection account stands
+# for money the servicer has already received from the buyer's bank.
+accounts = {
+    "buyer": 0, "funder": 95_000_000_000, "supplier": 0, "servicer": 0,
+    "collection": 100_000_000_000, "resolver": 0, "guardian": 0, "recovery": 0, "relay": 0,
+}
+gas_balance = 100_000_000
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("command", choices=["up", "start", "stop", "kill"])
+parser.add_argument("--home", type=Path, default=root / "build/pledgeway-localnet")
+parser.add_argument("--binary", type=Path, help="use this terrad and build nothing; with start, change to it")
+parser.add_argument("--reset", action="store_true", help="stop and delete the chain already in --home")
+parser.add_argument("--port-offset", type=int, default=0, help="add this to every port, to run beside another node")
+options = parser.parse_args()
+home = options.home.resolve()
+manifest, pidfile, log = home / "localnet.json", home / "node.pid", home / "node.log"
+
+
+def run(*argv):
+    call = subprocess.run([str(a) for a in argv], capture_output=True, text=True)
+    if call.returncode:
+        raise SystemExit(f"{Path(argv[0]).name} {argv[1]} failed: {call.stderr[-2000:]}")
+    return call.stdout.strip()
+
+
+def build():
+    subprocess.run([root / "scripts/build-pledge", "network-daemon"], check=True)
+    return root / "build/terrad"
+
+
+def provenance(binary):
+    """What the binary was built from, according to the binary."""
+    info = {}
+    for line in run("go", "version", "-m", binary).splitlines():
+        fields = line.split()
+        if len(fields) == 2 and fields[0] == "build" and fields[1].startswith("vcs."):
+            key, _, value = fields[1].partition("=")
+            info[key] = value
+    version = json.loads(run(binary, "version", "--long", "--output", "json"))
+    return dict(version=version["version"], commit=version["commit"],
+                # True when the tree had changes that the commit does not hold.
+                modified={"true": True, "false": False}.get(info.get("vcs.modified")),
+                sha256=hashlib.sha256(binary.read_bytes()).hexdigest())
+
+
+def replace(path, *changes):
+    text = path.read_text()
+    for old, new in changes:
+        if old not in text:
+            raise SystemExit(f"{path.name} has no {old!r}")
+        text = text.replace(old, new, 1)
+    path.write_text(text)
+
+
+def create(binary):
+    def cli(*argv):
+        return run(binary, *argv, "--home", home)
+
+    keyring = ("--keyring-backend", "test")
+    cli("init", "pledgeway", "--chain-id", chain)
+    addresses = {}
+    for name in ["validator", *accounts]:
+        cli("keys", "add", name, *keyring, "--output", "json")
+        addresses[name] = cli("keys", "show", name, "-a", *keyring)
+    cli("genesis", "add-genesis-account", addresses["validator"], f"{2 * gas_balance}{gas}")
+    for name, dollars in accounts.items():
+        coins = f"{gas_balance}{gas}" + (f",{dollars}{dollar}" if dollars else "")
+        cli("genesis", "add-genesis-account", addresses[name], coins)
+
+    path = home / "config/genesis.json"
+    genesis = json.loads(path.read_text())
+    genesis["app_state"]["bank"]["denom_metadata"].append(dict(
+        description="Test dollars of Pledgeway-1. Worth nothing.", base=dollar, display="testusd",
+        name="Test dollar", symbol="TESTUSD",
+        denom_units=[dict(denom=dollar, exponent=0), dict(denom="testusd", exponent=6)]))
+    genesis["app_state"]["gov"]["params"].update(voting_period="10s", expedited_voting_period="5s")
+    path.write_text(json.dumps(genesis, indent=1))
+    cli("genesis", "gentx", "validator", f"{gas_balance}{gas}", *keyring, "--chain-id", chain)
+    cli("genesis", "collect-gentxs")
+    cli("genesis", "validate-genesis")
+
+    replace(home / "config/config.toml",
+            ('timeout_commit = "5s"', 'timeout_commit = "300ms"'),
+            ('pprof_laddr = "localhost:6060"', 'pprof_laddr = ""'))
+    ports = {name: port + options.port_offset
+             for name, port in dict(rpc=26657, p2p=26656, rest=1317, grpc=9090).items()}
+    document = dict(
+        chain_id=chain, binary=str(binary), build=provenance(binary),
+        genesis_sha256=hashlib.sha256(path.read_bytes()).hexdigest(),
+        denom=dollar, denom_exponent=6, gas_denom=gas, accounts=addresses,
+        rpc=f"http://127.0.0.1:{ports['rpc']}", rest=f"http://127.0.0.1:{ports['rest']}",
+        grpc=f"127.0.0.1:{ports['grpc']}", p2p=f"127.0.0.1:{ports['p2p']}")
+    manifest.write_text(json.dumps(document, indent=2) + "\n")
+
+
+def load():
+    if not manifest.exists():
+        raise SystemExit(f"no chain in {home}; run localnet up first")
+    return json.loads(manifest.read_text())
+
+
+def running():
+    """The PID of our own node, or None. A recycled PID is not ours."""
+    try:
+        pid = int(pidfile.read_text())
+    except (FileNotFoundError, ValueError):
+        return None
+    call = subprocess.run(["ps", "-ww", "-p", str(pid), "-o", "stat=,command="], capture_output=True, text=True)
+    state = call.stdout.strip()
+    return pid if state and not state.startswith("Z") and f"--home {home} " in state else None
+
+
+def height(node):
+    try:
+        with urlopen(node["rpc"] + "/status", timeout=2) as response:
+            sync = json.load(response)["result"]["sync_info"]
+        with urlopen(node["rest"] + "/cosmos/base/tendermint/v1beta1/node_info", timeout=2):
+            return int(sync["latest_block_height"])
+    except (OSError, ValueError, KeyError):
+        return 0
+
+
+def start():
+    node = load()
+    if running():
+        raise SystemExit(f"already running with PID {running()}")
+    if options.command == "start" and options.binary:
+        binary = options.binary.resolve()
+        node.update(binary=str(binary), build=provenance(binary))
+        manifest.write_text(json.dumps(node, indent=2) + "\n")
+    for name in ("rpc", "rest", "grpc", "p2p"):
+        address, port = node[name].removeprefix("http://").split(":")
+        with socket.socket() as sock:
+            sock.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+            if sock.connect_ex((address, int(port))) == 0:
+                raise SystemExit(f"the {name} port {port} is in use; try --port-offset with a new --home")
+    with log.open("a") as file:
+        proc = subprocess.Popen([
+            node["binary"], "start", "--home", str(home),
+            "--rpc.laddr", node["rpc"].replace("http:", "tcp:"),
+            "--p2p.laddr", "tcp://" + node["p2p"], "--p2p.pex=false",
+            "--api.enable", "--api.address", node["rest"].replace("http:", "tcp:"), "--api.enabled-unsafe-cors",
+            "--grpc.address", node["grpc"], "--grpc-web.enable=false",
+            "--minimum-gas-prices", f"0.015{gas}",
+        ], stdin=subprocess.DEVNULL, stdout=file, stderr=file, start_new_session=True)
+    pidfile.write_text(f"{proc.pid}\n")
+    first = 0
+    for _ in range(240):
+        if proc.poll() is not None:
+            break
+        now = height(node)
+        first = first or now
+        if now > first:
+            return dict(node, pid=proc.pid, height=now, home=str(home))
+        time.sleep(0.25)
+    if proc.poll() is None:
+        proc.kill()
+    raise SystemExit("the node made no blocks:\n" + log.read_text()[-2000:])
+
+
+def stop(how):
+    pid = running()
+    if pid is None:
+        return
+    os.kill(pid, how)
+    for _ in range(240):
+        if running() is None:
+            pidfile.unlink()
+            return
+        time.sleep(0.125)
+    raise SystemExit(f"PID {pid} did not stop")
+
+
+if options.command == "stop":
+    stop(signal.SIGTERM)
+elif options.command == "kill":
+    stop(signal.SIGKILL)
+else:
+    if options.command == "up":
+        used = home.exists() and any(home.iterdir())
+        if used and not options.reset:
+            raise SystemExit(f"{home} is not empty; use localnet start, or --reset for a new chain")
+        binary = (options.binary or build()).resolve()  # first, so that a failed build costs no chain
+        if used:
+            load()  # delete only what this script made
+            stop(signal.SIGTERM)
+            shutil.rmtree(home)
+        create(binary)
+    result = start()
+    print(json.dumps(result, indent=2))
+    print("binary commit", result["build"]["commit"] + (" with local changes" if result["build"]["modified"] else ""))
+    print("genesis hash ", result["genesis_sha256"])

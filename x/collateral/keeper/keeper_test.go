@@ -14,6 +14,7 @@ import (
 	"github.com/terra-money/core/v2/x/collateral/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
+	policytypes "github.com/terra-money/core/v2/x/policy/types"
 )
 
 // CL1 and B02: deposit and reserve 95,000, refuse one unit more, release once.
@@ -305,6 +306,74 @@ func TestConsume(t *testing.T) {
 		require.True(t, pledgeway.IsTerminal(err))
 		return nil, err
 	})
+}
+
+// A hold or denial stops the owner from making reservations, and stops nobody
+// from giving them up.
+func TestPolicyBindsOwner(t *testing.T) {
+	f := newFixture(t)
+	f.deposit(1_000)
+	for _, id := range []string{r1, "acme/old", "acme/expiring"} {
+		f.ok(f.msg.Reserve(f.ctx, f.reserveMsg(id, 100)))
+	}
+	reserve := func(id string) func() (any, error) {
+		return func() (any, error) { return f.msg.Reserve(f.ctx, f.reserveMsg(id, 100)) }
+	}
+	replace := func(id string) func() (any, error) {
+		return func() (any, error) {
+			return f.msg.ReplaceReservation(f.ctx, &types.MsgReplaceReservation{
+				Owner: owner, Reservation: "acme/old", NewId: id, Beneficiary: stranger, Purpose: "p",
+				Expires: pledgeway.Deadline{Height: 100}, Amount: n(50),
+			})
+		}
+	}
+	withdraw := func() (any, error) {
+		return f.msg.Withdraw(f.ctx, &types.MsgWithdraw{Signer: owner, OperationId: "w", Vault: vault, Amount: coin(1), Recipient: owner})
+	}
+	cooldown, grant := policytypes.ReasonBeneficiaryCooldown, policytypes.ReasonMissingGrant
+	for _, c := range []struct {
+		refuse  error
+		reasons []string
+	}{
+		{pledgeway.ErrHeld, nil},
+		{pledgeway.ErrHeld, []string{policytypes.ReasonPaused}},
+		{pledgeway.ErrHeld, []string{cooldown, policytypes.ReasonPaused}},
+		{pledgeway.ErrHeld, []string{policytypes.ReasonFeedStale}},
+		{pledgeway.ErrDenied, []string{policytypes.ReasonDestinationBlocked}},
+		{pledgeway.ErrDenied, []string{policytypes.ReasonBeneficiaryNotListed}},
+		{pledgeway.ErrDenied, []string{grant, policytypes.ReasonPaused}},
+	} {
+		f.policy.refuse, f.policy.reasons = c.refuse, c.reasons
+		f.refused(c.refuse, reserve("acme/new"))
+		f.refused(c.refuse, replace("acme/new"))
+		f.refused(c.refuse, withdraw)
+	}
+	require.Equal(t, owner, f.policy.last.Principal)
+
+	f.policy.refuse, f.policy.reasons = pledgeway.ErrHeld, []string{policytypes.ReasonPaused}
+	f.ok(reserve(r1)()) // an exact retry makes nothing new
+	f.ok(f.msg.Release(f.ctx, &types.MsgRelease{Owner: owner, Reservation: r1}))
+	f.at(100)
+	f.ok(f.msg.Expire(f.ctx, &types.MsgExpire{Signer: stranger, Reservation: "acme/expiring"}))
+	f.at(10)
+
+	f.policy.refuse, f.policy.reasons = pledgeway.ErrDenied, []string{cooldown, grant}
+	f.ok(reserve("acme/r3")())
+	f.ok(replace("acme/r4")())
+	require.Equal(t, expected.ActionReserve+"/acme/r4", f.policy.last.Operation)
+	require.Equal(t, stranger, f.policy.last.Recipient)
+
+	// A delegate may prepare during the cooldown too, but needs the grant.
+	byStranger := func() (any, error) {
+		m := f.reserveMsg("acme/r5", 100)
+		m.Signer = stranger
+		return f.msg.Reserve(f.ctx, m)
+	}
+	f.policy.granted[stranger+" "+expected.ActionReserve] = true
+	f.refused(pledgeway.ErrDenied, byStranger)
+	f.policy.refuse, f.policy.reasons = pledgeway.ErrHeld, []string{cooldown}
+	f.ok(byStranger())
+	f.refused(pledgeway.ErrHeld, func() (any, error) { return f.k.Consume(f.ctx, f.consumeReq("acme/r3", "op", 100)) })
 }
 
 // A decision that only says no rule objects is no authority over a vault.

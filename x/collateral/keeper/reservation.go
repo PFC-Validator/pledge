@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"errors"
+	"slices"
 
 	"cosmossdk.io/collections"
 	errorsmod "cosmossdk.io/errors"
@@ -31,10 +32,10 @@ func (k *Keeper) Reserve(ctx sdk.Context, msg *types.MsgReserve) error {
 	if err := k.validate(ctx, vault, r); err != nil {
 		return err
 	}
-	if err := k.authorizeReserve(ctx, vault, msg); err != nil {
+	if exists, err := k.sameReservation(ctx, r); exists || err != nil {
 		return err
 	}
-	if exists, err := k.sameReservation(ctx, r); exists || err != nil {
+	if err := k.authorizeReserve(ctx, vault, msg.Signer, r); err != nil {
 		return err
 	}
 	return atomic(ctx, func(ctx sdk.Context) error {
@@ -48,25 +49,34 @@ func (k *Keeper) Reserve(ctx sdk.Context, msg *types.MsgReserve) error {
 	})
 }
 
-// authorizeReserve asks x/policy about a signer who does not own the vault.
-// The owner needs no permission: reserving moves nothing, and every payment
-// is checked when it is made. For the same reason no budget is charged.
-func (k *Keeper) authorizeReserve(ctx sdk.Context, vault types.Vault, msg *types.MsgReserve) error {
-	if msg.Signer == vault.Owner {
-		return nil
-	}
+// authorizeReserve asks x/policy whether a reservation may be made. Any hold
+// or denial refuses it, with two exceptions:
+//
+//   - The vault's owner needs no grant.
+//   - The beneficiary may still be cooling down. Reserving only prepares a
+//     payment, so an instruction can be backed and queued during the cooldown.
+//     x/policy judges the payment again when it is made and holds it then.
+//
+// No budget is charged, because nothing leaves the vault.
+func (k *Keeper) authorizeReserve(ctx sdk.Context, vault types.Vault, signer string, r types.Reservation) error {
 	decision, err := k.policy.Evaluate(ctx, policytypes.Action{
-		Scope: vault.Id, Action: expected.ActionReserve, Principal: msg.Signer, Signer: msg.Signer,
-		Denom: msg.Amount.Denom, Amount: msg.Amount.Amount, Recipient: msg.Beneficiary,
-		Operation: expected.ActionReserve + "/" + msg.Id,
+		Scope: vault.Id, Action: expected.ActionReserve, Principal: signer, Signer: signer,
+		Denom: r.Denom, Amount: r.Amount, Recipient: r.Beneficiary,
+		Operation: expected.ActionReserve + "/" + r.Id,
 	})
 	if err != nil {
 		return err
 	}
-	if err := decision.Err(); err != nil {
-		return err
+	stands := func(reason string) bool {
+		return reason != policytypes.ReasonBeneficiaryCooldown &&
+			(reason != policytypes.ReasonMissingGrant || signer != vault.Owner)
 	}
-	return requireGrant(vault, msg.Signer, decision)
+	if len(decision.Reasons) == 0 || slices.ContainsFunc(decision.Reasons, stands) {
+		if err := decision.Err(); err != nil {
+			return err
+		}
+	}
+	return requireGrant(vault, signer, decision)
 }
 
 // validate checks a new reservation's terms and that its handler is enabled.
@@ -225,6 +235,9 @@ func (k *Keeper) ReplaceReservation(ctx sdk.Context, msg *types.MsgReplaceReserv
 	}
 	if exists {
 		return errorsmod.Wrapf(pledgeway.ErrConflict, "reservation %s", next.Id)
+	}
+	if err := k.authorizeReserve(ctx, vault, msg.Owner, next); err != nil {
+		return err
 	}
 	return atomic(ctx, func(ctx sdk.Context) error {
 		if err := requireActive(old); err != nil {

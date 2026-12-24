@@ -109,6 +109,14 @@ import (
 	liquidstakingkeeper "github.com/terra-money/core/v2/x/liquidstaking/keeper"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
+	attestationkeeper "github.com/terra-money/core/v2/x/attestation/keeper"
+	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
+	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
+	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
+	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
+	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
+
 	terraappconfig "github.com/terra-money/core/v2/app/config"
 	"github.com/terra-money/core/v2/app/recoverylock"
 	// unnamed import of statik for swagger UI support
@@ -122,6 +130,9 @@ var maccPerms = map[string][]string{
 	liquidstakingtypes.DelegatorAccount: {authtypes.Minter, authtypes.Burner},
 	liquidstakingtypes.RewardsAccount:   nil,
 	liquidstakingtypes.ClaimsAccount:    nil,
+	// The escrow account only holds deposits. It stays blocked, because coins
+	// sent to it directly would belong to no vault.
+	collateraltypes.ModuleName:          nil,
 	ibcfeetypes.ModuleName:              nil,
 	authtypes.FeeCollectorName:          nil,
 	distrtypes.ModuleName:               nil,
@@ -181,6 +192,12 @@ type TerraAppKeepers struct {
 	AllianceKeeper        alliancekeeper.Keeper
 	FeeShareKeeper        feesharekeeper.Keeper
 	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
+	PolicyKeeper          *policykeeper.Keeper
+	AttestationKeeper     *attestationkeeper.Keeper
+	IntentsKeeper         *intentskeeper.Keeper
+	CollateralKeeper      *collateralkeeper.Keeper
+	ObligationsKeeper     *obligationskeeper.Keeper
+	TopicsKeeper          *topicskeeper.Keeper
 
 	// IBC hooks
 	IBCHooksKeeper      *ibchookskeeper.Keeper
@@ -380,6 +397,8 @@ func NewTerraAppKeepers(
 		internalRouter,
 		keepers.AccountKeeper,
 	)
+
+	keepers.setPledgewayKeepers(appCodec, chainID, govModuleAddress)
 
 	// register the proposal types
 	govRouter := govtypesv1beta1.NewRouter()

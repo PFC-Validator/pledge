@@ -20,7 +20,11 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 )
 
-type pairKey = collections.Pair[string, string]
+type (
+	pairKey = collections.Pair[string, string]
+	// allocationKey is the source, the obligation and the journal entry.
+	allocationKey = collections.Triple[string, string, uint64]
+)
 
 // Keeper owns the module state. It holds no funds: x/collateral pays the
 // supplier, and a transfer goes straight from the payer to the beneficiary.
@@ -42,8 +46,15 @@ type Keeper struct {
 	Paid    collections.Map[collections.Pair[string, uint32], sdkmath.Int]
 	Entries collections.Map[collections.Pair[string, uint64], types.JournalEntry]
 	// SourceUses hold what was allocated of every receipt, conversion and
-	// transfer, whichever operation did it.
-	SourceUses             collections.Map[string, types.SourceUse]
+	// transfer, whichever operation did it. The allocations themselves are
+	// separate, because one receipt can cover any number of obligations.
+	SourceUses  collections.Map[string, types.SourceUse]
+	Allocations collections.Map[allocationKey, types.Allocation]
+	// Support counts, by obligation and source, the postings that rest on a
+	// receipt or conversion and are not reversed.
+	Support collections.Map[pairKey, uint64]
+	// Sweeps are the superseded sources whose exceptions are not all open.
+	Sweeps                 collections.Map[string, types.Sweep]
 	Transfers              collections.Map[string, types.Transfer]
 	Exceptions             collections.Map[uint64, types.Exception]
 	ExceptionsByObligation collections.KeySet[collections.Pair[string, uint64]]
@@ -76,6 +87,10 @@ func NewKeeper(
 	k.Paid = collections.NewMap(sb, types.PaidKey, "paid", collections.PairKeyCodec(collections.StringKey, collections.Uint32Key), sdk.IntValue)
 	k.Entries = collections.NewMap(sb, types.EntriesKey, "entries", numbered, codec.CollValue[types.JournalEntry](cdc))
 	k.SourceUses = collections.NewMap(sb, types.SourceUsesKey, "source_uses", collections.StringKey, codec.CollValue[types.SourceUse](cdc))
+	k.Allocations = collections.NewMap(sb, types.AllocationsKey, "allocations",
+		collections.TripleKeyCodec(collections.StringKey, collections.StringKey, collections.Uint64Key), codec.CollValue[types.Allocation](cdc))
+	k.Support = collections.NewMap(sb, types.SupportKey, "support", pair, collections.Uint64Value)
+	k.Sweeps = collections.NewMap(sb, types.SweepsKey, "sweeps", collections.StringKey, codec.CollValue[types.Sweep](cdc))
 	k.Transfers = collections.NewMap(sb, types.TransfersKey, "transfers", collections.StringKey, codec.CollValue[types.Transfer](cdc))
 	k.Exceptions = collections.NewMap(sb, types.ExceptionsKey, "exceptions", collections.Uint64Key, codec.CollValue[types.Exception](cdc))
 	k.ExceptionsByObligation = collections.NewKeySet(sb, types.ExceptionsByObligationKey, "exceptions_by_obligation", numbered)
@@ -143,7 +158,8 @@ func (k *Keeper) paid(ctx sdk.Context, o types.Obligation) ([]sdkmath.Int, error
 	return paid, nil
 }
 
-// complete returns nil when an obligation can close.
+// complete returns nil when an obligation can close, if its evidence is still
+// valid.
 func (k *Keeper) complete(ctx sdk.Context, o types.Obligation) error {
 	if o.State != types.ObligationState_OBLIGATION_STATE_FUNDED {
 		return errorsmod.Wrapf(pledgeway.ErrState, "obligation %s is %s", o.Id, stateName(o.State))
@@ -171,16 +187,31 @@ func (k *Keeper) closeIfComplete(ctx sdk.Context, id, operation string) (bool, e
 		}
 		return false, err
 	}
-	return true, k.close(ctx, o, operation)
+	return k.close(ctx, o, operation)
 }
 
-func (k *Keeper) close(ctx sdk.Context, o types.Obligation, operation string) error {
+// close closes a complete obligation. If evidence it rests on has become
+// invalid, it opens the exceptions for that instead and returns false: news of
+// a compromised key can take x/attestation some blocks to deliver.
+func (k *Keeper) close(ctx sdk.Context, o types.Obligation, operation string) (bool, error) {
+	lost, err := k.unreported(ctx, o)
+	if err != nil {
+		return false, err
+	}
+	for _, e := range lost {
+		if _, err := k.raise(ctx, &o, e); err != nil {
+			return false, err
+		}
+	}
+	if len(lost) > 0 {
+		return false, k.save(ctx, o)
+	}
 	o.State, o.ClosedHeight = types.ObligationState_OBLIGATION_STATE_CLOSED, ctx.BlockHeight()
 	if _, err := k.post(ctx, &o, types.JournalEntry{Kind: types.EntryKind_ENTRY_KIND_CLOSED}); err != nil {
-		return err
+		return false, err
 	}
 	emit(ctx, types.EventClosed, o.Id, operation)
-	return k.save(ctx, o)
+	return true, k.save(ctx, o)
 }
 
 // atomically keeps the writes and events of do only when it succeeds, so a

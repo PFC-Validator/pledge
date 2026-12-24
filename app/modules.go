@@ -82,6 +82,19 @@ import (
 	"github.com/terra-money/core/v2/x/liquidstaking"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
+	"github.com/terra-money/core/v2/x/attestation"
+	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
+	"github.com/terra-money/core/v2/x/collateral"
+	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	"github.com/terra-money/core/v2/x/intents"
+	intentstypes "github.com/terra-money/core/v2/x/intents/types"
+	"github.com/terra-money/core/v2/x/obligations"
+	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
+	"github.com/terra-money/core/v2/x/policy"
+	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	"github.com/terra-money/core/v2/x/topics"
+	topicstypes "github.com/terra-money/core/v2/x/topics/types"
+
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	terrappsparams "github.com/terra-money/core/v2/app/params"
 
@@ -124,6 +137,12 @@ var ModuleBasics = module.NewBasicManager(
 	alliance.AppModuleBasic{},
 	feeshare.AppModuleBasic{},
 	liquidstaking.AppModuleBasic{},
+	policy.AppModuleBasic{},
+	attestation.AppModuleBasic{},
+	intents.AppModuleBasic{},
+	collateral.AppModuleBasic{},
+	obligations.AppModuleBasic{},
+	topics.AppModuleBasic{},
 )
 
 // NOTE: Any module instantiated in the module manager that is later modified
@@ -166,6 +185,12 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		alliance.NewAppModule(app.appCodec, app.Keepers.AllianceKeeper, app.Keepers.StakingKeeper, app.Keepers.AccountKeeper, app.Keepers.BankKeeper, app.interfaceRegistry, app.GetSubspace(alliancetypes.ModuleName)),
 		feeshare.NewAppModule(app.Keepers.FeeShareKeeper, app.Keepers.AccountKeeper),
 		liquidstaking.NewAppModule(app.Keepers.LiquidStakingKeeper),
+		policy.NewAppModule(app.Keepers.PolicyKeeper),
+		attestation.NewAppModule(app.Keepers.AttestationKeeper),
+		intents.NewAppModule(app.Keepers.IntentsKeeper),
+		collateral.NewAppModule(app.Keepers.CollateralKeeper),
+		obligations.NewAppModule(app.Keepers.ObligationsKeeper),
+		topics.NewAppModule(app.Keepers.TopicsKeeper),
 		ibctm.NewAppModule(app.Keepers.TMLightClientModule),
 	}
 }
@@ -184,6 +209,10 @@ var initGenesisOrder = []string{
 	slashingtypes.ModuleName,
 	govtypes.ModuleName,
 	minttypes.ModuleName,
+	// Collateral compares its ledgers with the bank balance of its account,
+	// so x/bank comes first. It comes before x/crisis, which checks every
+	// registered invariant in its own genesis.
+	collateraltypes.ModuleName,
 	crisistypes.ModuleName,
 	genutiltypes.ModuleName,
 	evidencetypes.ModuleName,
@@ -203,6 +232,14 @@ var initGenesisOrder = []string{
 	alliancetypes.ModuleName,
 	feesharetypes.ModuleName,
 	liquidstakingtypes.ModuleName,
+	// Attestation refuses an issuer whose namespace x/policy does not know.
+	// The rest follow what they refer to: an obligation names attestations
+	// and intents, and a queued command an intent.
+	policytypes.ModuleName,
+	attestationtypes.ModuleName,
+	intentstypes.ModuleName,
+	obligationstypes.ModuleName,
+	topicstypes.ModuleName,
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
@@ -284,6 +321,13 @@ var endBlockerOrder = []string{
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
+	// These only do bounded bookkeeping of their own, so they go last, when
+	// every other module has finished the block. Attestation tells
+	// x/obligations about withdrawn evidence, which then opens exceptions.
+	// Topics prunes old entries.
+	attestationtypes.ModuleName,
+	obligationstypes.ModuleName,
+	topicstypes.ModuleName,
 }
 
 func (app *TerraApp) SimulationManager() *module.SimulationManager {

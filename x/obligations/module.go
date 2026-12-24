@@ -27,6 +27,7 @@ var (
 	_ module.HasGenesis          = AppModule{}
 	_ module.HasServices         = AppModule{}
 	_ appmodule.AppModule        = AppModule{}
+	_ appmodule.HasEndBlocker    = AppModule{}
 	_ module.HasConsensusVersion = AppModule{}
 )
 
@@ -90,4 +91,9 @@ func (m AppModule) ExportGenesis(ctx sdk.Context, c codec.JSONCodec) json.RawMes
 		panic(err)
 	}
 	return c.MustMarshalJSON(g)
+}
+
+// EndBlock carries on opening the exceptions of revoked receipts.
+func (m AppModule) EndBlock(ctx context.Context) error {
+	return m.keeper.EndBlocker(sdk.UnwrapSDKContext(ctx))
 }

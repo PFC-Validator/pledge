@@ -20,6 +20,7 @@ message GenesisState {
   uint64 next_exception_id = 8;
   repeated pledge.common.v1.OperationRecord operations = 9 [(gogoproto.nullable) = false];
   repeated OpenFunding open_fundings = 10 [(gogoproto.nullable) = false];
+  repeated Sweep sweeps = 11 [(gogoproto.nullable) = false];
 }
 
 // TierPayment is what one tier of one obligation has been paid.

@@ -113,10 +113,12 @@ func (s msgServer) Close(goCtx context.Context, msg *types.MsgClose) (*types.Msg
 	if err := s.k.complete(ctx, o); err != nil {
 		return nil, err
 	}
-	if err := s.k.close(ctx, o, ""); err != nil {
+	// An error would undo the exceptions that are opened instead of closing.
+	closed, err := s.k.close(ctx, o, "")
+	if err != nil {
 		return nil, err
 	}
-	return &types.MsgCloseResponse{}, nil
+	return &types.MsgCloseResponse{Closed: closed}, nil
 }
 
 func (s msgServer) UpdateParams(goCtx context.Context, msg *types.MsgUpdateParams) (*types.MsgUpdateParamsResponse, error) {

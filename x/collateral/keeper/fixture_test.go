@@ -143,6 +143,7 @@ type fakePolicy struct {
 	owners  map[string]string
 	granted map[string]bool // "principal action"
 	refuse  error
+	reasons []string
 	last    policytypes.Action
 }
 
@@ -183,6 +184,9 @@ func (p *fakePolicy) Evaluate(_ sdk.Context, a policytypes.Action) (policytypes.
 		d.Outcome = policytypes.Outcome_OUTCOME_HOLD
 	} else if p.refuse != nil {
 		d.Outcome = policytypes.Outcome_OUTCOME_DENY
+	}
+	if p.refuse != nil {
+		d.Reasons = p.reasons
 	}
 	return d, nil
 }
