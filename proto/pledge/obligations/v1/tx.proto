@@ -110,6 +110,9 @@ message MsgTransfer {
   string operation_id = 2;
   string beneficiary = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+  // servicer is the only account that may allocate the transfer, so that
+  // nobody else can claim it for another obligation. Empty means the payer.
+  string servicer = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
 }
 
 // MsgTransferResponse is the response to MsgTransfer.
@@ -117,7 +120,8 @@ message MsgTransferResponse {
   string transfer_id = 1;
 }
 
-// MsgRecordRemittance is signed by the servicer of every obligation named.
+// MsgRecordRemittance is signed by the servicer of every obligation named,
+// who must also be the transfer's servicer.
 message MsgRecordRemittance {
   option (cosmos.msg.v1.signer) = "servicer";
   option (amino.name) = "obligations/MsgRecordRemittance";

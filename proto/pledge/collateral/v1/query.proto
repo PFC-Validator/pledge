@@ -32,6 +32,14 @@ service Query {
   rpc Reservations(QueryReservationsRequest) returns (QueryReservationsResponse) {
     option (google.api.http).get = "/pledge/collateral/v1/reservations";
   }
+  // Claims answers from committed state.
+  rpc Claims(QueryClaimsRequest) returns (QueryClaimsResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/claims";
+  }
+  // Receipts answers from committed state.
+  rpc Receipts(QueryReceiptsRequest) returns (QueryReceiptsResponse) {
+    option (google.api.http).get = "/pledge/collateral/v1/receipts";
+  }
   // Unmatched answers from committed state.
   rpc Unmatched(QueryUnmatchedRequest) returns (QueryUnmatchedResponse) {
     option (google.api.http).get = "/pledge/collateral/v1/unmatched";
@@ -87,7 +95,9 @@ message QueryReservationRequest {
   string id = 1;
 }
 
-// QueryReservationResponse is the response of Query/Reservation.
+// QueryReservationResponse is the response of Query/Reservation. It has the
+// first page of claims and of receipts. Query/Claims and Query/Receipts have
+// the rest.
 message QueryReservationResponse {
   Reservation reservation = 1 [(gogoproto.nullable) = false];
   repeated Claim claims = 2 [(gogoproto.nullable) = false];
@@ -106,6 +116,30 @@ message QueryReservationsResponse {
   cosmos.base.query.v1beta1.PageResponse pagination = 2;
 }
 
+// QueryClaimsRequest is the request of Query/Claims.
+message QueryClaimsRequest {
+  string reservation = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryClaimsResponse is the response of Query/Claims.
+message QueryClaimsResponse {
+  repeated Claim claims = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryReceiptsRequest is the request of Query/Receipts.
+message QueryReceiptsRequest {
+  string reservation = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReceiptsResponse is the response of Query/Receipts.
+message QueryReceiptsResponse {
+  repeated ConsumeReceipt receipts = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
 // QueryUnmatchedRequest is the request of Query/Unmatched.
 message QueryUnmatchedRequest {
   string denom = 1;
@@ -113,6 +147,8 @@ message QueryUnmatchedRequest {
 
 // QueryUnmatchedResponse is the response of Query/Unmatched.
 message QueryUnmatchedResponse {
+  // unmatched is what the module account holds beyond the vaults' credits. It
+  // is negative if the account holds less.
   string unmatched = 1 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",

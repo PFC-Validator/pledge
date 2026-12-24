@@ -54,6 +54,11 @@ type Bank interface {
 type Policy interface {
 	// NamespaceOwner returns the owner, or pledgeway.ErrNotFound.
 	NamespaceOwner(ctx sdk.Context, namespace string) (sdk.AccAddress, error)
+	// ClaimScope records the owner of a new object, "namespace/name". The
+	// module that creates the object calls it, once, in the same transaction.
+	// Only that owner may write the object's first rules, whoever owns the
+	// namespace, and an object nobody claimed cannot have rules.
+	ClaimScope(ctx sdk.Context, scope string, owner sdk.AccAddress) error
 	// Evaluate answers without changing anything.
 	Evaluate(ctx sdk.Context, action policy.Action) (policy.Decision, error)
 	// Authorize charges the budgets when the action is allowed. A hold is

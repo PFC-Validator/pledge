@@ -67,8 +67,10 @@ message MsgTransferNamespace {
 // MsgTransferNamespaceResponse is the response to MsgTransferNamespace.
 message MsgTransferNamespaceResponse {}
 
-// MsgSetRules creates or tightens rules. For a new scope the signer must own
-// the namespace, or be governance for "*". Later it must be the scope's admin.
+// MsgSetRules creates or tightens rules. The first rules are signed by the
+// namespace's owner, by an object's owner whoever owns its namespace, or by
+// governance for "*". An object must exist before it can have rules. Later the
+// signer must be the scope's admin.
 message MsgSetRules {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "policy/MsgSetRules";
@@ -83,7 +85,8 @@ message MsgSetRulesResponse {
   uint64 version = 1;
 }
 
-// MsgPause stops an action. The signer is the scope's guardian or admin.
+// MsgPause stops an action. The signer is the scope's guardian or admin. A
+// scope without recovery members cannot be paused, since nobody could resume.
 message MsgPause {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "policy/MsgPause";

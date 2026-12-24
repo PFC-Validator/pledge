@@ -11,8 +11,9 @@ option go_package = "github.com/terra-money/core/v2/x/obligations/types";
 // Tier is one step of a waterfall. Tiers are paid in order.
 message Tier {
   string recipient = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
-  // bps is a share of the cleared amount. At most one of bps and fixed is
-  // set. The last tier sets neither and takes the rest.
+  // bps is a share of the whole collected amount, not of what earlier tiers
+  // left. Every tier but the last sets exactly one of bps and fixed. The last
+  // sets neither and takes the rest, rounding included.
   uint32 bps = 2;
   string fixed = 3 [
     (cosmos_proto.scalar) = "cosmos.Int",
@@ -56,6 +57,22 @@ message Terms {
   bool same_unit = 15;
 }
 
+// TermsBinding is what an obligation's commitment covers: the terms, and the
+// one obligation on the one chain they are for. The commitment is
+//
+//   SHA-256("pledge.obligations.v1.Terms" || 0x00 || encode(TermsBinding))
+//
+// where encode is canonical protobuf as x/pledgeway describes it: fields in
+// ascending number order, empty scalars, strings, bytes and lists left out,
+// but every amount written as decimal text (a tier without a fixed amount
+// has "0") and every embedded message written. Query/Commitment computes it.
+message TermsBinding {
+  string chain_id = 1;
+  // obligation is the obligation ID, "namespace/name".
+  string obligation = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+}
+
 // ObligationState is the state of an obligation.
 enum ObligationState {
   OBLIGATION_STATE_UNSPECIFIED = 0;
@@ -66,13 +83,15 @@ enum ObligationState {
   OBLIGATION_STATE_CANCELLED = 5;
 }
 
-// Obligation is one claim with its running totals.
+// Obligation is one claim with its running totals. A closed obligation whose
+// evidence is invalidated stays closed with an open exception, and goes back
+// to funded only if the resolver reverses a collection.
 message Obligation {
   // id is "namespace/name".
   string id = 1;
   string opened_by = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   Terms terms = 3 [(gogoproto.nullable) = false];
-  // commitment is the SHA-256 of the canonical terms.
+  // commitment is the SHA-256 of the obligation's TermsBinding.
   bytes commitment = 4;
   ObligationState state = 5;
   string approval = 6;
@@ -101,6 +120,7 @@ message Obligation {
     (gogoproto.nullable) = false
   ];
   uint32 open_exceptions = 12;
+  // next_entry is the sequence of the next journal entry. The first is 1.
   uint64 next_entry = 13;
   int64 opened_height = 14;
   int64 closed_height = 15;
@@ -135,7 +155,9 @@ enum EntryKind {
   ENTRY_KIND_ADJUSTED = 8;
   ENTRY_KIND_CLOSED = 9;
   ENTRY_KIND_CANCELLED = 10;
-  // ENTRY_KIND_REVERSED compensates an earlier entry, which stays.
+  // ENTRY_KIND_REVERSED compensates an earlier entry, which stays. Its
+  // reference is that entry's sequence. Reversing an approval returns the
+  // obligation to proposed.
   ENTRY_KIND_REVERSED = 11;
 }
 
@@ -144,7 +166,8 @@ message JournalEntry {
   string obligation = 1;
   uint64 sequence = 2;
   EntryKind kind = 3;
-  // unit is a currency or a denom. amount may be negative for reversals.
+  // unit is a currency or a denom. amount is negative for a reversal and for
+  // an adjustment that raises the face.
   string unit = 4;
   string amount = 5 [
     (cosmos_proto.scalar) = "cosmos.Int",
@@ -153,11 +176,21 @@ message JournalEntry {
   ];
   // party is the economic recipient, when there is one.
   string party = 6;
-  // reference is the attestation, transfer, exception or entry behind it.
+  // reference is the attestation, transfer, exception or entry behind it, or
+  // the kind of an adjustment.
   string reference = 7;
   pledge.common.v1.EffectRef effect = 8;
   string note = 9;
   int64 height = 10;
+  // settlement_amount is what a collection or its reversal adds to the
+  // collected total, in the settlement denom. amount is in the currency.
+  string settlement_amount = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // tier is the waterfall tier a remittance pays.
+  uint32 tier = 12;
 }
 
 // Allocation assigns part of a receipt or transfer to an obligation.
@@ -180,11 +213,17 @@ message Allocation {
   string conversion = 4;
   // tier is the waterfall tier a transfer pays. Unused for collections.
   uint32 tier = 5;
+  // entry is the journal entry that posted this. It is assigned.
+  uint64 entry = 6;
+  // reversed_by is the journal entry that took it back, or zero. It is
+  // assigned. A reversed allocation no longer counts as allocated.
+  uint64 reversed_by = 7;
 }
 
 // SourceUse is how much of a receipt or transfer has been allocated.
 message SourceUse {
-  // source is an attestation ID or a transfer ID.
+  // source is the attestation ID of a receipt or conversion, or a transfer
+  // ID. A conversion is used whole and once.
   string source = 1;
   string unit = 2;
   string total = 3 [
@@ -198,7 +237,7 @@ message SourceUse {
     (gogoproto.nullable) = false
   ];
   repeated Allocation allocations = 5 [(gogoproto.nullable) = false];
-  // superseded marks a receipt that was revoked or corrected.
+  // superseded marks a receipt or conversion that was revoked or corrected.
   bool superseded = 6;
 }
 
@@ -209,6 +248,8 @@ message Transfer {
   string beneficiary = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
   pledge.common.v1.EffectRef effect = 5 [(gogoproto.nullable) = false];
+  // servicer is the only account that may allocate the transfer.
+  string servicer = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
 }
 
 // ExceptionState is the state of an exception.
@@ -223,7 +264,8 @@ message Exception {
   uint64 id = 1;
   string obligation = 2;
   // kind is one of: approval_revoked, receipt_revoked, receipt_corrected,
-  // dispute.
+  // conversion_revoked, conversion_corrected, dispute, overpaid. overpaid is
+  // opened when a reversal leaves a tier paid more than it is due.
   string kind = 3;
   string reference = 4;
   string opened_by = 5;

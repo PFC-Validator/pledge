@@ -17,6 +17,8 @@ const (
 	StatementDomain  = "pledge.attestation.v1.Statement"
 	IntentDomain     = "pledge.intents.v1.IntentDoc"
 	ObligationDomain = "pledge.obligations.v1.Terms"
+	MandateDomain    = "pledge.agents.v1.MandateTerms"
+	DelegationDomain = "pledge.agents.v1.DelegatedIntent"
 )
 
 func hash(b []byte) []byte { h := sha256.Sum256(b); return h[:] }

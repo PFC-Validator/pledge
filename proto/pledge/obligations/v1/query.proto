@@ -117,11 +117,13 @@ message QueryTransferResponse {
 // QueryExceptionsRequest is the request of Query/Exceptions.
 message QueryExceptionsRequest {
   string obligation = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
 }
 
 // QueryExceptionsResponse is the response of Query/Exceptions.
 message QueryExceptionsResponse {
   repeated Exception exceptions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
 }
 
 // QueryCommitmentRequest is the request of Query/Commitment.

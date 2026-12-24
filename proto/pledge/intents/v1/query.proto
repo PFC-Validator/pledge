@@ -76,12 +76,15 @@ message QueryTypesResponse {
 // QueryIntentRequest is the request of Query/Intent.
 message QueryIntentRequest {
   string id = 1;
+  // pagination pages the fills.
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
 }
 
 // QueryIntentResponse is the response of Query/Intent.
 message QueryIntentResponse {
   Intent intent = 1 [(gogoproto.nullable) = false];
   repeated Fill fills = 2 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 3;
 }
 
 // QueryIntentsByPrincipalRequest is the request of Query/IntentsByPrincipal.

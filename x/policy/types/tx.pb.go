@@ -219,8 +219,10 @@ func (m *MsgTransferNamespaceResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgTransferNamespaceResponse proto.InternalMessageInfo
 
-// MsgSetRules creates or tightens rules. For a new scope the signer must own
-// the namespace, or be governance for "*". Later it must be the scope's admin.
+// MsgSetRules creates or tightens rules. The first rules are signed by the
+// namespace's owner, by an object's owner whoever owns its namespace, or by
+// governance for "*". An object must exist before it can have rules. Later the
+// signer must be the scope's admin.
 type MsgSetRules struct {
 	Signer string `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	// rules carries the complete new rules. Version and height are assigned.
@@ -319,7 +321,8 @@ func (m *MsgSetRulesResponse) GetVersion() uint64 {
 	return 0
 }
 
-// MsgPause stops an action. The signer is the scope's guardian or admin.
+// MsgPause stops an action. The signer is the scope's guardian or admin. A
+// scope without recovery members cannot be paused, since nobody could resume.
 type MsgPause struct {
 	Signer string `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	Scope  string `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`

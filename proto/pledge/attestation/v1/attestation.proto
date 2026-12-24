@@ -100,3 +100,22 @@ message Params {
   uint32 max_list_length = 3;
   uint32 max_page_size = 4;
 }
+
+// KeySweep is the unfinished work of telling consumers about a compromised
+// key. Records are visited from the newest to the compromised height.
+message KeySweep {
+  string issuer = 1;
+  string key_id = 2;
+  // told_height and told_id are the last record visited. Every record of the
+  // key that comes later in height and ID order was visited too.
+  int64 told_height = 3;
+  string told_id = 4;
+}
+
+// ExpiryMark is the first block at or after a time at which a statement
+// expired. It lets VerifyAt place an expiry time at a past height.
+message ExpiryMark {
+  // unix_time is the block's consensus time.
+  int64 unix_time = 1;
+  int64 height = 2;
+}

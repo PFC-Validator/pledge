@@ -39,6 +39,9 @@ message Topic {
   // first_sequence is the earliest entry still stored.
   uint64 first_sequence = 12;
   uint64 policy_version = 13;
+  // readers may fetch a restricted topic's payloads from a payload service.
+  // They do not limit who can read the chain.
+  repeated string readers = 14 [(cosmos_proto.scalar) = "cosmos.AddressString"];
 }
 
 // EntryKind is what an entry is.
@@ -55,12 +58,15 @@ message Entry {
   string topic = 1;
   uint64 sequence = 2;
   EntryKind kind = 3;
+  // publisher signed the transaction that added the entry. For a result that
+  // is who executed, cancelled or expired the command.
   string publisher = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   string schema = 5;
-  // payload is empty on a restricted topic.
+  // payload is an event's payload, a command's body, or for a result the
+  // Command as it ended, without its body. It is empty on a restricted topic.
   bytes payload = 6;
-  // commitment is the SHA-256 of the payload, or on a restricted topic of a
-  // 32-byte secret salt followed by the payload.
+  // commitment is the SHA-256 of the payload. For an event on a restricted
+  // topic it is that of a 32-byte secret salt followed by the payload.
   bytes commitment = 7;
   string command_id = 8;
   int64 height = 9;

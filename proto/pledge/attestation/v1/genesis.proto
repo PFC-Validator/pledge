@@ -12,4 +12,6 @@ message GenesisState {
   repeated Issuer issuers = 2 [(gogoproto.nullable) = false];
   repeated IssuerKey keys = 3 [(gogoproto.nullable) = false];
   repeated Attestation attestations = 4 [(gogoproto.nullable) = false];
+  repeated KeySweep key_sweeps = 5 [(gogoproto.nullable) = false];
+  repeated ExpiryMark expiry_marks = 6 [(gogoproto.nullable) = false];
 }

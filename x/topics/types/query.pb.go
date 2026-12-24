@@ -205,7 +205,9 @@ func (m *QueryTopicResponse) GetTopic() Topic {
 // QueryEntriesRequest is the request of Query/Entries.
 type QueryEntriesRequest struct {
 	Topic string `protobuf:"bytes,1,opt,name=topic,proto3" json:"topic,omitempty"`
+	// after is the last sequence the consumer has. Zero reads from the start.
 	After uint64 `protobuf:"varint,2,opt,name=after,proto3" json:"after,omitempty"`
+	// limit is at most max_page_size, which zero also means.
 	Limit uint32 `protobuf:"varint,3,opt,name=limit,proto3" json:"limit,omitempty"`
 }
 
@@ -265,11 +267,15 @@ func (m *QueryEntriesRequest) GetLimit() uint32 {
 
 // QueryEntriesResponse is the response of Query/Entries.
 type QueryEntriesResponse struct {
-	Entries        []Entry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries"`
-	Cursor         uint64  `protobuf:"varint,2,opt,name=cursor,proto3" json:"cursor,omitempty"`
-	FirstAvailable uint64  `protobuf:"varint,3,opt,name=first_available,json=firstAvailable,proto3" json:"first_available,omitempty"`
-	Gap            bool    `protobuf:"varint,4,opt,name=gap,proto3" json:"gap,omitempty"`
-	Archive        string  `protobuf:"bytes,5,opt,name=archive,proto3" json:"archive,omitempty"`
+	Entries []Entry `protobuf:"bytes,1,rep,name=entries,proto3" json:"entries"`
+	// cursor is the after of the next request.
+	Cursor         uint64 `protobuf:"varint,2,opt,name=cursor,proto3" json:"cursor,omitempty"`
+	FirstAvailable uint64 `protobuf:"varint,3,opt,name=first_available,json=firstAvailable,proto3" json:"first_available,omitempty"`
+	// gap means entries after the cursor were pruned. Then no entries are
+	// returned and the cursor does not move: read the missing ones from the
+	// archive, or skip them by asking after first_available - 1.
+	Gap     bool   `protobuf:"varint,4,opt,name=gap,proto3" json:"gap,omitempty"`
+	Archive string `protobuf:"bytes,5,opt,name=archive,proto3" json:"archive,omitempty"`
 }
 
 func (m *QueryEntriesResponse) Reset()         { *m = QueryEntriesResponse{} }
@@ -440,7 +446,8 @@ func (m *QueryCommandResponse) GetCommand() Command {
 
 // QueryCommandsRequest is the request of Query/Commands.
 type QueryCommandsRequest struct {
-	Topic      string             `protobuf:"bytes,1,opt,name=topic,proto3" json:"topic,omitempty"`
+	Topic string `protobuf:"bytes,1,opt,name=topic,proto3" json:"topic,omitempty"`
+	// state limits the answer to one state, oldest command first.
 	State      CommandState       `protobuf:"varint,2,opt,name=state,proto3,enum=pledge.topics.v1.CommandState" json:"state,omitempty"`
 	Pagination *query.PageRequest `protobuf:"bytes,3,opt,name=pagination,proto3" json:"pagination,omitempty"`
 }

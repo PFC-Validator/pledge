@@ -54,15 +54,21 @@ message QueryTopicResponse {
 // QueryEntriesRequest is the request of Query/Entries.
 message QueryEntriesRequest {
   string topic = 1;
+  // after is the last sequence the consumer has. Zero reads from the start.
   uint64 after = 2;
+  // limit is at most max_page_size, which zero also means.
   uint32 limit = 3;
 }
 
 // QueryEntriesResponse is the response of Query/Entries.
 message QueryEntriesResponse {
   repeated Entry entries = 1 [(gogoproto.nullable) = false];
+  // cursor is the after of the next request.
   uint64 cursor = 2;
   uint64 first_available = 3;
+  // gap means entries after the cursor were pruned. Then no entries are
+  // returned and the cursor does not move: read the missing ones from the
+  // archive, or skip them by asking after first_available - 1.
   bool gap = 4;
   string archive = 5;
 }
@@ -81,6 +87,7 @@ message QueryCommandResponse {
 // QueryCommandsRequest is the request of Query/Commands.
 message QueryCommandsRequest {
   string topic = 1;
+  // state limits the answer to one state, oldest command first.
   CommandState state = 2;
   cosmos.base.query.v1beta1.PageRequest pagination = 3;
 }

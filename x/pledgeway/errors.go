@@ -30,6 +30,9 @@ type terminal struct{ error }
 
 func (t terminal) Unwrap() error { return t.error }
 
+// Cause lets the SDK find the registered code to report to a client.
+func (t terminal) Cause() error { return t.error }
+
 // Terminal marks a refusal that trying again can never change. A queued
 // command that gets one is rejected. Any other error leaves it pending.
 func Terminal(err error) error {
@@ -43,4 +46,31 @@ func Terminal(err error) error {
 func IsTerminal(err error) bool {
 	var t terminal
 	return errors.As(err, &t)
+}
+
+type reasoned struct {
+	error
+	codes []string
+}
+
+func (r reasoned) Unwrap() error { return r.error }
+func (r reasoned) Cause() error  { return r.error }
+
+// WithReasons attaches stable reason codes, such as "paused". Unlike an error
+// text, they are safe to record in state, so every code must be a constant or
+// built only from validated IDs.
+func WithReasons(err error, codes ...string) error {
+	if err == nil || len(codes) == 0 {
+		return err
+	}
+	return reasoned{err, codes}
+}
+
+// Reasons returns the codes attached to the outermost error that has any.
+func Reasons(err error) []string {
+	var r reasoned
+	if errors.As(err, &r) {
+		return r.codes
+	}
+	return nil
 }

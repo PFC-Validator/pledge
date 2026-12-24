@@ -52,12 +52,15 @@ message QueryParamsResponse {
 // QueryIssuerRequest is the request of Query/Issuer.
 message QueryIssuerRequest {
   string id = 1;
+  // pagination is over the keys, in key ID order.
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
 }
 
 // QueryIssuerResponse is the response of Query/Issuer.
 message QueryIssuerResponse {
   Issuer issuer = 1 [(gogoproto.nullable) = false];
   repeated IssuerKey keys = 2 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 3;
 }
 
 // QueryAttestationRequest is the request of Query/Attestation.

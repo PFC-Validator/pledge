@@ -1,0 +1,109 @@
+syntax = "proto3";
+package pledge.priceoracle.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/priceoracle/types";
+
+// Feed is the configuration of one price. Its price is how many units of
+// quote one unit of base is worth, times 10^decimals.
+message Feed {
+  string id = 1;
+  // version starts at 1 and rises by one with every change. A price made under
+  // another version is not used.
+  uint64 version = 2;
+  // base and quote are exact asset names. An observation must name both.
+  string base = 3;
+  string quote = 4;
+  uint32 decimals = 5;
+  // min_value and max_value bound a report, both included.
+  string min_value = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string max_value = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // A report counts while the block time is less than max_age_seconds after
+  // its observation and at most max_ahead_seconds before it.
+  uint32 max_age_seconds = 8;
+  uint32 max_ahead_seconds = 9;
+  // The price is stale when either limit is reached.
+  uint32 stale_after_blocks = 10;
+  uint32 stale_after_seconds = 11;
+  // activation_height is the first height whose precommits count. Zero turns
+  // the feed off.
+  int64 activation_height = 12;
+  // source names the provider configuration that validators must run.
+  string source = 13;
+  // simulated allows fixture data. Real money must not depend on such a feed.
+  bool simulated = 14;
+  // shadow marks a price that is published for comparison only.
+  bool shadow = 15;
+}
+
+// PriceSlot is the price module's part of a vote extension.
+message PriceSlot {
+  // reports are in ascending order of feed without repeats.
+  repeated Report reports = 1 [(gogoproto.nullable) = false];
+}
+
+// Report is one validator's observation of one feed.
+message Report {
+  string feed = 1;
+  uint64 version = 2;
+  string value = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // observed_at is Unix seconds.
+  int64 observed_at = 4;
+}
+
+// Price is one accepted price.
+message Price {
+  string feed = 1;
+  uint64 version = 2;
+  string value = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 decimals = 4;
+  string base = 5;
+  string quote = 6;
+  // signed_height is when validators signed their reports, and applied_height
+  // the block that accepted them.
+  int64 signed_height = 7;
+  int64 applied_height = 8;
+  // observed_at is the weighted median of the reports' observation times.
+  int64 observed_at = 9;
+  // power is the voting power of the valid reports, out of total_power.
+  int64 power = 10;
+  int64 total_power = 11;
+  bool simulated = 12;
+  bool shadow = 13;
+}
+
+// PriceState tells whether a price may be used.
+enum PriceState {
+  PRICE_STATE_UNSPECIFIED = 0;
+  // PRICE_STATE_UNINITIALIZED means that nothing was accepted yet under the
+  // feed's current version.
+  PRICE_STATE_UNINITIALIZED = 1;
+  PRICE_STATE_FRESH = 2;
+  PRICE_STATE_STALE = 3;
+}
+
+// Params are the module's limits.
+message Params {
+  // history_blocks is how long an accepted price stays queryable after a newer
+  // one replaced it.
+  uint64 history_blocks = 1;
+  uint32 max_page_size = 2;
+}

@@ -1,0 +1,80 @@
+syntax = "proto3";
+package pledge.priceoracle.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/priceoracle/v1/priceoracle.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/priceoracle/types";
+
+// Query is the price oracle query service. Every query is also a GET request
+// whose fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/priceoracle/v1/params";
+  }
+  // Feeds answers from committed state. There are at most eight.
+  rpc Feeds(QueryFeedsRequest) returns (QueryFeedsResponse) {
+    option (google.api.http).get = "/pledge/priceoracle/v1/feeds";
+  }
+  // GetPrice answers from committed state.
+  rpc GetPrice(QueryGetPriceRequest) returns (QueryGetPriceResponse) {
+    option (google.api.http).get = "/pledge/priceoracle/v1/price";
+  }
+  // History lists a feed's retained prices, oldest first.
+  rpc History(QueryHistoryRequest) returns (QueryHistoryResponse) {
+    option (google.api.http).get = "/pledge/priceoracle/v1/history";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryFeedsRequest is the request of Query/Feeds.
+message QueryFeedsRequest {}
+
+// QueryFeedsResponse is the response of Query/Feeds.
+message QueryFeedsResponse {
+  repeated Feed feeds = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryGetPriceRequest is the request of Query/GetPrice.
+message QueryGetPriceRequest {
+  string feed = 1;
+  // height asks for the price in force after that block. Zero asks for now.
+  int64 height = 2;
+}
+
+// QueryGetPriceResponse is the response of Query/GetPrice.
+message QueryGetPriceResponse {
+  // state at a past height applies stale_after_blocks only, because the time
+  // of that block is not stored.
+  PriceState state = 1;
+  // price is empty while the state is PRICE_STATE_UNINITIALIZED.
+  Price price = 2;
+  // height is the height the answer is for.
+  int64 height = 3;
+  int64 age_blocks = 4;
+  // age_seconds counts from observed_at to the block time. It is zero for a
+  // past height.
+  int64 age_seconds = 5;
+}
+
+// QueryHistoryRequest is the request of Query/History.
+message QueryHistoryRequest {
+  string feed = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryHistoryResponse is the response of Query/History.
+message QueryHistoryResponse {
+  repeated Price prices = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

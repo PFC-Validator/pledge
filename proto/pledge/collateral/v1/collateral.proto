@@ -69,6 +69,8 @@ message Reservation {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // remaining is what is still set aside. It is zero once the reservation
+  // closes.
   string remaining = 5 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
@@ -98,7 +100,8 @@ enum ClaimState {
 }
 
 // Claim is a beneficiary's call on a guarantee reservation, one whose handler
-// is "collateral.guarantee".
+// is "collateral.guarantee". Replacing the reservation moves its open claims to
+// the new one.
 message Claim {
   string reservation = 1;
   string claim_id = 2;
@@ -125,6 +128,8 @@ message ConsumeReceipt {
   ];
   string denom = 5;
   pledge.common.v1.EffectRef effect = 6 [(gogoproto.nullable) = false];
+  // principal is whose authority paid. It is part of what a retry must match.
+  string principal = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
 }
 
 // GuaranteePayload is the intent payload for handler "collateral.guarantee".

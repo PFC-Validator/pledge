@@ -350,7 +350,9 @@ func (m *QueryReservationRequest) GetId() string {
 	return ""
 }
 
-// QueryReservationResponse is the response of Query/Reservation.
+// QueryReservationResponse is the response of Query/Reservation. It has the
+// first page of claims and of receipts. Query/Claims and Query/Receipts have
+// the rest.
 type QueryReservationResponse struct {
 	Reservation Reservation      `protobuf:"bytes,1,opt,name=reservation,proto3" json:"reservation"`
 	Claims      []Claim          `protobuf:"bytes,2,rep,name=claims,proto3" json:"claims"`
@@ -517,6 +519,218 @@ func (m *QueryReservationsResponse) GetPagination() *query.PageResponse {
 	return nil
 }
 
+// QueryClaimsRequest is the request of Query/Claims.
+type QueryClaimsRequest struct {
+	Reservation string             `protobuf:"bytes,1,opt,name=reservation,proto3" json:"reservation,omitempty"`
+	Pagination  *query.PageRequest `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+}
+
+func (m *QueryClaimsRequest) Reset()         { *m = QueryClaimsRequest{} }
+func (m *QueryClaimsRequest) String() string { return proto.CompactTextString(m) }
+func (*QueryClaimsRequest) ProtoMessage()    {}
+func (*QueryClaimsRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_79fcd1148892fa08, []int{10}
+}
+func (m *QueryClaimsRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *QueryClaimsRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_QueryClaimsRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *QueryClaimsRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_QueryClaimsRequest.Merge(m, src)
+}
+func (m *QueryClaimsRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *QueryClaimsRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_QueryClaimsRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_QueryClaimsRequest proto.InternalMessageInfo
+
+func (m *QueryClaimsRequest) GetReservation() string {
+	if m != nil {
+		return m.Reservation
+	}
+	return ""
+}
+
+func (m *QueryClaimsRequest) GetPagination() *query.PageRequest {
+	if m != nil {
+		return m.Pagination
+	}
+	return nil
+}
+
+// QueryClaimsResponse is the response of Query/Claims.
+type QueryClaimsResponse struct {
+	Claims     []Claim             `protobuf:"bytes,1,rep,name=claims,proto3" json:"claims"`
+	Pagination *query.PageResponse `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+}
+
+func (m *QueryClaimsResponse) Reset()         { *m = QueryClaimsResponse{} }
+func (m *QueryClaimsResponse) String() string { return proto.CompactTextString(m) }
+func (*QueryClaimsResponse) ProtoMessage()    {}
+func (*QueryClaimsResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_79fcd1148892fa08, []int{11}
+}
+func (m *QueryClaimsResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *QueryClaimsResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_QueryClaimsResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *QueryClaimsResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_QueryClaimsResponse.Merge(m, src)
+}
+func (m *QueryClaimsResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *QueryClaimsResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_QueryClaimsResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_QueryClaimsResponse proto.InternalMessageInfo
+
+func (m *QueryClaimsResponse) GetClaims() []Claim {
+	if m != nil {
+		return m.Claims
+	}
+	return nil
+}
+
+func (m *QueryClaimsResponse) GetPagination() *query.PageResponse {
+	if m != nil {
+		return m.Pagination
+	}
+	return nil
+}
+
+// QueryReceiptsRequest is the request of Query/Receipts.
+type QueryReceiptsRequest struct {
+	Reservation string             `protobuf:"bytes,1,opt,name=reservation,proto3" json:"reservation,omitempty"`
+	Pagination  *query.PageRequest `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+}
+
+func (m *QueryReceiptsRequest) Reset()         { *m = QueryReceiptsRequest{} }
+func (m *QueryReceiptsRequest) String() string { return proto.CompactTextString(m) }
+func (*QueryReceiptsRequest) ProtoMessage()    {}
+func (*QueryReceiptsRequest) Descriptor() ([]byte, []int) {
+	return fileDescriptor_79fcd1148892fa08, []int{12}
+}
+func (m *QueryReceiptsRequest) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *QueryReceiptsRequest) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_QueryReceiptsRequest.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *QueryReceiptsRequest) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_QueryReceiptsRequest.Merge(m, src)
+}
+func (m *QueryReceiptsRequest) XXX_Size() int {
+	return m.Size()
+}
+func (m *QueryReceiptsRequest) XXX_DiscardUnknown() {
+	xxx_messageInfo_QueryReceiptsRequest.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_QueryReceiptsRequest proto.InternalMessageInfo
+
+func (m *QueryReceiptsRequest) GetReservation() string {
+	if m != nil {
+		return m.Reservation
+	}
+	return ""
+}
+
+func (m *QueryReceiptsRequest) GetPagination() *query.PageRequest {
+	if m != nil {
+		return m.Pagination
+	}
+	return nil
+}
+
+// QueryReceiptsResponse is the response of Query/Receipts.
+type QueryReceiptsResponse struct {
+	Receipts   []ConsumeReceipt    `protobuf:"bytes,1,rep,name=receipts,proto3" json:"receipts"`
+	Pagination *query.PageResponse `protobuf:"bytes,2,opt,name=pagination,proto3" json:"pagination,omitempty"`
+}
+
+func (m *QueryReceiptsResponse) Reset()         { *m = QueryReceiptsResponse{} }
+func (m *QueryReceiptsResponse) String() string { return proto.CompactTextString(m) }
+func (*QueryReceiptsResponse) ProtoMessage()    {}
+func (*QueryReceiptsResponse) Descriptor() ([]byte, []int) {
+	return fileDescriptor_79fcd1148892fa08, []int{13}
+}
+func (m *QueryReceiptsResponse) XXX_Unmarshal(b []byte) error {
+	return m.Unmarshal(b)
+}
+func (m *QueryReceiptsResponse) XXX_Marshal(b []byte, deterministic bool) ([]byte, error) {
+	if deterministic {
+		return xxx_messageInfo_QueryReceiptsResponse.Marshal(b, m, deterministic)
+	} else {
+		b = b[:cap(b)]
+		n, err := m.MarshalToSizedBuffer(b)
+		if err != nil {
+			return nil, err
+		}
+		return b[:n], nil
+	}
+}
+func (m *QueryReceiptsResponse) XXX_Merge(src proto.Message) {
+	xxx_messageInfo_QueryReceiptsResponse.Merge(m, src)
+}
+func (m *QueryReceiptsResponse) XXX_Size() int {
+	return m.Size()
+}
+func (m *QueryReceiptsResponse) XXX_DiscardUnknown() {
+	xxx_messageInfo_QueryReceiptsResponse.DiscardUnknown(m)
+}
+
+var xxx_messageInfo_QueryReceiptsResponse proto.InternalMessageInfo
+
+func (m *QueryReceiptsResponse) GetReceipts() []ConsumeReceipt {
+	if m != nil {
+		return m.Receipts
+	}
+	return nil
+}
+
+func (m *QueryReceiptsResponse) GetPagination() *query.PageResponse {
+	if m != nil {
+		return m.Pagination
+	}
+	return nil
+}
+
 // QueryUnmatchedRequest is the request of Query/Unmatched.
 type QueryUnmatchedRequest struct {
 	Denom string `protobuf:"bytes,1,opt,name=denom,proto3" json:"denom,omitempty"`
@@ -526,7 +740,7 @@ func (m *QueryUnmatchedRequest) Reset()         { *m = QueryUnmatchedRequest{} }
 func (m *QueryUnmatchedRequest) String() string { return proto.CompactTextString(m) }
 func (*QueryUnmatchedRequest) ProtoMessage()    {}
 func (*QueryUnmatchedRequest) Descriptor() ([]byte, []int) {
-	return fileDescriptor_79fcd1148892fa08, []int{10}
+	return fileDescriptor_79fcd1148892fa08, []int{14}
 }
 func (m *QueryUnmatchedRequest) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -564,6 +778,8 @@ func (m *QueryUnmatchedRequest) GetDenom() string {
 
 // QueryUnmatchedResponse is the response of Query/Unmatched.
 type QueryUnmatchedResponse struct {
+	// unmatched is what the module account holds beyond the vaults' credits. It
+	// is negative if the account holds less.
 	Unmatched cosmossdk_io_math.Int `protobuf:"bytes,1,opt,name=unmatched,proto3,customtype=cosmossdk.io/math.Int" json:"unmatched"`
 }
 
@@ -571,7 +787,7 @@ func (m *QueryUnmatchedResponse) Reset()         { *m = QueryUnmatchedResponse{}
 func (m *QueryUnmatchedResponse) String() string { return proto.CompactTextString(m) }
 func (*QueryUnmatchedResponse) ProtoMessage()    {}
 func (*QueryUnmatchedResponse) Descriptor() ([]byte, []int) {
-	return fileDescriptor_79fcd1148892fa08, []int{11}
+	return fileDescriptor_79fcd1148892fa08, []int{15}
 }
 func (m *QueryUnmatchedResponse) XXX_Unmarshal(b []byte) error {
 	return m.Unmarshal(b)
@@ -611,6 +827,10 @@ func init() {
 	proto.RegisterType((*QueryReservationResponse)(nil), "pledge.collateral.v1.QueryReservationResponse")
 	proto.RegisterType((*QueryReservationsRequest)(nil), "pledge.collateral.v1.QueryReservationsRequest")
 	proto.RegisterType((*QueryReservationsResponse)(nil), "pledge.collateral.v1.QueryReservationsResponse")
+	proto.RegisterType((*QueryClaimsRequest)(nil), "pledge.collateral.v1.QueryClaimsRequest")
+	proto.RegisterType((*QueryClaimsResponse)(nil), "pledge.collateral.v1.QueryClaimsResponse")
+	proto.RegisterType((*QueryReceiptsRequest)(nil), "pledge.collateral.v1.QueryReceiptsRequest")
+	proto.RegisterType((*QueryReceiptsResponse)(nil), "pledge.collateral.v1.QueryReceiptsResponse")
 	proto.RegisterType((*QueryUnmatchedRequest)(nil), "pledge.collateral.v1.QueryUnmatchedRequest")
 	proto.RegisterType((*QueryUnmatchedResponse)(nil), "pledge.collateral.v1.QueryUnmatchedResponse")
 }
@@ -618,60 +838,67 @@ func init() {
 func init() { proto.RegisterFile("pledge/collateral/v1/query.proto", fileDescriptor_79fcd1148892fa08) }
 
 var fileDescriptor_79fcd1148892fa08 = []byte{
-	// 835 bytes of a gzipped FileDescriptorProto
-	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0x9c, 0x56, 0xcf, 0x4f, 0xdb, 0x48,
-	0x14, 0x8e, 0x93, 0x4d, 0x76, 0x33, 0x41, 0x2b, 0xed, 0x6c, 0x60, 0x43, 0x60, 0x03, 0x18, 0x76,
-	0xf9, 0x19, 0x8f, 0x92, 0x3d, 0xac, 0x76, 0xd5, 0x4b, 0x41, 0x02, 0x21, 0x7a, 0x80, 0x48, 0xed,
-	0xa1, 0x97, 0x6a, 0x62, 0x8f, 0x8c, 0x55, 0xdb, 0x63, 0xec, 0x49, 0x04, 0xa7, 0x4a, 0xed, 0xb1,
-	0x87, 0x56, 0xea, 0xa1, 0x87, 0xfe, 0x15, 0x95, 0xfa, 0x47, 0x70, 0x44, 0xed, 0xa5, 0xea, 0x01,
-	0x55, 0xd0, 0x43, 0xd5, 0x7b, 0xef, 0x95, 0x67, 0xc6, 0x8e, 0x49, 0x9c, 0x10, 0xb8, 0x31, 0x2f,
-	0xdf, 0xf7, 0xde, 0xe7, 0xf7, 0xe3, 0x13, 0x60, 0xde, 0xb3, 0x89, 0x61, 0x12, 0xa4, 0x53, 0xdb,
-	0xc6, 0x8c, 0xf8, 0xd8, 0x46, 0xdd, 0x06, 0x3a, 0xea, 0x10, 0xff, 0x44, 0xf3, 0x7c, 0xca, 0x28,
-	0x2c, 0x0b, 0x84, 0xd6, 0x43, 0x68, 0xdd, 0x46, 0x75, 0x4d, 0xa7, 0x81, 0x43, 0x03, 0xd4, 0xc6,
-	0x01, 0x11, 0x70, 0xd4, 0x6d, 0xb4, 0x09, 0xc3, 0x0d, 0xe4, 0x61, 0xd3, 0x72, 0x31, 0xb3, 0xa8,
-	0x2b, 0x32, 0x54, 0xa7, 0x05, 0xf6, 0x11, 0x7f, 0x21, 0xf1, 0x90, 0x3f, 0x95, 0x4d, 0x6a, 0x52,
-	0x11, 0x0f, 0xff, 0x92, 0xd1, 0x59, 0x93, 0x52, 0xd3, 0x26, 0x08, 0x7b, 0x16, 0xc2, 0xae, 0x4b,
-	0x19, 0xcf, 0x16, 0x71, 0xfe, 0x4a, 0x95, 0xdc, 0x7b, 0x09, 0x98, 0x5a, 0x06, 0xf0, 0x20, 0xd4,
-	0xb5, 0x8f, 0x7d, 0xec, 0x04, 0x2d, 0x72, 0xd4, 0x21, 0x01, 0x53, 0x0f, 0xc0, 0xef, 0x57, 0xa2,
-	0x81, 0x47, 0xdd, 0x80, 0xc0, 0xff, 0x41, 0xc1, 0xe3, 0x91, 0x8a, 0x32, 0xaf, 0xac, 0x94, 0x9a,
-	0xb3, 0x5a, 0xda, 0x57, 0x6b, 0x82, 0xb5, 0xf9, 0xd3, 0xe9, 0xf9, 0x5c, 0xa6, 0x25, 0x19, 0xea,
-	0x22, 0xf8, 0x8d, 0xa7, 0x7c, 0x80, 0x3b, 0x36, 0x93, 0x75, 0xe0, 0xaf, 0x20, 0x6b, 0x19, 0x3c,
-	0x59, 0xb1, 0x95, 0xb5, 0x0c, 0xf5, 0xb9, 0x02, 0x60, 0x12, 0x25, 0xeb, 0xfe, 0x0b, 0xf2, 0xdd,
-	0x30, 0x20, 0xcb, 0xce, 0xa4, 0x97, 0xe5, 0x1c, 0x59, 0x55, 0xe0, 0xe1, 0x1d, 0xf0, 0x33, 0x47,
-	0xfa, 0x41, 0x25, 0x3b, 0x9f, 0x1b, 0xae, 0xf8, 0x1e, 0x07, 0x49, 0x6e, 0x44, 0x51, 0xb7, 0xc0,
-	0x24, 0x17, 0x73, 0xb7, 0x8b, 0x2d, 0x1b, 0xb7, 0x6d, 0x12, 0xc9, 0x2e, 0x27, 0xf5, 0x14, 0xa3,
-	0x62, 0x65, 0x90, 0x37, 0x88, 0x4b, 0x9d, 0x4a, 0x56, 0x44, 0xf9, 0x43, 0xfd, 0xae, 0x80, 0xa9,
-	0xfe, 0x2c, 0xf2, 0xb3, 0x76, 0x41, 0x11, 0x47, 0x41, 0x91, 0x6a, 0x73, 0x3d, 0x54, 0xf0, 0xe9,
-	0x7c, 0x6e, 0x52, 0xcc, 0x3f, 0x30, 0x1e, 0x6b, 0x16, 0x45, 0x0e, 0x66, 0x87, 0xda, 0xae, 0xcb,
-	0xde, 0xbf, 0xab, 0x03, 0xf1, 0x43, 0xf8, 0x6a, 0xf5, 0xd8, 0x70, 0x07, 0xfc, 0xa2, 0xfb, 0xc4,
-	0xb0, 0x18, 0x31, 0x2a, 0xd9, 0x9b, 0x67, 0x8a, 0xc9, 0x61, 0x22, 0x9f, 0x04, 0xc4, 0xef, 0x12,
-	0xa3, 0x92, 0xbb, 0x45, 0xa2, 0x88, 0xac, 0xae, 0x82, 0x3f, 0xf8, 0x67, 0xb7, 0x78, 0x80, 0xaf,
-	0xe6, 0xb0, 0xa9, 0x7f, 0x55, 0x40, 0x65, 0x10, 0x1b, 0x37, 0xa9, 0xe4, 0xf7, 0xc2, 0x72, 0x03,
-	0x16, 0xd2, 0xc7, 0x98, 0xe0, 0xcb, 0x59, 0x26, 0xb9, 0xf0, 0x3f, 0x50, 0xd0, 0x6d, 0x6c, 0x39,
-	0xd1, 0x32, 0x0c, 0xd9, 0xa3, 0xad, 0x10, 0x13, 0x6d, 0xaf, 0x20, 0xc0, 0xed, 0xb0, 0x2d, 0x3a,
-	0xb1, 0x3c, 0x16, 0x54, 0x72, 0x9c, 0xbc, 0x34, 0x84, 0x4c, 0xdd, 0xa0, 0xe3, 0x90, 0x96, 0x00,
-	0xcb, 0x2c, 0x31, 0x57, 0x3d, 0x1e, 0xfc, 0xd2, 0x60, 0xf4, 0x56, 0x6d, 0x03, 0xd0, 0xb3, 0x0a,
-	0x3e, 0xdb, 0x52, 0xf3, 0x6f, 0x4d, 0xb6, 0x3c, 0xf4, 0x15, 0x4d, 0xd8, 0x90, 0xf4, 0x15, 0x6d,
-	0x1f, 0x9b, 0xd1, 0x9e, 0xb6, 0x12, 0x4c, 0xf5, 0xad, 0x02, 0xa6, 0x53, 0x4a, 0xcb, 0x2e, 0xef,
-	0x81, 0x89, 0x44, 0xa7, 0xc2, 0xfb, 0xce, 0xdd, 0xa4, 0xcd, 0x57, 0xc8, 0x70, 0x27, 0x45, 0xf2,
-	0xf2, 0xb5, 0x92, 0x85, 0x92, 0x2b, 0x9a, 0xeb, 0xf2, 0x00, 0xef, 0xbb, 0x0e, 0x66, 0xfa, 0x21,
-	0x31, 0x12, 0xad, 0x12, 0xa7, 0xa6, 0x24, 0x4f, 0x4d, 0x07, 0x53, 0xfd, 0xf0, 0xde, 0xa5, 0x75,
-	0xa2, 0xe0, 0xad, 0x2e, 0x2d, 0x66, 0x37, 0xbf, 0x15, 0x40, 0x9e, 0x57, 0x81, 0xcf, 0x14, 0x50,
-	0x10, 0x56, 0x07, 0x57, 0xd2, 0x1b, 0x35, 0xe8, 0xac, 0xd5, 0xd5, 0x31, 0x90, 0x42, 0xb4, 0xba,
-	0xf4, 0xf4, 0xc3, 0x97, 0x57, 0xd9, 0x1a, 0x9c, 0x45, 0xa9, 0x56, 0x2e, 0x7c, 0x15, 0x3e, 0x01,
-	0x79, 0x6e, 0x7c, 0x70, 0x79, 0x44, 0xe6, 0xa4, 0xe9, 0x56, 0x57, 0xae, 0x07, 0x4a, 0x05, 0x8b,
-	0x5c, 0xc1, 0x9f, 0x70, 0x26, 0x5d, 0x81, 0x58, 0xd0, 0x17, 0x0a, 0x28, 0xc6, 0xde, 0x06, 0xd7,
-	0x47, 0x24, 0xef, 0xf7, 0xd1, 0xea, 0xc6, 0x78, 0x60, 0xa9, 0x66, 0x99, 0xab, 0x59, 0x80, 0x73,
-	0xe9, 0x6a, 0x7a, 0x66, 0xf8, 0x5a, 0x01, 0xa5, 0xc4, 0x8e, 0xc2, 0xfa, 0x88, 0x32, 0x83, 0xf6,
-	0x54, 0xd5, 0xc6, 0x85, 0x4b, 0x5d, 0xab, 0x5c, 0xd7, 0x22, 0x5c, 0x48, 0xd7, 0x95, 0x74, 0xa0,
-	0x37, 0x0a, 0x98, 0x48, 0xde, 0x1f, 0x1c, 0xb3, 0x56, 0xbc, 0x3e, 0x68, 0x6c, 0xbc, 0x14, 0xb7,
-	0xc6, 0xc5, 0x2d, 0x41, 0xf5, 0x5a, 0x71, 0x01, 0x9f, 0x64, 0x7c, 0x3b, 0x23, 0x27, 0xd9, 0x7f,
-	0x90, 0xd5, 0x8d, 0xf1, 0xc0, 0xe3, 0x4d, 0x32, 0x3e, 0xb6, 0xcd, 0xbd, 0xd3, 0x8b, 0x9a, 0x72,
-	0x76, 0x51, 0x53, 0x3e, 0x5f, 0xd4, 0x94, 0x97, 0x97, 0xb5, 0xcc, 0xd9, 0x65, 0x2d, 0xf3, 0xf1,
-	0xb2, 0x96, 0x79, 0xd8, 0x30, 0x2d, 0x76, 0xd8, 0x69, 0x6b, 0x3a, 0x75, 0x10, 0x23, 0xbe, 0x8f,
-	0xeb, 0x0e, 0x75, 0xc9, 0x09, 0xd2, 0xa9, 0x4f, 0x50, 0xb7, 0x89, 0x8e, 0x93, 0x39, 0xd9, 0x89,
-	0x47, 0x82, 0x76, 0x81, 0xff, 0xc7, 0xf3, 0xcf, 0x8f, 0x01, 0x00, 0xa7, 0xe8, 0x21, 0x9a, 0xcd,
-	0x09, 0x00, 0x00,
+	// 951 bytes of a gzipped FileDescriptorProto
+	0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x02, 0xff, 0xbc, 0x57, 0xcf, 0x6f, 0xdc, 0x44,
+	0x14, 0xce, 0x6c, 0x48, 0xc8, 0xbe, 0x54, 0x48, 0x4c, 0x37, 0x65, 0xeb, 0x86, 0xcd, 0xc6, 0x09,
+	0xcd, 0xaf, 0xc6, 0xa3, 0x5d, 0x0e, 0x08, 0xc4, 0x85, 0x54, 0x6a, 0x55, 0x95, 0x43, 0x6b, 0x09,
+	0x0e, 0x5c, 0xd0, 0xac, 0x3d, 0x72, 0x2c, 0x6c, 0x8f, 0x6b, 0x7b, 0x57, 0xcd, 0x05, 0x10, 0x1c,
+	0x7b, 0x00, 0x89, 0x03, 0x42, 0xfc, 0x03, 0x5c, 0x91, 0xf8, 0x23, 0x7a, 0xac, 0xe0, 0x82, 0x38,
+	0x54, 0x28, 0xe1, 0xc0, 0x3f, 0xc0, 0x15, 0x21, 0xcf, 0x8c, 0x7f, 0xec, 0xae, 0x77, 0xe3, 0x44,
+	0x11, 0xb7, 0xcc, 0xf3, 0xf7, 0xde, 0xfb, 0xe6, 0xcd, 0x37, 0xdf, 0x64, 0xa1, 0x1b, 0x7a, 0xcc,
+	0x76, 0x18, 0xb1, 0xb8, 0xe7, 0xd1, 0x84, 0x45, 0xd4, 0x23, 0xa3, 0x1e, 0x79, 0x32, 0x64, 0xd1,
+	0x89, 0x11, 0x46, 0x3c, 0xe1, 0xb8, 0x25, 0x11, 0x46, 0x81, 0x30, 0x46, 0x3d, 0x6d, 0xdf, 0xe2,
+	0xb1, 0xcf, 0x63, 0x32, 0xa0, 0x31, 0x93, 0x70, 0x32, 0xea, 0x0d, 0x58, 0x42, 0x7b, 0x24, 0xa4,
+	0x8e, 0x1b, 0xd0, 0xc4, 0xe5, 0x81, 0xac, 0xa0, 0xdd, 0x94, 0xd8, 0x4f, 0xc5, 0x8a, 0xc8, 0x85,
+	0xfa, 0xd4, 0x72, 0xb8, 0xc3, 0x65, 0x3c, 0xfd, 0x4b, 0x45, 0xd7, 0x1d, 0xce, 0x1d, 0x8f, 0x11,
+	0x1a, 0xba, 0x84, 0x06, 0x01, 0x4f, 0x44, 0xb5, 0x2c, 0xe7, 0xad, 0x4a, 0xca, 0xc5, 0x4a, 0xc2,
+	0xf4, 0x16, 0xe0, 0xc7, 0x29, 0xaf, 0x47, 0x34, 0xa2, 0x7e, 0x6c, 0xb2, 0x27, 0x43, 0x16, 0x27,
+	0xfa, 0x63, 0xb8, 0x3e, 0x16, 0x8d, 0x43, 0x1e, 0xc4, 0x0c, 0xbf, 0x07, 0xcb, 0xa1, 0x88, 0xb4,
+	0x51, 0x17, 0xed, 0xae, 0xf6, 0xd7, 0x8d, 0xaa, 0x5d, 0x1b, 0x32, 0xeb, 0xe8, 0x95, 0xe7, 0x2f,
+	0x37, 0x16, 0x4c, 0x95, 0xa1, 0x6f, 0xc1, 0xeb, 0xa2, 0xe4, 0xc7, 0x74, 0xe8, 0x25, 0xaa, 0x0f,
+	0x7e, 0x0d, 0x1a, 0xae, 0x2d, 0x8a, 0x35, 0xcd, 0x86, 0x6b, 0xeb, 0xcf, 0x10, 0xe0, 0x32, 0x4a,
+	0xf5, 0x7d, 0x07, 0x96, 0x46, 0x69, 0x40, 0xb5, 0xbd, 0x55, 0xdd, 0x56, 0xe4, 0xa8, 0xae, 0x12,
+	0x8f, 0xdf, 0x87, 0x57, 0x05, 0x32, 0x8a, 0xdb, 0x8d, 0xee, 0xe2, 0x6c, 0xc6, 0x1f, 0x0a, 0x90,
+	0xca, 0xcd, 0x52, 0xf4, 0xbb, 0xb0, 0x26, 0xc8, 0x7c, 0x30, 0xa2, 0xae, 0x47, 0x07, 0x1e, 0xcb,
+	0x68, 0xb7, 0xca, 0x7c, 0x9a, 0x59, 0xb3, 0x16, 0x2c, 0xd9, 0x2c, 0xe0, 0x7e, 0xbb, 0x21, 0xa3,
+	0x62, 0xa1, 0xff, 0x83, 0xe0, 0xc6, 0x64, 0x15, 0xb5, 0xad, 0x07, 0xd0, 0xa4, 0x59, 0x50, 0x96,
+	0x3a, 0x3a, 0x48, 0x19, 0xfc, 0xf1, 0x72, 0x63, 0x4d, 0x9e, 0x7f, 0x6c, 0x7f, 0x66, 0xb8, 0x9c,
+	0xf8, 0x34, 0x39, 0x36, 0x1e, 0x04, 0xc9, 0xaf, 0xbf, 0x1c, 0x82, 0xfc, 0x90, 0xae, 0xcc, 0x22,
+	0x1b, 0xdf, 0x87, 0x15, 0x2b, 0x62, 0xb6, 0x9b, 0x30, 0xbb, 0xdd, 0xb8, 0x78, 0xa5, 0x3c, 0x39,
+	0x2d, 0x14, 0xb1, 0x98, 0x45, 0x23, 0x66, 0xb7, 0x17, 0x2f, 0x51, 0x28, 0x4b, 0xd6, 0xf7, 0xe0,
+	0x0d, 0xb1, 0x6d, 0x53, 0x04, 0x84, 0x34, 0x67, 0x9d, 0xfa, 0xdf, 0x08, 0xda, 0xd3, 0xd8, 0x7c,
+	0x48, 0xab, 0x51, 0x11, 0x56, 0x0a, 0xd8, 0xac, 0x3e, 0xc6, 0x52, 0xbe, 0x3a, 0xcb, 0x72, 0x2e,
+	0x7e, 0x17, 0x96, 0x2d, 0x8f, 0xba, 0x7e, 0x26, 0x86, 0x19, 0x3a, 0xba, 0x9b, 0x62, 0x32, 0xf5,
+	0xca, 0x04, 0x7c, 0x2f, 0x1d, 0x8b, 0xc5, 0xdc, 0x30, 0x89, 0xdb, 0x8b, 0x22, 0x79, 0x7b, 0x46,
+	0x32, 0x0f, 0xe2, 0xa1, 0xcf, 0x4c, 0x09, 0x56, 0x55, 0xf2, 0x5c, 0xfd, 0xe9, 0xf4, 0x4e, 0xe3,
+	0xf9, 0xaa, 0xba, 0x07, 0x50, 0x58, 0x85, 0x38, 0xdb, 0xd5, 0xfe, 0x6d, 0x43, 0x8d, 0x3c, 0xf5,
+	0x15, 0x43, 0xda, 0x90, 0xf2, 0x15, 0xe3, 0x11, 0x75, 0x32, 0x9d, 0x9a, 0xa5, 0x4c, 0xfd, 0x67,
+	0x04, 0x37, 0x2b, 0x5a, 0xab, 0x29, 0x3f, 0x84, 0x6b, 0xa5, 0x49, 0xa5, 0xf7, 0x7b, 0xf1, 0x22,
+	0x63, 0x1e, 0x4b, 0xc6, 0xf7, 0x2b, 0x28, 0xef, 0x9c, 0x4b, 0x59, 0x32, 0x19, 0xe3, 0xfc, 0xb9,
+	0x72, 0x03, 0x71, 0x22, 0xf9, 0x9c, 0xba, 0xd3, 0x8a, 0x68, 0x8e, 0x1f, 0xf4, 0x55, 0xcd, 0xec,
+	0x07, 0x04, 0xd7, 0xc7, 0x08, 0xa8, 0x69, 0x15, 0x42, 0x42, 0x17, 0x15, 0xd2, 0x95, 0xcd, 0xe6,
+	0x4b, 0x04, 0x2d, 0x75, 0x9e, 0x52, 0x5b, 0xff, 0xff, 0x78, 0x7e, 0x42, 0xb0, 0x36, 0x41, 0x41,
+	0x0d, 0xa8, 0x7c, 0x5d, 0xd0, 0xe5, 0xaf, 0xcb, 0xd5, 0x4d, 0xeb, 0x50, 0x31, 0xfd, 0x28, 0xf0,
+	0x69, 0x62, 0x1d, 0x33, 0xbb, 0x74, 0xe9, 0xa4, 0x69, 0xa3, 0xb2, 0x69, 0x5b, 0x70, 0x63, 0x12,
+	0x5e, 0x78, 0xf6, 0x30, 0x0b, 0x5e, 0xca, 0xb3, 0xf3, 0xec, 0xfe, 0xbf, 0x2b, 0xb0, 0x24, 0xba,
+	0xe0, 0xaf, 0x11, 0x2c, 0xcb, 0x47, 0x13, 0xef, 0x56, 0xcf, 0x69, 0xfa, 0x8d, 0xd6, 0xf6, 0x6a,
+	0x20, 0x25, 0x69, 0x7d, 0xfb, 0xab, 0xdf, 0xfe, 0xfa, 0xae, 0xd1, 0xc1, 0xeb, 0xa4, 0xf2, 0x9f,
+	0x02, 0xf9, 0x42, 0xe3, 0x2f, 0x60, 0x49, 0x3c, 0xa1, 0x78, 0x67, 0x4e, 0xe5, 0xf2, 0xf3, 0xad,
+	0xed, 0x9e, 0x0f, 0x54, 0x0c, 0xb6, 0x04, 0x83, 0x37, 0xf1, 0xad, 0x6a, 0x06, 0xd2, 0xea, 0xbe,
+	0x41, 0xd0, 0xcc, 0x5f, 0x49, 0x7c, 0x30, 0xa7, 0xf8, 0xe4, 0x8b, 0xac, 0xdd, 0xa9, 0x07, 0x56,
+	0x6c, 0x76, 0x04, 0x9b, 0x4d, 0xbc, 0x51, 0xcd, 0xa6, 0x78, 0x56, 0xbf, 0x47, 0xb0, 0x5a, 0x72,
+	0x3b, 0x7c, 0x38, 0xa7, 0xcd, 0xf4, 0x43, 0xa7, 0x19, 0x75, 0xe1, 0x8a, 0xd7, 0x9e, 0xe0, 0xb5,
+	0x85, 0x37, 0xab, 0x79, 0x95, 0xef, 0xf0, 0x8f, 0x08, 0xae, 0x99, 0x65, 0xd3, 0xad, 0xd9, 0x2b,
+	0x97, 0x0f, 0xa9, 0x8d, 0x57, 0xe4, 0xf6, 0x05, 0xb9, 0x6d, 0xac, 0x9f, 0x4b, 0x2e, 0x16, 0x82,
+	0x96, 0x9e, 0x39, 0x57, 0xd0, 0x63, 0xbe, 0xae, 0xed, 0xd5, 0x40, 0xd6, 0x13, 0xb4, 0xf2, 0xda,
+	0x67, 0x08, 0x56, 0x32, 0x6b, 0xc2, 0xfb, 0x73, 0xf7, 0x3b, 0x66, 0xa1, 0xda, 0x41, 0x2d, 0xac,
+	0xe2, 0x72, 0x5b, 0x70, 0xe9, 0xe2, 0xce, 0xac, 0xb9, 0x28, 0x02, 0xa9, 0xba, 0x73, 0x3f, 0x99,
+	0xab, 0xee, 0x49, 0x93, 0xd2, 0xee, 0xd4, 0x03, 0xd7, 0x53, 0x77, 0x6e, 0x40, 0x47, 0x0f, 0x9f,
+	0x9f, 0x76, 0xd0, 0x8b, 0xd3, 0x0e, 0xfa, 0xf3, 0xb4, 0x83, 0xbe, 0x3d, 0xeb, 0x2c, 0xbc, 0x38,
+	0xeb, 0x2c, 0xfc, 0x7e, 0xd6, 0x59, 0xf8, 0xa4, 0xe7, 0xb8, 0xc9, 0xf1, 0x70, 0x60, 0x58, 0xdc,
+	0x27, 0x09, 0x8b, 0x22, 0x7a, 0xe8, 0xf3, 0x80, 0x9d, 0x10, 0x8b, 0x47, 0x8c, 0x8c, 0xfa, 0xe4,
+	0x69, 0xb9, 0x66, 0x72, 0x12, 0xb2, 0x78, 0xb0, 0x2c, 0x7e, 0x4f, 0xbc, 0xfd, 0xdf, 0x00, 0x7c,
+	0xf5, 0x3d, 0x6d, 0x2b, 0x0d, 0x00, 0x00,
 }
 
 // Reference imports to suppress errors if they are not otherwise used.
@@ -696,6 +923,10 @@ type QueryClient interface {
 	Reservation(ctx context.Context, in *QueryReservationRequest, opts ...grpc.CallOption) (*QueryReservationResponse, error)
 	// Reservations answers from committed state.
 	Reservations(ctx context.Context, in *QueryReservationsRequest, opts ...grpc.CallOption) (*QueryReservationsResponse, error)
+	// Claims answers from committed state.
+	Claims(ctx context.Context, in *QueryClaimsRequest, opts ...grpc.CallOption) (*QueryClaimsResponse, error)
+	// Receipts answers from committed state.
+	Receipts(ctx context.Context, in *QueryReceiptsRequest, opts ...grpc.CallOption) (*QueryReceiptsResponse, error)
 	// Unmatched answers from committed state.
 	Unmatched(ctx context.Context, in *QueryUnmatchedRequest, opts ...grpc.CallOption) (*QueryUnmatchedResponse, error)
 }
@@ -753,6 +984,24 @@ func (c *queryClient) Reservations(ctx context.Context, in *QueryReservationsReq
 	return out, nil
 }
 
+func (c *queryClient) Claims(ctx context.Context, in *QueryClaimsRequest, opts ...grpc.CallOption) (*QueryClaimsResponse, error) {
+	out := new(QueryClaimsResponse)
+	err := c.cc.Invoke(ctx, "/pledge.collateral.v1.Query/Claims", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+func (c *queryClient) Receipts(ctx context.Context, in *QueryReceiptsRequest, opts ...grpc.CallOption) (*QueryReceiptsResponse, error) {
+	out := new(QueryReceiptsResponse)
+	err := c.cc.Invoke(ctx, "/pledge.collateral.v1.Query/Receipts", in, out, opts...)
+	if err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
 func (c *queryClient) Unmatched(ctx context.Context, in *QueryUnmatchedRequest, opts ...grpc.CallOption) (*QueryUnmatchedResponse, error) {
 	out := new(QueryUnmatchedResponse)
 	err := c.cc.Invoke(ctx, "/pledge.collateral.v1.Query/Unmatched", in, out, opts...)
@@ -774,6 +1023,10 @@ type QueryServer interface {
 	Reservation(context.Context, *QueryReservationRequest) (*QueryReservationResponse, error)
 	// Reservations answers from committed state.
 	Reservations(context.Context, *QueryReservationsRequest) (*QueryReservationsResponse, error)
+	// Claims answers from committed state.
+	Claims(context.Context, *QueryClaimsRequest) (*QueryClaimsResponse, error)
+	// Receipts answers from committed state.
+	Receipts(context.Context, *QueryReceiptsRequest) (*QueryReceiptsResponse, error)
 	// Unmatched answers from committed state.
 	Unmatched(context.Context, *QueryUnmatchedRequest) (*QueryUnmatchedResponse, error)
 }
@@ -796,6 +1049,12 @@ func (*UnimplementedQueryServer) Reservation(ctx context.Context, req *QueryRese
 }
 func (*UnimplementedQueryServer) Reservations(ctx context.Context, req *QueryReservationsRequest) (*QueryReservationsResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Reservations not implemented")
+}
+func (*UnimplementedQueryServer) Claims(ctx context.Context, req *QueryClaimsRequest) (*QueryClaimsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Claims not implemented")
+}
+func (*UnimplementedQueryServer) Receipts(ctx context.Context, req *QueryReceiptsRequest) (*QueryReceiptsResponse, error) {
+	return nil, status.Errorf(codes.Unimplemented, "method Receipts not implemented")
 }
 func (*UnimplementedQueryServer) Unmatched(ctx context.Context, req *QueryUnmatchedRequest) (*QueryUnmatchedResponse, error) {
 	return nil, status.Errorf(codes.Unimplemented, "method Unmatched not implemented")
@@ -895,6 +1154,42 @@ func _Query_Reservations_Handler(srv interface{}, ctx context.Context, dec func(
 	return interceptor(ctx, in, info, handler)
 }
 
+func _Query_Claims_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryClaimsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).Claims(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/pledge.collateral.v1.Query/Claims",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).Claims(ctx, req.(*QueryClaimsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
+func _Query_Receipts_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
+	in := new(QueryReceiptsRequest)
+	if err := dec(in); err != nil {
+		return nil, err
+	}
+	if interceptor == nil {
+		return srv.(QueryServer).Receipts(ctx, in)
+	}
+	info := &grpc.UnaryServerInfo{
+		Server:     srv,
+		FullMethod: "/pledge.collateral.v1.Query/Receipts",
+	}
+	handler := func(ctx context.Context, req interface{}) (interface{}, error) {
+		return srv.(QueryServer).Receipts(ctx, req.(*QueryReceiptsRequest))
+	}
+	return interceptor(ctx, in, info, handler)
+}
+
 func _Query_Unmatched_Handler(srv interface{}, ctx context.Context, dec func(interface{}) error, interceptor grpc.UnaryServerInterceptor) (interface{}, error) {
 	in := new(QueryUnmatchedRequest)
 	if err := dec(in); err != nil {
@@ -937,6 +1232,14 @@ var _Query_serviceDesc = grpc.ServiceDesc{
 		{
 			MethodName: "Reservations",
 			Handler:    _Query_Reservations_Handler,
+		},
+		{
+			MethodName: "Claims",
+			Handler:    _Query_Claims_Handler,
+		},
+		{
+			MethodName: "Receipts",
+			Handler:    _Query_Receipts_Handler,
 		},
 		{
 			MethodName: "Unmatched",
@@ -1352,6 +1655,188 @@ func (m *QueryReservationsResponse) MarshalToSizedBuffer(dAtA []byte) (int, erro
 	return len(dAtA) - i, nil
 }
 
+func (m *QueryClaimsRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *QueryClaimsRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *QueryClaimsRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Pagination != nil {
+		{
+			size, err := m.Pagination.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintQuery(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Reservation) > 0 {
+		i -= len(m.Reservation)
+		copy(dAtA[i:], m.Reservation)
+		i = encodeVarintQuery(dAtA, i, uint64(len(m.Reservation)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *QueryClaimsResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *QueryClaimsResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *QueryClaimsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Pagination != nil {
+		{
+			size, err := m.Pagination.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintQuery(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Claims) > 0 {
+		for iNdEx := len(m.Claims) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Claims[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintQuery(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *QueryReceiptsRequest) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *QueryReceiptsRequest) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *QueryReceiptsRequest) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Pagination != nil {
+		{
+			size, err := m.Pagination.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintQuery(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Reservation) > 0 {
+		i -= len(m.Reservation)
+		copy(dAtA[i:], m.Reservation)
+		i = encodeVarintQuery(dAtA, i, uint64(len(m.Reservation)))
+		i--
+		dAtA[i] = 0xa
+	}
+	return len(dAtA) - i, nil
+}
+
+func (m *QueryReceiptsResponse) Marshal() (dAtA []byte, err error) {
+	size := m.Size()
+	dAtA = make([]byte, size)
+	n, err := m.MarshalToSizedBuffer(dAtA[:size])
+	if err != nil {
+		return nil, err
+	}
+	return dAtA[:n], nil
+}
+
+func (m *QueryReceiptsResponse) MarshalTo(dAtA []byte) (int, error) {
+	size := m.Size()
+	return m.MarshalToSizedBuffer(dAtA[:size])
+}
+
+func (m *QueryReceiptsResponse) MarshalToSizedBuffer(dAtA []byte) (int, error) {
+	i := len(dAtA)
+	_ = i
+	var l int
+	_ = l
+	if m.Pagination != nil {
+		{
+			size, err := m.Pagination.MarshalToSizedBuffer(dAtA[:i])
+			if err != nil {
+				return 0, err
+			}
+			i -= size
+			i = encodeVarintQuery(dAtA, i, uint64(size))
+		}
+		i--
+		dAtA[i] = 0x12
+	}
+	if len(m.Receipts) > 0 {
+		for iNdEx := len(m.Receipts) - 1; iNdEx >= 0; iNdEx-- {
+			{
+				size, err := m.Receipts[iNdEx].MarshalToSizedBuffer(dAtA[:i])
+				if err != nil {
+					return 0, err
+				}
+				i -= size
+				i = encodeVarintQuery(dAtA, i, uint64(size))
+			}
+			i--
+			dAtA[i] = 0xa
+		}
+	}
+	return len(dAtA) - i, nil
+}
+
 func (m *QueryUnmatchedRequest) Marshal() (dAtA []byte, err error) {
 	size := m.Size()
 	dAtA = make([]byte, size)
@@ -1569,6 +2054,78 @@ func (m *QueryReservationsResponse) Size() (n int) {
 	_ = l
 	if len(m.Reservations) > 0 {
 		for _, e := range m.Reservations {
+			l = e.Size()
+			n += 1 + l + sovQuery(uint64(l))
+		}
+	}
+	if m.Pagination != nil {
+		l = m.Pagination.Size()
+		n += 1 + l + sovQuery(uint64(l))
+	}
+	return n
+}
+
+func (m *QueryClaimsRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Reservation)
+	if l > 0 {
+		n += 1 + l + sovQuery(uint64(l))
+	}
+	if m.Pagination != nil {
+		l = m.Pagination.Size()
+		n += 1 + l + sovQuery(uint64(l))
+	}
+	return n
+}
+
+func (m *QueryClaimsResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Claims) > 0 {
+		for _, e := range m.Claims {
+			l = e.Size()
+			n += 1 + l + sovQuery(uint64(l))
+		}
+	}
+	if m.Pagination != nil {
+		l = m.Pagination.Size()
+		n += 1 + l + sovQuery(uint64(l))
+	}
+	return n
+}
+
+func (m *QueryReceiptsRequest) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	l = len(m.Reservation)
+	if l > 0 {
+		n += 1 + l + sovQuery(uint64(l))
+	}
+	if m.Pagination != nil {
+		l = m.Pagination.Size()
+		n += 1 + l + sovQuery(uint64(l))
+	}
+	return n
+}
+
+func (m *QueryReceiptsResponse) Size() (n int) {
+	if m == nil {
+		return 0
+	}
+	var l int
+	_ = l
+	if len(m.Receipts) > 0 {
+		for _, e := range m.Receipts {
 			l = e.Size()
 			n += 1 + l + sovQuery(uint64(l))
 		}
@@ -2619,6 +3176,482 @@ func (m *QueryReservationsResponse) Unmarshal(dAtA []byte) error {
 			}
 			m.Reservations = append(m.Reservations, Reservation{})
 			if err := m.Reservations[len(m.Reservations)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Pagination", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Pagination == nil {
+				m.Pagination = &query.PageResponse{}
+			}
+			if err := m.Pagination.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipQuery(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *QueryClaimsRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowQuery
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: QueryClaimsRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: QueryClaimsRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Reservation", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Reservation = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Pagination", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Pagination == nil {
+				m.Pagination = &query.PageRequest{}
+			}
+			if err := m.Pagination.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipQuery(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *QueryClaimsResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowQuery
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: QueryClaimsResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: QueryClaimsResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Claims", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Claims = append(m.Claims, Claim{})
+			if err := m.Claims[len(m.Claims)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Pagination", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Pagination == nil {
+				m.Pagination = &query.PageResponse{}
+			}
+			if err := m.Pagination.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipQuery(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *QueryReceiptsRequest) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowQuery
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: QueryReceiptsRequest: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: QueryReceiptsRequest: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Reservation", wireType)
+			}
+			var stringLen uint64
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				stringLen |= uint64(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			intStringLen := int(stringLen)
+			if intStringLen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + intStringLen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Reservation = string(dAtA[iNdEx:postIndex])
+			iNdEx = postIndex
+		case 2:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Pagination", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			if m.Pagination == nil {
+				m.Pagination = &query.PageRequest{}
+			}
+			if err := m.Pagination.Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
+				return err
+			}
+			iNdEx = postIndex
+		default:
+			iNdEx = preIndex
+			skippy, err := skipQuery(dAtA[iNdEx:])
+			if err != nil {
+				return err
+			}
+			if (skippy < 0) || (iNdEx+skippy) < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if (iNdEx + skippy) > l {
+				return io.ErrUnexpectedEOF
+			}
+			iNdEx += skippy
+		}
+	}
+
+	if iNdEx > l {
+		return io.ErrUnexpectedEOF
+	}
+	return nil
+}
+func (m *QueryReceiptsResponse) Unmarshal(dAtA []byte) error {
+	l := len(dAtA)
+	iNdEx := 0
+	for iNdEx < l {
+		preIndex := iNdEx
+		var wire uint64
+		for shift := uint(0); ; shift += 7 {
+			if shift >= 64 {
+				return ErrIntOverflowQuery
+			}
+			if iNdEx >= l {
+				return io.ErrUnexpectedEOF
+			}
+			b := dAtA[iNdEx]
+			iNdEx++
+			wire |= uint64(b&0x7F) << shift
+			if b < 0x80 {
+				break
+			}
+		}
+		fieldNum := int32(wire >> 3)
+		wireType := int(wire & 0x7)
+		if wireType == 4 {
+			return fmt.Errorf("proto: QueryReceiptsResponse: wiretype end group for non-group")
+		}
+		if fieldNum <= 0 {
+			return fmt.Errorf("proto: QueryReceiptsResponse: illegal tag %d (wire type %d)", fieldNum, wire)
+		}
+		switch fieldNum {
+		case 1:
+			if wireType != 2 {
+				return fmt.Errorf("proto: wrong wireType = %d for field Receipts", wireType)
+			}
+			var msglen int
+			for shift := uint(0); ; shift += 7 {
+				if shift >= 64 {
+					return ErrIntOverflowQuery
+				}
+				if iNdEx >= l {
+					return io.ErrUnexpectedEOF
+				}
+				b := dAtA[iNdEx]
+				iNdEx++
+				msglen |= int(b&0x7F) << shift
+				if b < 0x80 {
+					break
+				}
+			}
+			if msglen < 0 {
+				return ErrInvalidLengthQuery
+			}
+			postIndex := iNdEx + msglen
+			if postIndex < 0 {
+				return ErrInvalidLengthQuery
+			}
+			if postIndex > l {
+				return io.ErrUnexpectedEOF
+			}
+			m.Receipts = append(m.Receipts, ConsumeReceipt{})
+			if err := m.Receipts[len(m.Receipts)-1].Unmarshal(dAtA[iNdEx:postIndex]); err != nil {
 				return err
 			}
 			iNdEx = postIndex

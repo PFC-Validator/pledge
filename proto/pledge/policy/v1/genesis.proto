@@ -21,4 +21,5 @@ message GenesisState {
   repeated FeedEntry feed_entries = 10 [(gogoproto.nullable) = false];
   repeated BudgetState budgets = 11 [(gogoproto.nullable) = false];
   repeated BudgetHold budget_holds = 12 [(gogoproto.nullable) = false];
+  repeated ScopeClaim scope_claims = 13 [(gogoproto.nullable) = false];
 }
