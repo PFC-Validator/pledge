@@ -59,6 +59,7 @@ import (
 	terraappparams "github.com/terra-money/core/v2/app/params"
 	"github.com/terra-money/core/v2/app/post"
 	"github.com/terra-money/core/v2/app/rpc"
+	"github.com/terra-money/core/v2/x/voteext/observe"
 )
 
 var (
@@ -94,6 +95,10 @@ type TerraApp struct {
 	Keepers keepers.TerraAppKeepers
 
 	invCheckPeriod uint
+
+	// observations reads the sidecar. It is nil without one.
+	observations        *observe.Collector
+	observationsMetrics bool
 
 	// the module manager
 	mm *module.Manager
@@ -216,7 +221,18 @@ func NewTerraApp(
 
 	// initialize BaseApp
 	app.SetInitChainer(app.InitChainer)
-	app.SetPreBlocker(app.PreBlocker)
+	// Without vote extensions in the consensus parameters these do what the
+	// SDK's default handlers do.
+	voteExt := app.Keepers.VoteExtKeeper
+	proposals := baseapp.NewDefaultProposalHandler(app.Mempool(), app.BaseApp)
+	app.SetPrepareProposal(voteExt.PrepareProposalHandler(proposals.PrepareProposalHandler()))
+	app.SetProcessProposal(voteExt.ProcessProposalHandler(proposals.ProcessProposalHandler()))
+	app.SetExtendVoteHandler(voteExt.ExtendVoteHandler())
+	app.SetVerifyVoteExtensionHandler(voteExt.VerifyVoteExtensionHandler())
+	app.SetPreBlocker(voteExt.PreBlocker(app.PreBlocker))
+	if err := app.startObservations(logger, cast.ToString(appOpts.Get("observations.sidecar"))); err != nil {
+		panic(err)
+	}
 	app.SetBeginBlocker(app.BeginBlocker)
 	app.SetAnteHandler(anteHandler)
 	app.SetPostHandler(postHandler)
@@ -331,6 +347,42 @@ func (app *TerraApp) GetWasmOpts(appOpts servertypes.AppOptions) []wasmkeeper.Op
 	)
 
 	return wasmOpts
+}
+
+// startObservations polls this node's sidecar. A node without one abstains.
+func (app *TerraApp) startObservations(logger log.Logger, address string) error {
+	if address == "" {
+		return nil
+	}
+	collector, err := observe.NewNodeCollector(logger, address)
+	if err != nil {
+		return err
+	}
+	// Commands may build the application twice in one process.
+	if err := prometheus.DefaultRegisterer.Register(collector); err != nil {
+		logger.Info("the observation metrics are registered already", "err", err)
+	} else {
+		app.observationsMetrics = true
+	}
+	app.Keepers.PriceOracleKeeper.SetObservations(collector)
+	app.Keepers.ListOracleKeeper.SetObservations(collector)
+	collector.Start()
+	app.observations = collector
+	return nil
+}
+
+// Observations returns the sidecar's reader, or nil.
+func (app *TerraApp) Observations() *observe.Collector { return app.observations }
+
+// Close stops the sidecar's reader before the application.
+func (app *TerraApp) Close() error {
+	if app.observations != nil {
+		app.observations.Close()
+	}
+	if app.observationsMetrics {
+		prometheus.DefaultRegisterer.Unregister(app.observations)
+	}
+	return app.BaseApp.Close()
 }
 
 // InitChainer application update at chain initialization

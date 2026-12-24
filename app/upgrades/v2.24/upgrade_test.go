@@ -1,8 +1,12 @@
 package v2_24_test
 
 import (
+	"context"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"math/rand"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -13,6 +17,7 @@ import (
 	"cosmossdk.io/math"
 	wasmtypes "github.com/CosmWasm/wasmd/x/wasm/types"
 	abci "github.com/cometbft/cometbft/abci/types"
+	cmted25519 "github.com/cometbft/cometbft/crypto/ed25519"
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	tmtypes "github.com/cometbft/cometbft/types"
 	dbm "github.com/cosmos/cosmos-db"
@@ -20,13 +25,15 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	"github.com/cosmos/cosmos-sdk/store/v2/rootmulti"
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
-	"github.com/cosmos/cosmos-sdk/testutil/mock"
 	simtestutil "github.com/cosmos/cosmos-sdk/testutil/sims"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	consensustypes "github.com/cosmos/cosmos-sdk/x/consensus/types"
 	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	govtypes "github.com/cosmos/cosmos-sdk/x/gov/types"
+	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
+	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/stretchr/testify/require"
@@ -38,7 +45,11 @@ import (
 	"github.com/terra-money/core/v2/x/alliance/testutil"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
+	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	"github.com/terra-money/core/v2/x/voteext/observe"
+	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 )
 
 const chainID = "Pledgeway-1"
@@ -54,6 +65,10 @@ type chain struct {
 	// halted is what the old binary writes to disk when it stops for the
 	// plan. The new one adds the stores because of it.
 	halted []byte
+	// sidecar is where the node reads its observations, if anywhere.
+	sidecar string
+	// validator decides every block alone.
+	validator cmted25519.PrivKey
 }
 
 // open starts the application in a new home, because the last one's virtual
@@ -65,7 +80,7 @@ func (c *chain) open() {
 		require.NoError(c.t, os.WriteFile(filepath.Join(home, "data", upgradetypes.UpgradeInfoFilename), c.halted, 0o600))
 	}
 	c.TerraApp = terraapp.NewTerraApp(log.NewNopLogger(), c.db, nil, true, map[int64]bool{}, home, 0,
-		terraapp.MakeEncodingConfig(), simtestutil.EmptyAppOptions{}, wasmtypes.DefaultNodeConfig(), baseapp.SetChainID(chainID))
+		terraapp.MakeEncodingConfig(), simtestutil.AppOptionsMap{"observations.sidecar": c.sidecar}, wasmtypes.DefaultNodeConfig(), baseapp.SetChainID(chainID))
 }
 
 func (c *chain) block(txs ...[]byte) *abci.ResponseFinalizeBlock {
@@ -112,26 +127,37 @@ func (c *chain) export() map[string]json.RawMessage {
 }
 
 // v223 returns a chain as the v2.23 binary leaves it when it stops for this
-// upgrade: none of the six stores, versions or accounts exist, and the plan
+// upgrade: none of the new stores, versions or accounts exist, and the plan
 // is due at the next height. squatted puts an ordinary account with a coin
 // at the escrow address.
 func v223(t *testing.T, squatted bool) (*chain, int64) {
 	t.Helper()
 	params.RegisterAddressesConfig()
-	c := &chain{t: t, db: dbm.NewMemDB(), key: secp256k1.GenPrivKey()}
+	c := &chain{t: t, db: dbm.NewMemDB(), key: secp256k1.GenPrivKey(), validator: cmted25519.GenPrivKey()}
 	c.open()
 
-	pub, err := mock.NewPV().GetPubKey()
-	require.NoError(t, err)
 	genesis, err := simtestutil.GenesisStateWithValSet(c.GetAppCodec(), c.DefaultGenesis(),
-		tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(pub, 1)}),
+		tmtypes.NewValidatorSet([]*tmtypes.Validator{tmtypes.NewValidator(c.validator.PubKey(), 1)}),
 		[]authtypes.GenesisAccount{authtypes.NewBaseAccount(c.sender(), c.key.PubKey(), 0, 0)},
 		banktypes.Balance{Address: c.sender().String(), Coins: sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 1_000_000))})
 	require.NoError(t, err)
+	var gov govv1.GenesisState
+	c.GetAppCodec().MustUnmarshalJSON(genesis[govtypes.ModuleName], &gov)
+	voting, expedited := 10*time.Second, 5*time.Second
+	gov.Params.VotingPeriod, gov.Params.ExpeditedVotingPeriod = &voting, &expedited
+	gov.Params.MinDeposit = sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 1_000))
+	genesis[govtypes.ModuleName] = c.GetAppCodec().MustMarshalJSON(&gov)
+	signer := sdk.ConsAddress(c.validator.PubKey().Address())
+	slashing := slashingtypes.DefaultGenesisState()
+	slashing.SigningInfos = []slashingtypes.SigningInfo{{Address: signer.String(),
+		ValidatorSigningInfo: slashingtypes.NewValidatorSigningInfo(signer, 0, 0, time.Unix(0, 0), false, 0)}}
+	genesis[slashingtypes.ModuleName] = c.GetAppCodec().MustMarshalJSON(slashing)
 	raw, err := json.Marshal(genesis)
 	require.NoError(t, err)
-	_, err = c.InitChain(&abci.RequestInitChain{ChainId: chainID, Time: start, AppStateBytes: raw,
-		ConsensusParams: simtestutil.DefaultConsensusParams})
+	// The helper's parameters name an authority with another address prefix.
+	consensus := *simtestutil.DefaultConsensusParams
+	consensus.Authority = nil
+	_, err = c.InitChain(&abci.RequestInitChain{ChainId: chainID, Time: start, AppStateBytes: raw, ConsensusParams: &consensus})
 	require.NoError(t, err)
 	c.block()
 
@@ -269,4 +295,171 @@ func TestUpgradeKeepsASignedAccount(t *testing.T) {
 	_, err := handler(ctx, upgradetypes.Plan{Name: "v2.24"}, app.GetModuleManager().GetVersionMap())
 	require.ErrorContains(t, err, "is in use")
 	require.Equal(t, used, ak.GetAccount(ctx, addr))
+}
+
+// decide makes a block the way consensus does: propose, check, vote, commit.
+// It returns the votes for the next block's proposer.
+func (c *chain) decide(last abci.ExtendedCommitInfo, extended bool, txs ...[]byte) (*abci.RequestFinalizeBlock, *abci.ResponseFinalizeBlock, abci.ExtendedCommitInfo) {
+	c.t.Helper()
+	height := c.LastBlockHeight() + 1
+	at := start.Add(time.Duration(height) * time.Second)
+	proposer := c.validator.PubKey().Address()
+	prepared, err := c.PrepareProposal(&abci.RequestPrepareProposal{Height: height, Time: at, Txs: txs, MaxTxBytes: 1 << 20,
+		LocalLastCommit: last, ProposerAddress: proposer})
+	require.NoError(c.t, err)
+	var commit abci.CommitInfo
+	for _, v := range last.Votes {
+		commit.Votes = append(commit.Votes, abci.VoteInfo{Validator: v.Validator, BlockIdFlag: v.BlockIdFlag})
+	}
+	hash := sha256.Sum256(fmt.Append(nil, height))
+	checked, err := c.ProcessProposal(&abci.RequestProcessProposal{Height: height, Time: at, Txs: prepared.Txs,
+		ProposedLastCommit: commit, Hash: hash[:], ProposerAddress: proposer})
+	require.NoError(c.t, err)
+	require.True(c.t, checked.IsAccepted())
+
+	vote := abci.ExtendedVoteInfo{Validator: abci.Validator{Address: proposer, Power: 1}, BlockIdFlag: tmproto.BlockIDFlagCommit}
+	res, err := c.ExtendVote(context.Background(), &abci.RequestExtendVote{Height: height, Time: at, Hash: hash[:], Txs: prepared.Txs, ProposedLastCommit: commit})
+	if extended {
+		require.NoError(c.t, err)
+		vote.VoteExtension = res.VoteExtension
+		vote.ExtensionSignature, err = c.validator.Sign(tmtypes.VoteExtensionSignBytes(chainID,
+			&tmproto.Vote{Type: tmproto.PrecommitType, Height: height, Extension: vote.VoteExtension}))
+		require.NoError(c.t, err)
+	} else {
+		require.ErrorContains(c.t, err, "not enabled")
+	}
+
+	block := &abci.RequestFinalizeBlock{Height: height, Time: at, Txs: prepared.Txs, DecidedLastCommit: commit, Hash: hash[:], ProposerAddress: proposer}
+	done, err := c.FinalizeBlock(block)
+	require.NoError(c.t, err)
+	_, err = c.Commit()
+	require.NoError(c.t, err)
+	return block, done, abci.ExtendedCommitInfo{Votes: []abci.ExtendedVoteInfo{vote}}
+}
+
+type reading struct{ observe.Observations }
+
+func (r *reading) Latest() *observe.Observations { return &r.Observations }
+
+// An upgraded chain has the oracles but does not run them, even where a
+// validator already has a sidecar. One governance proposal turns them on.
+func TestGovernanceActivatesTheOracles(t *testing.T) {
+	c, height := v223(t, false)
+	listed := sdk.AccAddress(make([]byte, 20))
+	digest := sha256.Sum256([]byte("file"))
+	sidecar := httptest.NewServer(observe.Handler(&reading{observe.Observations{
+		Quotes: []observe.Quote{{Source: "fixture", Base: "LUNA", Quote: "USD", Price: "0.5", ObservedAt: start.Unix(), Simulated: true}},
+		Lists: []observe.List{{Source: "test/list", Parser: "p/1", Publication: 1, Digest: digest[:], ReadAt: start.Unix(), Simulated: true,
+			Records: []observe.Record{{Network: "cosmos:" + chainID, Address: listed, ID: "r", Category: "sanctioned"}}}},
+	}}))
+	defer sidecar.Close()
+	c.sidecar = sidecar.URL
+	var err error
+	c.halted, err = json.Marshal(upgradetypes.Plan{Name: "v2.24", Height: height})
+	require.NoError(t, err)
+	c.open()
+	defer func() { require.NoError(t, c.Close()) }()
+	require.Eventually(t, func() bool { return len(c.Observations().Latest().Quotes) == 1 }, 10*time.Second, 10*time.Millisecond)
+	c.block()
+
+	var last abci.ExtendedCommitInfo
+	apply := func(extended bool, txs ...[]byte) *abci.RequestFinalizeBlock {
+		t.Helper()
+		block, res, votes := c.decide(last, extended, txs...)
+		last = votes
+		for i := len(block.Txs) - len(txs); i < len(block.Txs); i++ {
+			require.Zero(t, res.TxResults[i].Code, res.TxResults[i].Log)
+		}
+		return block
+	}
+	send := func() []byte {
+		return c.sign(&banktypes.MsgSend{FromAddress: c.sender().String(), ToAddress: listed.String(),
+			Amount: sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 1))})
+	}
+	defaults := c.DefaultGenesis()
+	oracles := []string{voteexttypes.ModuleName, priceoracletypes.ModuleName, listoracletypes.ModuleName}
+	inactive := func() {
+		t.Helper()
+		if abciParams := c.GetConsensusParams(c.state()).Abci; abciParams != nil {
+			require.Zero(t, abciParams.VoteExtensionsEnableHeight)
+		}
+		state, err := c.GetModuleManager().ExportGenesisForModules(c.state(), c.GetAppCodec(), oracles)
+		require.NoError(t, err)
+		for _, name := range oracles {
+			require.JSONEq(t, string(defaults[name]), string(state[name]), name)
+		}
+	}
+	for range 3 {
+		tx := send()
+		require.Equal(t, [][]byte{tx}, apply(false, tx).Txs)
+		inactive()
+	}
+
+	authority := authtypes.NewModuleAddress(govtypes.ModuleName).String()
+	params := c.GetConsensusParams(c.state())
+	enable := c.LastBlockHeight() + 20
+	messages := []sdk.Msg{
+		&consensustypes.MsgUpdateParams{Authority: authority, Block: params.Block, Evidence: params.Evidence, Validator: params.Validator,
+			Abci: &tmproto.ABCIParams{VoteExtensionsEnableHeight: enable}},
+		&priceoracletypes.MsgSetFeed{Authority: authority, Feed: priceoracletypes.Feed{
+			Id: "luna-usd", Version: 1, Base: "LUNA", Quote: "USD", Decimals: 6, MinValue: math.OneInt(), MaxValue: math.NewInt(10_000_000),
+			MaxAgeSeconds: 3600, MaxAheadSeconds: 5, StaleAfterBlocks: 5, StaleAfterSeconds: 3600, ActivationHeight: enable, Source: "fixture", Simulated: true}},
+		&listoracletypes.MsgSetSource{Authority: authority, Source: listoracletypes.Source{
+			Id: "test/list", Version: 1, Parser: "p/1", Networks: []string{"cosmos:" + chainID}, StaleAfterBlocks: 20, ActivationHeight: enable,
+			Verdicts: []listoracletypes.CategoryVerdict{{Category: "sanctioned", Verdict: policytypes.Verdict_VERDICT_BLOCK}}, Simulated: true, MaxReadAgeSeconds: 3600}},
+	}
+	lists := listoracletypes.DefaultParams()
+	lists.LocalNetwork = "cosmos:" + chainID
+	messages = append(messages, &listoracletypes.MsgUpdateParams{Authority: authority, Params: lists})
+	// Nobody but governance can do it.
+	ctx, _ := c.state().CacheContext()
+	for _, msg := range []sdk.Msg{
+		&consensustypes.MsgUpdateParams{Authority: c.sender().String(), Block: params.Block, Evidence: params.Evidence, Validator: params.Validator,
+			Abci: &tmproto.ABCIParams{VoteExtensionsEnableHeight: enable}},
+		&priceoracletypes.MsgSetFeed{Authority: c.sender().String(), Feed: messages[1].(*priceoracletypes.MsgSetFeed).Feed},
+		&listoracletypes.MsgSetSource{Authority: c.sender().String(), Source: messages[2].(*listoracletypes.MsgSetSource).Source},
+	} {
+		_, err := c.MsgServiceRouter().Handler(msg)(ctx, msg)
+		require.Error(t, err, sdk.MsgTypeURL(msg))
+	}
+
+	proposal, err := govv1.NewMsgSubmitProposal(messages, sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 1_000)),
+		c.sender().String(), "", "Oracles", "Turn the oracles on", false)
+	require.NoError(t, err)
+	apply(false, c.sign(proposal))
+	inactive()
+	apply(false, c.sign(govv1.NewMsgVote(c.sender(), 1, govv1.OptionYes, "")))
+	inactive()
+	for c.LastBlockHeight() < enable-1 {
+		tx := send()
+		require.Equal(t, [][]byte{tx}, apply(false, tx).Txs)
+	}
+	passed, err := c.Keepers.GovKeeper.Proposals.Get(c.state(), 1)
+	require.NoError(t, err)
+	require.Equal(t, govv1.StatusPassed, passed.Status, passed.FailedReason)
+	require.Equal(t, enable, c.GetConsensusParams(c.state()).Abci.VoteExtensionsEnableHeight)
+
+	// The votes for the enable height are the first to carry anything, and the
+	// block after it the first to bring that in.
+	tx := send()
+	require.Equal(t, [][]byte{tx}, apply(true, tx).Txs)
+	_, state, err := c.Keepers.PriceOracleKeeper.Price(c.state(), "luna-usd")
+	require.NoError(t, err)
+	require.Equal(t, priceoracletypes.PriceState_PRICE_STATE_UNINITIALIZED, state)
+	tx = send()
+	block := apply(true, tx)
+	require.Len(t, block.Txs, 2)
+	require.True(t, voteexttypes.IsCommitted(block.Txs[0]))
+	require.Equal(t, tx, block.Txs[1])
+	price, state, err := c.Keepers.PriceOracleKeeper.Price(c.state(), "luna-usd")
+	require.NoError(t, err)
+	require.Equal(t, priceoracletypes.PriceState_PRICE_STATE_FRESH, state)
+	require.Equal(t, "500000", price.Value.String())
+	// A list is complete once validators have confirmed what was stored.
+	for range 3 {
+		apply(true, send())
+	}
+	finding, err := c.Keepers.PolicyKeeper.WalletFeeds().Lookup(c.state(), "test/list", listed.String())
+	require.NoError(t, err)
+	require.Equal(t, policytypes.Finding{Verdict: policytypes.Verdict_VERDICT_BLOCK, Fresh: true}, finding)
 }

@@ -10,7 +10,8 @@ option go_package = "github.com/terra-money/core/v2/x/voteext/types";
 // Query is the vote-extension query service. Every query is also a GET
 // request.
 service Query {
-  // Status answers from committed state.
+  // Status answers from committed state. The enable height is in the consensus
+  // parameters.
   rpc Status(QueryStatusRequest) returns (QueryStatusResponse) {
     option (google.api.http).get = "/pledge/voteext/v1/status";
   }
@@ -22,12 +23,9 @@ message QueryStatusRequest {}
 // QueryStatusResponse is the response of Query/Status.
 message QueryStatusResponse {
   Status status = 1 [(gogoproto.nullable) = false];
-  // enable_height is the first height whose precommits carry extensions. Zero
-  // means never.
-  int64 enable_height = 2;
-  uint32 envelope_version = 3;
-  uint32 max_extension_bytes = 4;
-  repeated SlotInfo slots = 5 [(gogoproto.nullable) = false];
+  uint32 envelope_version = 2;
+  uint32 max_extension_bytes = 3;
+  repeated SlotInfo slots = 4 [(gogoproto.nullable) = false];
 }
 
 // SlotInfo describes a slot this binary handles.

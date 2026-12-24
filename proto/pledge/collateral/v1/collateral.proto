@@ -12,7 +12,8 @@ enum Backend {
   BACKEND_UNSPECIFIED = 0;
   // BACKEND_ESCROW keeps funds in the module account.
   BACKEND_ESCROW = 1;
-  // BACKEND_HOLD leaves funds in the owner's account under a hold.
+  // BACKEND_HOLD leaves funds in the owner's account under a hold. Only the
+  // owner can deposit, and every denom has to be in Params.hold_denoms.
   BACKEND_HOLD = 2;
 }
 
@@ -145,4 +146,8 @@ message Params {
   uint32 max_list_length = 1;
   uint32 max_id_length = 2;
   uint32 max_page_size = 3;
+  // hold_denoms may be held in their owner's account. Taking one out stops new
+  // vaults and deposits, and what is held stays held and payable. List a denom
+  // only once every way to spend it was tested against a hold.
+  repeated string hold_denoms = 4;
 }

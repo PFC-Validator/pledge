@@ -14,8 +14,8 @@ import (
 )
 
 // InitGenesis restores the module's state. It refuses state that disagrees
-// with itself, with the escrow account's balance or with the handlers this
-// binary has. x/bank must have started first.
+// with itself, with the balances that back the vaults or with the handlers
+// this binary has. x/bank must have started first.
 func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 	if err := g.Validate(); err != nil {
 		return err
@@ -30,7 +30,16 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 			}
 		}
 		for _, l := range g.Ledgers {
-			if err := k.importLedger(ctx, l); err != nil {
+			vault, err := k.GetVault(ctx, l.Vault)
+			if err != nil {
+				return err
+			}
+			if vault.Backend == types.Backend_BACKEND_HOLD {
+				err = k.importHeld(ctx, vault, l)
+			} else {
+				err = k.importLedger(ctx, l)
+			}
+			if err != nil {
 				return err
 			}
 		}
@@ -129,8 +138,18 @@ func (k *Keeper) checkInvariant(ctx sdk.Context) error {
 	if err := g.Validate(); err != nil {
 		return err
 	}
+	if err := k.checkHolds(ctx, g); err != nil {
+		return err
+	}
+	inAccount := make(map[string]bool)
+	for _, v := range g.Vaults {
+		inAccount[v.Id] = v.Backend == types.Backend_BACKEND_HOLD
+	}
 	credited := make(map[string]sdkmath.Int)
 	for _, l := range g.Ledgers {
+		if inAccount[l.Vault] {
+			continue
+		}
 		if sum, ok := credited[l.Denom]; ok {
 			credited[l.Denom] = sum.Add(l.Credited)
 		} else {

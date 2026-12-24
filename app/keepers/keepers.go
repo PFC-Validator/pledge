@@ -109,13 +109,18 @@ import (
 	liquidstakingkeeper "github.com/terra-money/core/v2/x/liquidstaking/keeper"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
+	agentskeeper "github.com/terra-money/core/v2/x/agents/keeper"
 	attestationkeeper "github.com/terra-money/core/v2/x/attestation/keeper"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
+	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
+	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
+	priceoraclekeeper "github.com/terra-money/core/v2/x/priceoracle/keeper"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
+	voteextkeeper "github.com/terra-money/core/v2/x/voteext/keeper"
 
 	terraappconfig "github.com/terra-money/core/v2/app/config"
 	"github.com/terra-money/core/v2/app/recoverylock"
@@ -193,6 +198,11 @@ type TerraAppKeepers struct {
 	FeeShareKeeper        feesharekeeper.Keeper
 	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
 	PolicyKeeper          *policykeeper.Keeper
+	OperationalRiskKeeper *operationalriskkeeper.Keeper
+	VoteExtKeeper         *voteextkeeper.Keeper
+	PriceOracleKeeper     *priceoraclekeeper.Keeper
+	ListOracleKeeper      *listoraclekeeper.Keeper
+	AgentsKeeper          *agentskeeper.Keeper
 	AttestationKeeper     *attestationkeeper.Keeper
 	IntentsKeeper         *intentskeeper.Keeper
 	CollateralKeeper      *collateralkeeper.Keeper

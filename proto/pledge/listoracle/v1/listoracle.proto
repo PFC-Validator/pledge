@@ -1,0 +1,174 @@
+syntax = "proto3";
+package pledge.listoracle.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/policy/v1/policy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/listoracle/types";
+
+// Source is the configuration of one published wallet list. Its ID is also
+// the x/policy feed ID, "namespace/name".
+message Source {
+  string id = 1;
+  // version starts at 1 and rises by one with every change. A change ends the
+  // source's completeness until validators confirm it under the new version.
+  uint64 version = 2;
+  // parser names the format and version that validators must run, such as
+  // "ofac-sdn-xml/1".
+  string parser = 3;
+  // networks are the only networks the source answers for, as CAIP-2 IDs.
+  repeated string networks = 4;
+  // verdicts say what each category means to x/policy. A category without an
+  // entry means review.
+  repeated CategoryVerdict verdicts = 5 [(gogoproto.nullable) = false];
+  // The source is stale this many blocks after validators last confirmed that
+  // the stored list is complete.
+  uint32 stale_after_blocks = 6;
+  // activation_height is the first height whose precommits count. Zero turns
+  // the source off.
+  int64 activation_height = 7;
+  // simulated allows fixture data.
+  bool simulated = 8;
+  // shadow keeps the source from ever satisfying x/policy. Its matches still
+  // count against a payment.
+  bool shadow = 9;
+  // A validator reports only what it read from the publisher less than this
+  // many seconds before the block.
+  uint32 max_read_age_seconds = 10;
+}
+
+// CategoryVerdict maps one category.
+message CategoryVerdict {
+  string category = 1;
+  pledge.policy.v1.Verdict verdict = 2;
+}
+
+// Operation is what a change does to a membership.
+enum Operation {
+  OPERATION_UNSPECIFIED = 0;
+  // OPERATION_ADD adds the membership or replaces its category.
+  OPERATION_ADD = 1;
+  OPERATION_REMOVE = 2;
+}
+
+// WalletSlot is the list module's part of a vote extension.
+message WalletSlot {
+  // reports are in ascending order of source without repeats.
+  repeated SourceReport reports = 1 [(gogoproto.nullable) = false];
+}
+
+// SourceReport is what one validator read from one complete publication.
+message SourceReport {
+  string source = 1;
+  uint64 version = 2;
+  // publication orders the source's publications. It comes from the published
+  // file, so every validator derives the same number.
+  uint64 publication = 3;
+  // evidence is the SHA-256 of the published file.
+  bytes evidence = 4;
+  // changes are the first differences between the publication and the stored
+  // list, in ascending order of network, address and record.
+  repeated Change changes = 5 [(gogoproto.nullable) = false];
+  // complete says that there are no differences. confirmed_index then names
+  // the stored list that was compared.
+  bool complete = 6;
+  uint64 confirmed_index = 7;
+}
+
+// Change is one difference.
+message Change {
+  string network = 1;
+  bytes address = 2;
+  // record is the source's own ID of the supporting record.
+  string record = 3;
+  string category = 4;
+  Operation operation = 5;
+}
+
+// ChangeVote is what validators agree on when they report a change. Its
+// SHA-256, after the domain "pledge.listoracle.v1.ChangeVote" and a zero byte,
+// is the change's stored digest.
+message ChangeVote {
+  uint32 schema = 1;
+  string chain_id = 2;
+  int64 height = 3;
+  string source = 4;
+  uint64 version = 5;
+  uint64 publication = 6;
+  bytes evidence = 7;
+  Change change = 8 [(gogoproto.nullable) = false];
+}
+
+// Membership is one accepted change. The latest one for a source, network,
+// address and record is its current state, and a removal stays as the record
+// that the wallet was listed.
+message Membership {
+  string source = 1;
+  string network = 2;
+  bytes address = 3;
+  string record = 4;
+  string category = 5;
+  // listed is false after a removal.
+  bool listed = 6;
+  uint64 version = 7;
+  uint64 publication = 8;
+  bytes evidence = 9;
+  bytes vote_digest = 10;
+  int64 signed_height = 11;
+  int64 applied_height = 12;
+  int64 power = 13;
+  int64 total_power = 14;
+}
+
+// Checkpoint records that validators found the stored list equal to a complete
+// publication.
+message Checkpoint {
+  string source = 1;
+  uint64 version = 2;
+  uint64 publication = 3;
+  bytes evidence = 4;
+  // index is the stored list that was confirmed, and listed its size.
+  uint64 index = 5;
+  uint64 listed = 6;
+  int64 signed_height = 7;
+  int64 applied_height = 8;
+  int64 power = 9;
+  int64 total_power = 10;
+}
+
+// SourceIndex counts what is stored for a source.
+message SourceIndex {
+  string source = 1;
+  // index rises by one with every accepted change.
+  uint64 index = 2;
+  uint64 listed = 3;
+}
+
+// Coverage tells how far an answer without a match can be relied on.
+enum Coverage {
+  COVERAGE_UNSPECIFIED = 0;
+  // COVERAGE_UNSUPPORTED means that the source does not cover the network.
+  COVERAGE_UNSUPPORTED = 1;
+  // COVERAGE_PARTIAL means that the list was never confirmed as complete under
+  // the source's current version.
+  COVERAGE_PARTIAL = 2;
+  // COVERAGE_STALE means that the last confirmation is too old.
+  COVERAGE_STALE = 3;
+  // COVERAGE_COMPLETE means that the list was confirmed recently.
+  COVERAGE_COMPLETE = 4;
+}
+
+// Params are the module's limits.
+message Params {
+  // local_network is this chain's network ID. x/policy asks about wallets on
+  // it. Empty means that no source can answer x/policy.
+  string local_network = 1;
+  // max_changes bounds the changes one validator reports for one source.
+  uint32 max_changes = 2;
+  // max_listed bounds the wallets listed by one source.
+  uint32 max_listed = 3;
+  // history_blocks is how long a checkpoint stays queryable after a newer one
+  // replaced it. Memberships are kept for ever.
+  uint64 history_blocks = 4;
+  uint32 max_page_size = 5;
+}

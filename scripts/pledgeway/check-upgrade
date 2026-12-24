@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
-"""Vote a v2.23 chain up to v2.24, vote in PFC's servicing fee, and run the
-invoice demo on the result.
+"""Vote a v2.23 chain up to v2.24, vote in PFC's servicing fee, run the invoice
+demo and turn the oracles on.
 
   check-upgrade OLD_TERRAD NEW_TERRAD
 
 The same bank payment is sent before and after. It must cost the same gas and
-move the same coins, because the new modules are none of its business.
+move the same coins, because the new modules are none of its business. A
+governance vote must also last as many blocks as before. The upgrade leaves
+the oracles off, and a later vote starts them on observerd's made-up price.
 """
 import argparse
 import json
@@ -21,7 +23,9 @@ parser.add_argument("new", type=Path)
 options = parser.parse_args()
 old, new = options.old.resolve(), options.new.resolve()
 here = Path(__file__).resolve().parent
-modules = ["attestation", "collateral", "intents", "obligations", "policy", "topics"]
+modules = ["agents", "attestation", "collateral", "intents", "listoracle", "obligations", "operationalrisk", "policy",
+           "priceoracle", "topics", "voteext"]
+governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
 
 
 def run(*argv):
@@ -66,13 +70,31 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
     def height():
         return int(json.loads(run(old, "status", "--node", rpc))["sync_info"]["latest_block_height"])
 
-    def vote(binary, number, title, summary, message):
+    def propose(binary, number, title, messages):
         proposal = Path(directory) / f"proposal-{number}.json"
-        proposal.write_text(json.dumps(dict(
-            title=title, summary=summary, metadata="", deposit="10000000uluna", expedited=False,
-            messages=[dict(message, authority="terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n")])))
+        proposal.write_text(json.dumps(dict(title=title, summary=title, metadata="", deposit="10000000uluna",
+                                            expedited=False, messages=messages)))
         send(binary, "gov", "submit-proposal", proposal)
-        send(binary, "gov", "vote", str(number), "yes")
+        send(binary, "gov", "vote", number, "yes")
+
+    def blocks_in_vote(binary, number):
+        """How many blocks have a time inside the proposal's voting period."""
+        def closed():
+            found = query(binary, "gov", "proposal", number)["proposal"]
+            return found["status"] == "PROPOSAL_STATUS_PASSED" and found
+        vote = wait(closed)
+        first, last = (vote[f"voting_{edge}_time"][:19] for edge in ("start", "end"))
+        count, top = 0, height()
+        while top > 0:
+            with urlopen(f"{node['rpc']}/blockchain?minHeight=1&maxHeight={top}") as response:
+                times = [meta["header"]["time"][:19] for meta in json.load(response)["result"]["block_metas"]]
+            count += sum(first <= t < last for t in times)
+            if times[-1] < first:
+                break
+            top -= len(times)
+        return count
+
+    observerd = None
 
     def obligations_params():
         with urlopen(node["rest"] + "/pledge/obligations/v1/params", timeout=5) as response:
@@ -89,11 +111,21 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
         assert not set(modules) & set(versions)
 
         plan = height() + 60
-        vote(old, 1, "v2.24", "Add the invoice modules",
-             {"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade",
-              "plan": dict(name="v2.24", height=str(plan), info="rehearsal")})
+        propose(old, "1", "Add the invoice modules", [
+            {"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": governance,
+             "plan": dict(name="v2.24", height=str(plan), info="rehearsal")}])
+        pace = blocks_in_vote(old, "1")
         wait((home / "data/upgrade-info.json").exists)
         localnet("stop")
+        socket = f"unix://{directory}/observerd.sock"
+        with (home / "config/app.toml").open("a") as file:
+            file.write(f'\n[observations]\nsidecar = "{socket}"\n')
+        prices, config = Path(directory) / "prices.json", Path(directory) / "observerd.json"
+        prices.write_text(json.dumps(dict(quotes=[dict(base="LUNA", quote="USD", price="0.5", observed_at="now")])))
+        config.write_text(json.dumps(dict(listen=socket, interval_seconds=1,
+                                          prices=[dict(source="fixture/1", file=str(prices))])))
+        subprocess.run(["go", "build", "-o", Path(directory) / "observerd", "./cmd/observerd"], cwd=here.parents[1], check=True)
+        observerd = subprocess.Popen([Path(directory) / "observerd", "-config", config], stderr=subprocess.DEVNULL)
         localnet("start", "--binary", new)
 
         assert int(query(new, "upgrade", "applied", "v2.24")["height"]) == plan
@@ -109,8 +141,8 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
         params = obligations_params()
         assert params["servicing_fee_bps"] == 0 and params["servicing_fee_recipient"] == ""
         params.update(servicing_fee_bps=10, servicing_fee_recipient=node["accounts"]["pfc"])
-        vote(new, 2, "Servicing fee", "Pay PFC 0.10% of what is collected on new invoices",
-             {"@type": "/pledge.obligations.v1.MsgUpdateParams", "params": params})
+        propose(new, "2", "Pay PFC 0.10% of what is collected on new invoices", [
+            {"@type": "/pledge.obligations.v1.MsgUpdateParams", "authority": governance, "params": params}])
         wait(lambda: obligations_params() == params)
 
         demo = subprocess.run(["go", "run", "./scripts/pledgeway/demo", "--home", home, "--out", Path(directory) / "evidence.json"],
@@ -119,6 +151,34 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
         print(f"upgraded at height {plan}; the same payment used {again['gas_used']} gas before and after")
         print("the servicing fee of 10 basis points was voted in")
         print(demo.stdout.strip().splitlines()[-1])
+
+        # The oracles are installed and off, although the sidecar already runs.
+        params = query(new, "consensus", "params")["params"]
+        assert params.get("abci", {}).get("vote_extensions_enable_height", "0") == "0"
+        status = query(new, "voteext", "status")["status"]
+        assert status.get("absent_blocks", "0") == "0" and not status.get("last", {}).get("bytes"), status
+        enable = height() + 60
+        propose(new, "3", "Turn the oracles on", [
+            {"@type": "/cosmos.consensus.v1.MsgUpdateParams", "authority": governance, "block": params["block"],
+             "evidence": params["evidence"], "validator": params["validator"],
+             "abci": dict(vote_extensions_enable_height=str(enable))},
+            {"@type": "/pledge.priceoracle.v1.MsgSetFeed", "authority": governance, "feed": dict(
+                id="luna-usd", version="1", base="LUNA", quote="USD", decimals=6, min_value="1", max_value="10000000",
+                max_age_seconds=60, max_ahead_seconds=5, stale_after_blocks=20, stale_after_seconds=60,
+                activation_height=str(enable), source="fixture/1", simulated=True)}])
+        paces = pace, blocks_in_vote(new, "3")
+        assert abs(paces[0] - paces[1]) <= 0.1 * paces[0], paces
+        print(f"a vote of ten seconds took {paces[0]} blocks before and {paces[1]} after")
+        wait(lambda: height() > enable + 5)
+        price = query(new, "priceoracle", "get-price", "--feed", "luna-usd")
+        assert price["price"]["value"] == "500000" and price["state"] == "PRICE_STATE_FRESH", price
+        last = send(new, *pay)
+        assert last["gas_used"] == before["gas_used"], (before["gas_used"], last["gas_used"])
+        assert query(new, "voteext", "status")["status"]["last"]["verified"] == 1
+        print(f"the oracles were off until governance started them at height {enable}")
     finally:
+        if observerd:
+            observerd.terminate()
+            observerd.wait()
         if home.exists():
             localnet("stop")

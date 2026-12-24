@@ -70,7 +70,14 @@ func (v Vault) Validate(limits Params) error {
 	switch v.Backend {
 	case Backend_BACKEND_ESCROW:
 	case Backend_BACKEND_HOLD:
-		return errorsmod.Wrap(pledgeway.ErrNotAllowed, "the hold backend is not enabled")
+		for _, denom := range v.Denoms {
+			if !slices.Contains(limits.HoldDenoms, denom) {
+				return errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the hold backend is not enabled for %.80q", denom)
+			}
+		}
+		if len(v.Funders) > 0 {
+			return invalid("vault %s holds funds in its owner's account, so nobody else can fund it", v.Id)
+		}
 	default:
 		return invalid("vault %s has no known backend", v.Id)
 	}

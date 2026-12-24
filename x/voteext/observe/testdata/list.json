@@ -1,0 +1,30 @@
+{
+  "publication": 7,
+  "count": 4,
+  "records": [
+    {
+      "network": "eip155:1",
+      "address": "0x1111111111111111111111111111111111111111",
+      "id": "case-1",
+      "category": "sanctioned"
+    },
+    {
+      "network": "eip155:1",
+      "address": "0xabababababababababababababababababababab",
+      "id": "case-2",
+      "category": "watch"
+    },
+    {
+      "network": "eip155:137",
+      "address": "0x1111111111111111111111111111111111111111",
+      "id": "case-1",
+      "category": "sanctioned"
+    },
+    {
+      "network": "solana:mainnet",
+      "address": "unread",
+      "id": "case-3",
+      "category": "watch"
+    }
+  ]
+}

@@ -1,5 +1,5 @@
-// Package v2_24 installs the six Pledgeway modules. A chain must have run
-// v2.23 with its own binary first: that plan does not add these stores.
+// Package v2_24 installs the Pledgeway modules. A chain must have run v2.23
+// with its own binary first: that plan does not add these stores.
 package v2_24
 
 import (
@@ -16,7 +16,9 @@ import (
 )
 
 // CreateUpgradeHandler starts the new modules from their default genesis and
-// changes no existing state.
+// changes no existing state. The oracles stay off: they have no feeds or
+// sources, and the consensus parameters ask for no vote extensions. Governance
+// turns them on later.
 func CreateUpgradeHandler(
 	mm *module.Manager,
 	cfg module.Configurator,

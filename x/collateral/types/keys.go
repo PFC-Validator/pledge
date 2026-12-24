@@ -41,6 +41,7 @@ var (
 	ReceiptsKey          = collections.NewPrefix(8)
 	OperationsKey        = collections.NewPrefix(9)
 	EscrowTotalsKey      = collections.NewPrefix(10)
+	HoldsKey             = collections.NewPrefix(11)
 )
 
 // Event types and attributes.

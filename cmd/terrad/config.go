@@ -11,7 +11,26 @@ type TerraAppConfig struct {
 	serverconfig.Config
 
 	WASMConfig wasmtypes.NodeConfig `mapstructure:"wasm"`
+
+	Observations ObservationsConfig `mapstructure:"observations"`
 }
+
+// ObservationsConfig says where a validator reads what it reports in its vote
+// extensions.
+type ObservationsConfig struct {
+	Sidecar string `mapstructure:"sidecar"`
+}
+
+const observationsTemplate = `
+###############################################################################
+###                        Observations                                     ###
+###############################################################################
+
+[observations]
+# Address of observerd on this machine, as "unix:///run/observerd.sock" or
+# "http://127.0.0.1:PORT". Without it this validator reports no prices or lists.
+sidecar = "{{ .Observations.Sidecar }}"
+`
 
 // initAppConfig helps to override default appConfig template and configs.
 // return "", nil if no custom configuration is required for the application.
@@ -41,7 +60,7 @@ func initAppConfig() (string, interface{}) {
 		WASMConfig: wasmtypes.DefaultNodeConfig(),
 	}
 
-	terraAppTemplate := serverconfig.DefaultConfigTemplate + wasmtypes.DefaultConfigTemplate()
+	terraAppTemplate := serverconfig.DefaultConfigTemplate + wasmtypes.DefaultConfigTemplate() + observationsTemplate
 
 	return terraAppTemplate, terraAppConfig
 }

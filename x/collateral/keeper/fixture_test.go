@@ -21,6 +21,7 @@ import (
 	"github.com/terra-money/core/v2/x/collateral/keeper"
 	"github.com/terra-money/core/v2/x/collateral/types"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
+	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
@@ -56,6 +57,13 @@ func coin(v int64) sdk.Coin { return sdk.NewInt64Coin(usd, v) }
 
 // fakeBank keeps balances in a store of its own, so that a cached context
 // discards them as it does the real bank's.
+// openRisk has no registered scopes.
+type openRisk struct{ expected.OperationalRisk }
+
+func (openRisk) AuthorizeAndConsume(sdk.Context, operationalrisktypes.Request) (operationalrisktypes.Operation, bool, error) {
+	return operationalrisktypes.Operation{}, false, nil
+}
+
 type fakeBank struct {
 	balances collections.Map[collections.Pair[string, string], sdkmath.Int]
 
@@ -232,7 +240,7 @@ func bare(t *testing.T) *fixture {
 	f.bank = newFakeBank(runtime.NewKVStoreService(keys["bank"]))
 	f.policy = newFakePolicy(runtime.NewKVStoreService(keys["policy"]))
 	cdc := codectestutil.CodecOptions{}.NewCodec()
-	f.k = keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[types.StoreKey]), f.bank, f.policy, gov)
+	f.k = keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[types.StoreKey]), f.bank, f.policy, openRisk{}, gov)
 	f.k.RegisterHandler(expected.HandlerFund, f.guard)
 	f.msg, f.query = keeper.NewMsgServerImpl(f.k), keeper.NewQueryServerImpl(f.k)
 	return f

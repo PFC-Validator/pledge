@@ -1,0 +1,34 @@
+<?xml version="1.0" standalone="yes"?>
+<!-- SYNTHETIC TEST DATA in the shape of sdn.xml. OFAC did not publish it. Every name and address is made up. -->
+<sdnList xmlns="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/XML">
+  <publshInformation>
+    <Publish_Date>11/05/2026</Publish_Date>
+    <Record_Count>3</Record_Count>
+  </publshInformation>
+  <sdnEntry>
+    <uid>900001</uid>
+    <lastName>SYNTHETIC ENTRY 900001</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>TEST</program></programList>
+    <idList>
+      <id><uid>9000010</uid><idType>Digital Currency Address - ETH</idType><idNumber>0x2222222222222222222222222222222222222222</idNumber></id>
+      <id><uid>9000011</uid><idType>Passport</idType><idNumber>X0000000</idNumber></id>
+    </idList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>900002</uid>
+    <lastName>SYNTHETIC ENTRY 900002</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>TEST</program></programList>
+  </sdnEntry>
+  <sdnEntry>
+    <uid>900003</uid>
+    <lastName>SYNTHETIC ENTRY 900003</lastName>
+    <sdnType>Entity</sdnType>
+    <programList><program>TEST</program></programList>
+    <idList>
+      <id><uid>9000030</uid><idType>Digital Currency Address - ETH</idType><idNumber>0xCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCdCd</idNumber></id>
+      <id><uid>9000031</uid><idType>Digital Currency Address - XBT</idType><idNumber>synthetic-not-an-address</idNumber></id>
+    </idList>
+  </sdnEntry>
+</sdnList>

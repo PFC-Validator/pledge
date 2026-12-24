@@ -5,7 +5,10 @@ import (
 
 	"github.com/terra-money/core/v2/app/keepers"
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
+	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 )
 
 // pledgewayCommands gives the modules of v2.24 their commands. They bring no
@@ -18,7 +21,14 @@ func pledgewayCommands() map[string]*autocliv1.ModuleOptions {
 			Query: &autocliv1.ServiceCommandDescriptor{Service: "pledge." + name + ".v1.Query"},
 		}
 	}
-	// Two fields share a name with a flag that every command has.
+	// x/voteext has no messages.
+	options[voteexttypes.ModuleName].Tx = nil
+	// These fields share a name with a flag that every command has.
+	for module, method := range map[string]string{priceoracletypes.ModuleName: "GetPrice", listoracletypes.ModuleName: "LookupWallet"} {
+		options[module].Query.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
+			RpcMethod: method, FlagOptions: map[string]*autocliv1.FlagOptions{"height": {Name: "at-height"}},
+		}}
+	}
 	options[attestationtypes.ModuleName].Query.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
 		RpcMethod: "VerifyAt", FlagOptions: map[string]*autocliv1.FlagOptions{"height": {Name: "at-height"}},
 	}}

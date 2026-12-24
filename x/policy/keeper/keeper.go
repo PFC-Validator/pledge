@@ -78,6 +78,10 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, authority 
 // SetWalletFeeds replaces where wallets are looked up.
 func (k *Keeper) SetWalletFeeds(feeds types.WalletFeeds) { k.feeds = feeds }
 
+// WalletFeeds returns what looks wallets up now, so that a replacement can
+// fall back to it.
+func (k *Keeper) WalletFeeds() types.WalletFeeds { return k.feeds }
+
 // NamespaceOwner returns the owner, or pledgeway.ErrNotFound.
 func (k *Keeper) NamespaceOwner(ctx sdk.Context, namespace string) (sdk.AccAddress, error) {
 	n, err := k.namespace(ctx, namespace)

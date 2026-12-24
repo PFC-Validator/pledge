@@ -24,6 +24,16 @@ const (
 	DeliveryDomain     = "pledge.payments.x402.v1.Delivery"
 )
 
+// RouteDomain is for the commitment to a route request's terms. A CCTP burn
+// carries it as its hook data.
+const RouteDomain = "pledge.routes.v1.Terms"
+
+// Domains of x/dispatch's hashes: a call's ID and the hash of its receipt.
+const (
+	DispatchCallDomain    = "pledge.dispatch.v1.CallTerms"
+	DispatchReceiptDomain = "pledge.dispatch.v1.Receipt"
+)
+
 // Domains of the commitments x/operationalrisk stores. Nobody signs these.
 const (
 	RiskVersionDomain     = "pledge.operationalrisk.v1.VersionBinding"
@@ -43,6 +53,54 @@ const (
 	RandomnessSeedDomain         = "pledge.randomness.v1.Seed"
 	RandomnessSampleDomain       = "pledge.randomness.v1.Sample"
 )
+
+// Domains of the digests x/fees stores. Nobody signs these.
+const (
+	FeeChargeDomain = "pledge.fees.v1.Charge"
+	FeeCloseDomain  = "pledge.fees.v1.Close"
+)
+
+// BatchResultDomain is for the digest of a matched batch. Nobody signs it: a
+// solver names it to settle only the result it computed.
+const BatchResultDomain = "pledge.marketexecution.v1.BatchResult"
+
+// AssetDomain is for the digest of an asset's description. A signed payload
+// carries it to mean exactly that asset.
+const AssetDomain = "pledge.marketdata.v1.Asset"
+
+// Domains of the commitments that x/marketrisk and x/poolguard store. An
+// authority's approval names a config, an event or a guard.
+const (
+	MarketConfigDomain   = "pledge.marketrisk.v1.ConfigBinding"
+	MarketEventDomain    = "pledge.marketrisk.v1.EventBinding"
+	MarketSnapshotDomain = "pledge.marketrisk.v1.SnapshotBinding"
+	PoolGuardDomain      = "pledge.poolguard.v1.GuardBinding"
+	PoolStateDomain      = "pledge.poolguard.v1.StateBinding"
+)
+
+// Domains of x/marketprivacy. The first two are for hashes. Accounts sign the
+// others, which are for messages between the parties of a private quote and
+// never reach the chain.
+const (
+	SealedOrderDomain = "pledge.marketprivacy.v1.SealedOrder"
+	SetLinkDomain     = "pledge.marketprivacy.v1.SetLink"
+	RfqKeyCardDomain  = "pledge.marketprivacy.v1.RfqKeyCard"
+	RfqMessageDomain  = "pledge.marketprivacy.v1.RfqMessage"
+	RfqPollDomain     = "pledge.marketprivacy.v1.RfqPoll"
+)
+
+// Domains of the order gateway. A matcher signs the first, and a gateway signs
+// receipts and heads. LogEntry is for hashes.
+const (
+	OrderSettleDomain  = "pledge.ordergateway.v1.SettleTerms"
+	OrderReceiptDomain = "pledge.ordergateway.v1.Receipt"
+	OrderHeadDomain    = "pledge.ordergateway.v1.Head"
+	OrderLogDomain     = "pledge.ordergateway.v1.LogEntry"
+)
+
+// PerpetualMarketDomain is for the commitment to a perpetual market's rules,
+// which governance and the risk authority name in their approvals.
+const PerpetualMarketDomain = "pledge.perpetuals.v1.MarketBinding"
 
 func hash(b []byte) []byte { h := sha256.Sum256(b); return h[:] }
 

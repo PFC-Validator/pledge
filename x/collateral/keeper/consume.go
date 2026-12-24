@@ -79,6 +79,9 @@ func (k *Keeper) consume(ctx sdk.Context, req expected.ConsumeRequest) (types.Co
 	if err := requireGrant(vault, req.Principal, decision); err != nil {
 		return fail(err)
 	}
+	if err := k.chargeRisk(ctx, vault.Id, expected.ActionConsume, types.ModuleName+"/"+types.PaymentID(r.Id, req.Operation), sdk.NewCoin(r.Denom, req.Amount), req.Beneficiary); err != nil {
+		return fail(err)
+	}
 
 	// Everything is written before the send, because a denom's send hook can
 	// call back into this module.

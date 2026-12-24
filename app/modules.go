@@ -82,18 +82,28 @@ import (
 	"github.com/terra-money/core/v2/x/liquidstaking"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
+	"github.com/terra-money/core/v2/x/agents"
+	agentstypes "github.com/terra-money/core/v2/x/agents/types"
 	"github.com/terra-money/core/v2/x/attestation"
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	"github.com/terra-money/core/v2/x/collateral"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	"github.com/terra-money/core/v2/x/intents"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
+	"github.com/terra-money/core/v2/x/listoracle"
+	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	"github.com/terra-money/core/v2/x/obligations"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
+	"github.com/terra-money/core/v2/x/operationalrisk"
+	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
 	"github.com/terra-money/core/v2/x/policy"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	"github.com/terra-money/core/v2/x/priceoracle"
+	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
 	"github.com/terra-money/core/v2/x/topics"
 	topicstypes "github.com/terra-money/core/v2/x/topics/types"
+	"github.com/terra-money/core/v2/x/voteext"
+	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 
 	ibcexported "github.com/cosmos/ibc-go/v11/modules/core/exported"
 	terrappsparams "github.com/terra-money/core/v2/app/params"
@@ -138,7 +148,12 @@ var ModuleBasics = module.NewBasicManager(
 	feeshare.AppModuleBasic{},
 	liquidstaking.AppModuleBasic{},
 	policy.AppModuleBasic{},
+	operationalrisk.AppModuleBasic{},
+	voteext.AppModuleBasic{},
+	priceoracle.AppModuleBasic{},
+	listoracle.AppModuleBasic{},
 	attestation.AppModuleBasic{},
+	agents.AppModuleBasic{},
 	intents.AppModuleBasic{},
 	collateral.AppModuleBasic{},
 	obligations.AppModuleBasic{},
@@ -186,7 +201,12 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		feeshare.NewAppModule(app.Keepers.FeeShareKeeper, app.Keepers.AccountKeeper),
 		liquidstaking.NewAppModule(app.Keepers.LiquidStakingKeeper),
 		policy.NewAppModule(app.Keepers.PolicyKeeper),
+		operationalrisk.NewAppModule(app.Keepers.OperationalRiskKeeper),
+		voteext.NewAppModule(app.Keepers.VoteExtKeeper),
+		priceoracle.NewAppModule(app.Keepers.PriceOracleKeeper),
+		listoracle.NewAppModule(app.Keepers.ListOracleKeeper),
 		attestation.NewAppModule(app.Keepers.AttestationKeeper),
+		agents.NewAppModule(app.Keepers.AgentsKeeper),
 		intents.NewAppModule(app.Keepers.IntentsKeeper),
 		collateral.NewAppModule(app.Keepers.CollateralKeeper),
 		obligations.NewAppModule(app.Keepers.ObligationsKeeper),
@@ -232,12 +252,18 @@ var initGenesisOrder = []string{
 	alliancetypes.ModuleName,
 	feesharetypes.ModuleName,
 	liquidstakingtypes.ModuleName,
+	// The oracles read no other module, and x/policy may ask the lists.
+	voteexttypes.ModuleName,
+	priceoracletypes.ModuleName,
+	listoracletypes.ModuleName,
 	// Attestation refuses an issuer whose namespace x/policy does not know.
 	// The rest follow what they refer to: an obligation names attestations
-	// and intents, and a queued command an intent.
+	// and intents, a delegation its intent, and a queued command an intent.
 	policytypes.ModuleName,
+	operationalrisktypes.ModuleName,
 	attestationtypes.ModuleName,
 	intentstypes.ModuleName,
+	agentstypes.ModuleName,
 	obligationstypes.ModuleName,
 	topicstypes.ModuleName,
 	consensusparamtypes.ModuleName,
@@ -281,6 +307,9 @@ var beginBlockersOrder = []string{
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
+	// It records trips, so it must come before any module that pays out of a
+	// registered scope in its begin or end block. None does yet.
+	operationalrisktypes.ModuleName,
 }
 
 var endBlockerOrder = []string{

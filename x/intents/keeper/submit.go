@@ -20,8 +20,19 @@ func (k *Keeper) Submit(ctx sdk.Context, msg *types.MsgSubmitIntent) (id string,
 	if _, err := pledgeway.Address("submitter", msg.Submitter); err != nil {
 		return "", false, err
 	}
-	doc := msg.Doc
-	signingBytes, id, err := doc.SigningBytes()
+	signingBytes, _, err := msg.Doc.SigningBytes()
+	if err != nil {
+		return "", false, err
+	}
+	return k.SubmitAuthorized(ctx, msg.Doc, func(sdk.Context, string) error { return authenticate(msg, signingBytes) })
+}
+
+// SubmitAuthorized is Submit for a module that has another proof than the
+// principal's signature, such as a mandate. authorize is called once the
+// terms and the nonce are found valid, and not for terms that were already
+// accepted. The caller discards its own writes when an error is returned.
+func (k *Keeper) SubmitAuthorized(ctx sdk.Context, doc types.IntentDoc, authorize func(ctx sdk.Context, id string) error) (id string, existing bool, err error) {
+	_, id, err = doc.SigningBytes()
 	if err != nil {
 		return "", false, err
 	}
@@ -45,7 +56,7 @@ func (k *Keeper) Submit(ctx sdk.Context, msg *types.MsgSubmitIntent) (id string,
 	if doc.ChainId != ctx.ChainID() {
 		return "", false, errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the intent is for chain %.80q", doc.ChainId)
 	}
-	if err := authenticate(msg, signingBytes); err != nil {
+	if err := authorize(ctx, id); err != nil {
 		return "", false, err
 	}
 	if doc.Deadline.Reached(ctx) {

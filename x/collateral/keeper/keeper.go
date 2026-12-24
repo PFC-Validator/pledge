@@ -14,6 +14,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/terra-money/core/v2/x/collateral/types"
+	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
@@ -25,8 +26,10 @@ type pairKey = collections.Pair[string, string]
 type Keeper struct {
 	authority string
 	policy    expected.Policy
+	risk      expected.OperationalRisk
 	custody   custody
 	escrow    escrow
+	hold      hold
 	guards    map[string]expected.ReleaseGuard
 
 	Schema       collections.Schema
@@ -51,12 +54,13 @@ var (
 
 // NewKeeper wires the keeper. Guarantees are enabled from the start. Other
 // handlers need RegisterHandler.
-func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expected.Bank, policy expected.Policy, authority string) *Keeper {
+func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expected.Bank, policy expected.Policy, risk expected.OperationalRisk, authority string) *Keeper {
 	sb := collections.NewSchemaBuilder(store)
 	pairs := collections.PairKeyCodec(collections.StringKey, collections.StringKey)
 	k := &Keeper{
 		authority:         authority,
 		policy:            policy,
+		risk:              risk,
 		guards:            make(map[string]expected.ReleaseGuard),
 		Params:            collections.NewItem(sb, types.ParamsKey, "params", codec.CollValue[types.Params](cdc)),
 		Vaults:            collections.NewMap(sb, types.VaultsKey, "vaults", collections.StringKey, codec.CollValue[types.Vault](cdc)),
@@ -69,7 +73,8 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expec
 		Operations:        pledgeway.NewOperations(sb, types.OperationsKey, cdc),
 	}
 	k.escrow = newEscrow(sb, bank)
-	k.custody = k.escrow
+	k.hold = newHold(sb, bank, k.Params)
+	k.custody = backends{k.escrow, k.hold}
 	schema, err := sb.Build()
 	if err != nil {
 		panic(err)
@@ -90,6 +95,20 @@ func (k *Keeper) RegisterHandler(name string, guard expected.ReleaseGuard) {
 		panic("collateral: handler " + name + " is registered twice")
 	}
 	k.guards[name] = guard
+}
+
+// chargeRisk asks the vault's scope about a payment and charges its runtime
+// budgets. operation is the one x/policy was given. The receipt says whether
+// a payment was made before, so a replay here means that the two disagree.
+func (k *Keeper) chargeRisk(ctx sdk.Context, vault, action, operation string, amount sdk.Coin, recipient string) error {
+	_, replayed, err := k.risk.AuthorizeAndConsume(ctx, operationalrisktypes.Request{
+		Scope: operationalrisktypes.ScopeID(operationalrisktypes.TypeVault, vault), Action: action, Operation: operation,
+		Amounts: []operationalrisktypes.Amount{{Measure: amount.Denom, Amount: amount.Amount}}, Terms: []byte(recipient),
+	})
+	if err == nil && replayed {
+		return errorsmod.Wrapf(pledgeway.ErrState, "%s was charged before and has no receipt", operation)
+	}
+	return err
 }
 
 // GetVault returns a vault, or pledgeway.ErrNotFound.

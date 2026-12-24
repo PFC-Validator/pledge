@@ -1,0 +1,311 @@
+syntax = "proto3";
+package pledge.operationalrisk.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/operationalrisk/v1/operationalrisk.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/operationalrisk/types";
+
+// Msg is the operational-risk transaction service. No message moves money.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterScope puts an application's scope under this module.
+  rpc RegisterScope(MsgRegisterScope) returns (MsgRegisterScopeResponse);
+  // UpdateScopeVersion replaces a scope's rules. A tighter version takes
+  // effect at its height, and a looser one waits for approval and a delay.
+  rpc UpdateScopeVersion(MsgUpdateScopeVersion) returns (MsgUpdateScopeVersionResponse);
+  // ApproveScopeVersion approves a pending looser version.
+  rpc ApproveScopeVersion(MsgApproveScopeVersion) returns (MsgApproveScopeVersionResponse);
+  // CancelScopeVersion drops a pending version.
+  rpc CancelScopeVersion(MsgCancelScopeVersion) returns (MsgCancelScopeVersionResponse);
+  // SubmitSignal records an observation and any trip that follows from it.
+  rpc SubmitSignal(MsgSubmitSignal) returns (MsgSubmitSignalResponse);
+  // Trip restricts a scope at once.
+  rpc Trip(MsgTrip) returns (MsgTripResponse);
+  // AuthorizeAndConsume checks and charges an effect in this transaction.
+  rpc AuthorizeAndConsume(MsgAuthorizeAndConsume) returns (MsgAuthorizeAndConsumeResponse);
+  // ReserveRisk checks an asynchronous effect and holds its capacity.
+  rpc ReserveRisk(MsgReserveRisk) returns (MsgReserveRiskResponse);
+  // CommitRisk spends a reservation whose effect completed.
+  rpc CommitRisk(MsgCommitRisk) returns (MsgCommitRiskResponse);
+  // ReleaseRisk returns a reservation whose effect provably did not happen.
+  rpc ReleaseRisk(MsgReleaseRisk) returns (MsgReleaseRiskResponse);
+  // Reconcile records the application's reconciled snapshot.
+  rpc Reconcile(MsgReconcile) returns (MsgReconcileResponse);
+  // RequestRecovery starts the relaxation delay.
+  rpc RequestRecovery(MsgRequestRecovery) returns (MsgRequestRecoveryResponse);
+  // ApproveRecovery adds an authority member's approval.
+  rpc ApproveRecovery(MsgApproveRecovery) returns (MsgApproveRecoveryResponse);
+  // FinalizeRecovery relaxes the scope when every condition holds.
+  rpc FinalizeRecovery(MsgFinalizeRecovery) returns (MsgFinalizeRecoveryResponse);
+  // CancelRecovery ends a pending request.
+  rpc CancelRecovery(MsgCancelRecovery) returns (MsgCancelRecoveryResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterScope is signed by the application owner and by the owner of the
+// scope's namespace, who can be one account.
+message MsgRegisterScope {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (cosmos.msg.v1.signer) = "namespace_owner";
+  option (amino.name) = "operationalrisk/MsgRegisterScope";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string namespace_owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Appointment appointment = 3;
+  // version is the scope's first version. Its number, height and streams are
+  // assigned.
+  ScopeVersion version = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgRegisterScopeResponse is the response to MsgRegisterScope.
+message MsgRegisterScopeResponse {}
+
+// MsgUpdateScopeVersion is signed like MsgRegisterScope.
+message MsgUpdateScopeVersion {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (cosmos.msg.v1.signer) = "namespace_owner";
+  option (amino.name) = "operationalrisk/MsgUpdateScopeVersion";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string namespace_owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  ScopeVersion version = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateScopeVersionResponse is the response to MsgUpdateScopeVersion.
+message MsgUpdateScopeVersionResponse {
+  // active means that the version already applies.
+  bool active = 1;
+  bytes commitment = 2;
+  repeated string loosens = 3;
+}
+
+// MsgApproveScopeVersion is signed by a recovery authority member, or by
+// governance for the appointment of new roles.
+message MsgApproveScopeVersion {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "operationalrisk/MsgApproveScopeVersion";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  // commitment names the exact version.
+  bytes commitment = 3;
+}
+
+// MsgApproveScopeVersionResponse is the response to MsgApproveScopeVersion.
+message MsgApproveScopeVersionResponse {}
+
+// MsgCancelScopeVersion is signed by the guardian or the application owner.
+message MsgCancelScopeVersion {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "operationalrisk/MsgCancelScopeVersion";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  bytes commitment = 3;
+  string reason = 4;
+}
+
+// MsgCancelScopeVersionResponse is the response to MsgCancelScopeVersion.
+message MsgCancelScopeVersionResponse {}
+
+// MsgSubmitSignal is signed by the signal's producer.
+message MsgSubmitSignal {
+  option (cosmos.msg.v1.signer) = "producer";
+  option (amino.name) = "operationalrisk/MsgSubmitSignal";
+
+  string producer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  Observation observation = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgSubmitSignalResponse is the response to MsgSubmitSignal.
+message MsgSubmitSignalResponse {
+  SignalOutcome outcome = 1;
+  // incidents are the trips this submission caused.
+  repeated uint64 incidents = 2;
+}
+
+// MsgTrip is signed by the guardian, or by anyone when it names a registered
+// trigger. The evidence of a trigger is the state already committed here, so
+// the sender supplies none.
+message MsgTrip {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "operationalrisk/MsgTrip";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  // trigger is empty for the guardian's own decision.
+  string trigger = 3;
+  // target_state must be a trigger's registered one. It may be left out then.
+  State target_state = 4;
+  string reason = 5;
+}
+
+// MsgTripResponse is the response to MsgTrip.
+message MsgTripResponse {
+  uint64 incident = 1;
+  // recorded is false when the same trip was already active.
+  bool recorded = 2;
+}
+
+// MsgAuthorizeAndConsume is signed by the handler or a verifier.
+message MsgAuthorizeAndConsume {
+  option (cosmos.msg.v1.signer) = "handler";
+  option (amino.name) = "operationalrisk/MsgAuthorizeAndConsume";
+
+  string handler = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Request request = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgAuthorizeAndConsumeResponse is the response to MsgAuthorizeAndConsume.
+message MsgAuthorizeAndConsumeResponse {
+  Operation operation = 1 [(gogoproto.nullable) = false];
+  // replayed means the operation was charged before. The handler must not
+  // perform its effect again.
+  bool replayed = 2;
+}
+
+// MsgReserveRisk is signed by the handler or a verifier.
+message MsgReserveRisk {
+  option (cosmos.msg.v1.signer) = "handler";
+  option (amino.name) = "operationalrisk/MsgReserveRisk";
+
+  string handler = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Request request = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgReserveRiskResponse is the response to MsgReserveRisk.
+message MsgReserveRiskResponse {
+  Operation operation = 1 [(gogoproto.nullable) = false];
+  bool replayed = 2;
+}
+
+// MsgCommitRisk is signed by the handler or a verifier.
+message MsgCommitRisk {
+  option (cosmos.msg.v1.signer) = "handler";
+  option (amino.name) = "operationalrisk/MsgCommitRisk";
+
+  string handler = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Settlement settlement = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgCommitRiskResponse is the response to MsgCommitRisk.
+message MsgCommitRiskResponse {
+  Operation operation = 1 [(gogoproto.nullable) = false];
+  bool replayed = 2;
+}
+
+// MsgReleaseRisk is signed by the handler or a verifier.
+message MsgReleaseRisk {
+  option (cosmos.msg.v1.signer) = "handler";
+  option (amino.name) = "operationalrisk/MsgReleaseRisk";
+
+  string handler = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Settlement settlement = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgReleaseRiskResponse is the response to MsgReleaseRisk.
+message MsgReleaseRiskResponse {
+  Operation operation = 1 [(gogoproto.nullable) = false];
+  bool replayed = 2;
+}
+
+// MsgReconcile is signed by the scope's reconciler.
+message MsgReconcile {
+  option (cosmos.msg.v1.signer) = "reconciler";
+  option (amino.name) = "operationalrisk/MsgReconcile";
+
+  string reconciler = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  bytes commitment = 3;
+  int64 snapshot_height = 4;
+  // open_reservations is how many operations the snapshot lists as
+  // outstanding. It must be all of them.
+  uint64 open_reservations = 5;
+}
+
+// MsgReconcileResponse is the response to MsgReconcile.
+message MsgReconcileResponse {}
+
+// MsgRequestRecovery is signed by the recovery requester.
+message MsgRequestRecovery {
+  option (cosmos.msg.v1.signer) = "requester";
+  option (amino.name) = "operationalrisk/MsgRequestRecovery";
+
+  string requester = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string scope = 2;
+  State target_state = 3;
+  // snapshot is the commitment of the latest reconciliation.
+  bytes snapshot = 4;
+  // proposed_height can only put the finalization off.
+  int64 proposed_height = 5;
+  string reason = 6;
+}
+
+// MsgRequestRecoveryResponse is the response to MsgRequestRecovery.
+message MsgRequestRecoveryResponse {
+  uint64 recovery_id = 1;
+  int64 earliest_height = 2;
+  int64 expiry_height = 3;
+}
+
+// MsgApproveRecovery is signed by a recovery authority member.
+message MsgApproveRecovery {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "operationalrisk/MsgApproveRecovery";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 recovery_id = 2;
+  // target_state and scope_version repeat what the member approves.
+  State target_state = 3;
+  uint64 scope_version = 4;
+}
+
+// MsgApproveRecoveryResponse is the response to MsgApproveRecovery.
+message MsgApproveRecoveryResponse {
+  uint32 approvals = 1;
+}
+
+// MsgFinalizeRecovery can be signed by anyone.
+message MsgFinalizeRecovery {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "operationalrisk/MsgFinalizeRecovery";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 recovery_id = 2;
+}
+
+// MsgFinalizeRecoveryResponse is the response to MsgFinalizeRecovery.
+message MsgFinalizeRecoveryResponse {}
+
+// MsgCancelRecovery is signed by the guardian, an authority member or the
+// requester.
+message MsgCancelRecovery {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "operationalrisk/MsgCancelRecovery";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 recovery_id = 2;
+  string reason = 3;
+}
+
+// MsgCancelRecoveryResponse is the response to MsgCancelRecovery.
+message MsgCancelRecoveryResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "operationalrisk/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

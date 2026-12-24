@@ -2,6 +2,7 @@ package types
 
 import (
 	errorsmod "cosmossdk.io/errors"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 )
 
@@ -32,5 +33,5 @@ func (p Params) Validate() error {
 			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "%s must be between 1 and %d", l.name, l.max)
 		}
 	}
-	return nil
+	return validateList("hold_denoms", p.HoldDenoms, c, sdk.ValidateDenom)
 }

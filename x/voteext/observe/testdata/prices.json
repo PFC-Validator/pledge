@@ -1,0 +1,6 @@
+{
+  "quotes": [
+    {"base": "LUNA", "quote": "USD", "price": "0.4321", "observed_at": 1800000000},
+    {"base": "USDC", "quote": "USD", "price": 0.9998, "observed_at": 1800000000}
+  ]
+}

@@ -41,7 +41,10 @@ func (g GenesisState) Validate() error {
 	}
 	vaults := make(map[string]Vault, len(g.Vaults))
 	for _, v := range g.Vaults {
-		if err := v.Validate(Ceilings()); err != nil {
+		// A denom may have been taken off the list since.
+		limits := Ceilings()
+		limits.HoldDenoms = v.Denoms
+		if err := v.Validate(limits); err != nil {
 			return err
 		}
 		if _, ok := vaults[v.Id]; ok || v.CreatedHeight < 0 {

@@ -58,18 +58,18 @@ message Tally {
   int64 total_power = 3;
   // signed_power is the power of the extensions with a verified signature.
   int64 signed_power = 4;
-  // verified, omitted and unknown_key count the validators that voted for the
-  // block. unknown_key had no known consensus key, so nothing was verified.
+  // verified and omitted count the validators that voted for the block. The
+  // proposer leaves out an extension that is too large or that it cannot
+  // verify.
   uint32 verified = 5;
   uint32 omitted = 6;
-  uint32 unknown_key = 7;
   // empty and malformed count the verified extensions that carried nothing or
   // could not be used.
-  uint32 empty = 8;
-  uint32 malformed = 9;
+  uint32 empty = 7;
+  uint32 malformed = 8;
   // bytes is the size of the injected transaction.
-  uint32 bytes = 10;
-  repeated SlotTally slots = 11 [(gogoproto.nullable) = false];
+  uint32 bytes = 9;
+  repeated SlotTally slots = 10 [(gogoproto.nullable) = false];
 }
 
 // SlotTally describes one module's part of a tally.

@@ -1,0 +1,299 @@
+syntax = "proto3";
+package pledge.operationalrisk.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/operationalrisk/v1/operationalrisk.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/operationalrisk/types";
+
+// Query is the operational-risk query service. Every query is also a GET
+// request whose fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/params";
+  }
+  // Scope answers with a scope and its current version.
+  rpc Scope(QueryScopeRequest) returns (QueryScopeResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/scope";
+  }
+  // Scopes lists every scope.
+  rpc Scopes(QueryScopesRequest) returns (QueryScopesResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/scopes";
+  }
+  // ScopeVersion answers with one version, past or current.
+  rpc ScopeVersion(QueryScopeVersionRequest) returns (QueryScopeVersionResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/scope_version";
+  }
+  // PendingScopeVersion answers with the version that waits, if any.
+  rpc PendingScopeVersion(QueryPendingScopeVersionRequest) returns (QueryPendingScopeVersionResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/pending_scope_version";
+  }
+  // EffectiveState answers with the state that applies now and every reason.
+  rpc EffectiveState(QueryEffectiveStateRequest) returns (QueryEffectiveStateResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/effective_state";
+  }
+  // Decision answers whether a request would pass. It holds no capacity.
+  rpc Decision(QueryDecisionRequest) returns (QueryDecisionResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/decision";
+  }
+  // RiskBudget answers with what is left of a budget.
+  rpc RiskBudget(QueryRiskBudgetRequest) returns (QueryRiskBudgetResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/risk_budget";
+  }
+  // Signal answers with a signal's latest observation.
+  rpc Signal(QuerySignalRequest) returns (QuerySignalResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/signal";
+  }
+  // SignalHistory lists a signal's stored observations.
+  rpc SignalHistory(QuerySignalHistoryRequest) returns (QuerySignalHistoryResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/signal_history";
+  }
+  // Operation answers with the record of an operation.
+  rpc Operation(QueryOperationRequest) returns (QueryOperationResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/operation";
+  }
+  // Reservations lists the operations without an outcome, the oldest first.
+  rpc Reservations(QueryReservationsRequest) returns (QueryReservationsResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/reservations";
+  }
+  // Incident answers with one trip.
+  rpc Incident(QueryIncidentRequest) returns (QueryIncidentResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/incident";
+  }
+  // Incidents lists a scope's trips, the oldest first.
+  rpc Incidents(QueryIncidentsRequest) returns (QueryIncidentsResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/incidents";
+  }
+  // Recovery answers with one request.
+  rpc Recovery(QueryRecoveryRequest) returns (QueryRecoveryResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/recovery";
+  }
+  // PendingRecovery answers with a scope's open request, if any.
+  rpc PendingRecovery(QueryPendingRecoveryRequest) returns (QueryPendingRecoveryResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/pending_recovery";
+  }
+  // Reconciliation answers with a scope's latest reconciled snapshot.
+  rpc Reconciliation(QueryReconciliationRequest) returns (QueryReconciliationResponse) {
+    option (google.api.http).get = "/pledge/operationalrisk/v1/reconciliation";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryScopeRequest is the request of Query/Scope.
+message QueryScopeRequest {
+  string scope = 1;
+}
+
+// QueryScopeResponse is the response of Query/Scope.
+message QueryScopeResponse {
+  Scope scope = 1 [(gogoproto.nullable) = false];
+  ScopeVersion version = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryScopesRequest is the request of Query/Scopes.
+message QueryScopesRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryScopesResponse is the response of Query/Scopes.
+message QueryScopesResponse {
+  repeated Scope scopes = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryScopeVersionRequest is the request of Query/ScopeVersion.
+message QueryScopeVersionRequest {
+  string scope = 1;
+  uint64 version = 2;
+}
+
+// QueryScopeVersionResponse is the response of Query/ScopeVersion.
+message QueryScopeVersionResponse {
+  ScopeVersion version = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPendingScopeVersionRequest is the request of Query/PendingScopeVersion.
+message QueryPendingScopeVersionRequest {
+  string scope = 1;
+}
+
+// QueryPendingScopeVersionResponse is the response of Query/PendingScopeVersion.
+message QueryPendingScopeVersionResponse {
+  PendingVersion pending = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryEffectiveStateRequest is the request of Query/EffectiveState.
+message QueryEffectiveStateRequest {
+  string scope = 1;
+}
+
+// QueryEffectiveStateResponse is the response of Query/EffectiveState.
+message QueryEffectiveStateResponse {
+  // state is the most restrictive state that applies.
+  State state = 1;
+  // own_state is the scope's recorded state.
+  State own_state = 2;
+  bool recovery_pending = 3;
+  uint64 scope_version = 4;
+  repeated Reason reasons = 5 [(gogoproto.nullable) = false];
+}
+
+// QueryDecisionRequest is the request of Query/Decision.
+message QueryDecisionRequest {
+  Request request = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryDecisionResponse is the response of Query/Decision.
+message QueryDecisionResponse {
+  Decision decision = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryRiskBudgetRequest is the request of Query/RiskBudget.
+message QueryRiskBudgetRequest {
+  string scope = 1;
+  string budget = 2;
+}
+
+// QueryRiskBudgetResponse is the response of Query/RiskBudget.
+message QueryRiskBudgetResponse {
+  Budget budget = 1 [(gogoproto.nullable) = false];
+  string used = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserved = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string remaining = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // covered_from and covered_to are the first and last height or second that
+  // still count.
+  uint64 covered_from = 5;
+  uint64 covered_to = 6;
+  // next_refill is the height or second at which the oldest use stops
+  // counting. Zero means that nothing is used.
+  uint64 next_refill = 7;
+  // oldest_reservation is unset when nothing is reserved.
+  Operation oldest_reservation = 8;
+}
+
+// QuerySignalRequest is the request of Query/Signal.
+message QuerySignalRequest {
+  string scope = 1;
+  string signal = 2;
+}
+
+// QuerySignalResponse is the response of Query/Signal.
+message QuerySignalResponse {
+  Signal signal = 1 [(gogoproto.nullable) = false];
+  // record is unset when nothing was observed yet.
+  SignalRecord record = 2;
+  // fresh means that the observation can be used now.
+  bool fresh = 3;
+}
+
+// QuerySignalHistoryRequest is the request of Query/SignalHistory.
+message QuerySignalHistoryRequest {
+  string scope = 1;
+  string signal = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QuerySignalHistoryResponse is the response of Query/SignalHistory.
+message QuerySignalHistoryResponse {
+  repeated SignalRecord records = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryOperationRequest is the request of Query/Operation.
+message QueryOperationRequest {
+  string scope = 1;
+  string action = 2;
+  string operation = 3;
+}
+
+// QueryOperationResponse is the response of Query/Operation.
+message QueryOperationResponse {
+  Operation operation = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryReservationsRequest is the request of Query/Reservations.
+message QueryReservationsRequest {
+  string scope = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReservationsResponse is the response of Query/Reservations.
+message QueryReservationsResponse {
+  repeated Operation reservations = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryIncidentRequest is the request of Query/Incident.
+message QueryIncidentRequest {
+  uint64 id = 1;
+}
+
+// QueryIncidentResponse is the response of Query/Incident.
+message QueryIncidentResponse {
+  Incident incident = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryIncidentsRequest is the request of Query/Incidents.
+message QueryIncidentsRequest {
+  string scope = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryIncidentsResponse is the response of Query/Incidents.
+message QueryIncidentsResponse {
+  repeated Incident incidents = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryRecoveryRequest is the request of Query/Recovery.
+message QueryRecoveryRequest {
+  uint64 id = 1;
+}
+
+// QueryRecoveryResponse is the response of Query/Recovery.
+message QueryRecoveryResponse {
+  Recovery recovery = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPendingRecoveryRequest is the request of Query/PendingRecovery.
+message QueryPendingRecoveryRequest {
+  string scope = 1;
+}
+
+// QueryPendingRecoveryResponse is the response of Query/PendingRecovery.
+message QueryPendingRecoveryResponse {
+  Recovery recovery = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryReconciliationRequest is the request of Query/Reconciliation.
+message QueryReconciliationRequest {
+  string scope = 1;
+}
+
+// QueryReconciliationResponse is the response of Query/Reconciliation.
+message QueryReconciliationResponse {
+  Reconciliation reconciliation = 1 [(gogoproto.nullable) = false];
+}

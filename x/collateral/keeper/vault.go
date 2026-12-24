@@ -119,6 +119,9 @@ func (k *Keeper) Withdraw(ctx sdk.Context, msg *types.MsgWithdraw) (*types.MsgWi
 		if err := k.requireAvailable(ctx, vault, msg.Amount); err != nil {
 			return err
 		}
+		if err := k.chargeRisk(ctx, vault.Id, expected.ActionWithdraw, expected.ActionWithdraw+"/"+msg.Signer+"/"+msg.OperationId, msg.Amount, msg.Recipient); err != nil {
+			return err
+		}
 		ledger, err := k.adjust(ctx, vault.Id, msg.Amount.Denom, msg.Amount.Amount.Neg(), sdkmath.ZeroInt())
 		if err != nil {
 			return err

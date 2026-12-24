@@ -1,0 +1,623 @@
+syntax = "proto3";
+package pledge.operationalrisk.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/operationalrisk/types";
+
+// State is how far a scope is stopped, from least to most restrictive. An
+// open recovery request is reported beside the state and never changes it.
+enum State {
+  STATE_UNSPECIFIED = 0;
+  // STATE_NORMAL runs protected actions under their budgets and signals.
+  STATE_NORMAL = 1;
+  // STATE_RESTRICTED stops the actions the application named as hazardous.
+  STATE_RESTRICTED = 2;
+  // STATE_EXIT_ONLY allows no new exposure.
+  STATE_EXIT_ONLY = 3;
+  // STATE_HALTED is for when an exit cannot be computed or settled safely.
+  STATE_HALTED = 4;
+}
+
+// Appointment is who has to agree when a scope's guardian, recovery requester
+// or recovery authority is replaced. It is fixed at registration.
+enum Appointment {
+  APPOINTMENT_UNSPECIFIED = 0;
+  // APPOINTMENT_NAMESPACE needs the namespace owner's signature.
+  APPOINTMENT_NAMESPACE = 1;
+  // APPOINTMENT_GOVERNANCE needs an approval by chain governance.
+  APPOINTMENT_GOVERNANCE = 2;
+}
+
+// Handler is a caller that a scope accepts. Neither part is ever taken from a
+// request: the address is the signer or the calling module, and the code is
+// looked up.
+message Handler {
+  // address is a contract or a module account.
+  string address = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // code is "wasm/<code id>" or "native/<module>/<handler version>".
+  string code = 2;
+}
+
+// Action is one protected operation of the application.
+message Action {
+  string name = 1;
+  // canonical is the name that operation records are kept under. Empty means
+  // the action's own name. An action that is renamed keeps its old canonical
+  // name, so that a retry still finds the original record.
+  string canonical = 2;
+  // permitted lists the states the action may run in. An action permitted in
+  // a state has to be permitted in every less restrictive one. Names that
+  // start with "inbound." record money coming in: they must be permitted in
+  // every state and have no budget.
+  repeated State permitted = 3;
+  // budgets are the budget groups the action draws on.
+  repeated string budgets = 4;
+}
+
+// WindowAlgorithm says how a budget counts its window.
+enum WindowAlgorithm {
+  WINDOW_ALGORITHM_UNSPECIFIED = 0;
+  // WINDOW_ALGORITHM_ROLLING counts every bucket that overlaps the window, so
+  // no interval of the window's length can exceed the capacity.
+  WINDOW_ALGORITHM_ROLLING = 1;
+  // WINDOW_ALGORITHM_FIXED starts again at each multiple of the window. Twice
+  // the capacity can pass around a boundary.
+  WINDOW_ALGORITHM_FIXED = 2;
+}
+
+// WindowUnit is what a window is measured in.
+enum WindowUnit {
+  WINDOW_UNIT_UNSPECIFIED = 0;
+  WINDOW_UNIT_BLOCKS = 1;
+  // WINDOW_UNIT_SECONDS is consensus time.
+  WINDOW_UNIT_SECONDS = 2;
+}
+
+// RefillRule says what gives capacity back.
+enum RefillRule {
+  REFILL_RULE_UNSPECIFIED = 0;
+  // REFILL_RULE_EXPIRY returns capacity only when its bucket leaves the
+  // window or its reservation is released. Inflows, reversals and refunds of
+  // a completed effect return nothing.
+  REFILL_RULE_EXPIRY = 1;
+}
+
+// Budget is a limit that all callers and all actions naming it share.
+message Budget {
+  string id = 1;
+  // measure is a denom, or a name of the application's own.
+  string measure = 2;
+  // application_defined marks a measure that is not a denom. A request has to
+  // state it, even as zero. A denom may be left out when it does not move.
+  bool application_defined = 3;
+  string capacity = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_per_operation bounds one operation. Zero means no bound.
+  string max_per_operation = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  WindowAlgorithm algorithm = 6;
+  WindowUnit unit = 7;
+  // window is the length, a multiple of bucket_width.
+  uint64 window = 8;
+  uint64 bucket_width = 9;
+  RefillRule refill = 10;
+  // max_boundary_burst is the most that the owner accepts within any interval
+  // of the window's length: at least the capacity for a rolling window and
+  // twice the capacity for a fixed one.
+  string max_boundary_burst = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Signal is one stream of observations by one producer about one source.
+message Signal {
+  string name = 1;
+  uint32 schema_version = 2;
+  string unit = 3;
+  // producer is the only account, contract or module that may submit.
+  string producer = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // source identifies what was observed.
+  string source = 5;
+  // max_age_seconds is when an observation is stale, by its original time.
+  uint64 max_age_seconds = 6;
+  uint64 max_future_skew_seconds = 7;
+  // stale_state applies while the observation is stale, missing or unusable.
+  // STATE_NORMAL means that nothing depends on the signal.
+  State stale_state = 8;
+  // conflict_state is what two different observations of one revision trip to.
+  State conflict_state = 9;
+  // exits_unsafe declares that without this signal an exit cannot be computed
+  // or settled safely. Only then may its states be STATE_HALTED.
+  bool exits_unsafe = 10;
+  // history is how many observations are kept.
+  uint32 history = 11;
+  // stream is the scope version that introduced this producer, source and
+  // schema. Assigned.
+  uint64 stream = 12;
+}
+
+// TriggerKind is a registered predicate over committed state.
+enum TriggerKind {
+  TRIGGER_KIND_UNSPECIFIED = 0;
+  // TRIGGER_KIND_ABOVE trips when the signal reaches the bound from below.
+  TRIGGER_KIND_ABOVE = 1;
+  // TRIGGER_KIND_BELOW trips when the signal reaches the bound from above.
+  TRIGGER_KIND_BELOW = 2;
+  // TRIGGER_KIND_DIVERGENCE trips when the signal is at least the bound, in
+  // hundredths of a percent of the reference signal, away from it.
+  TRIGGER_KIND_DIVERGENCE = 3;
+  // TRIGGER_KIND_AGE trips when the signal is at least bound seconds old.
+  TRIGGER_KIND_AGE = 4;
+  // TRIGGER_KIND_BUDGET trips when what a budget has used and reserved
+  // reaches the bound.
+  TRIGGER_KIND_BUDGET = 5;
+}
+
+// Trigger moves a scope to a more restrictive state.
+message Trigger {
+  string id = 1;
+  TriggerKind kind = 2;
+  string signal = 3;
+  // reference is the other signal of a divergence.
+  string reference = 4;
+  // budget is the budget of a TRIGGER_KIND_BUDGET.
+  string budget = 5;
+  string bound = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // clear_bound is what a fresh value has to reach before the scope can
+  // recover. It is on the safe side of the bound.
+  string clear_bound = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  State target_state = 8;
+  // exits_unsafe declares that an exit cannot be computed or settled safely.
+  // Only then may target_state be STATE_HALTED.
+  bool exits_unsafe = 9;
+}
+
+// RecoveryRule names who restricts and who recovers a scope, and how.
+message RecoveryRule {
+  // guardian may only restrict and cancel.
+  string guardian = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // requester may ask for a recovery but not approve it.
+  string requester = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // authority members approve recoveries and looser versions.
+  repeated string authority = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint32 threshold = 4;
+  // delay_blocks runs from each request. It is never zero.
+  uint64 delay_blocks = 5;
+  // expiry_blocks is when an unfinished request lapses. It is over the delay.
+  uint64 expiry_blocks = 6;
+  uint64 min_blocks_since_trip = 7;
+  // reconciler records the application's reconciled snapshot. It may be the
+  // handler, and it cannot be an authority member.
+  string reconciler = 8 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// ScopeVersion is one complete set of rules of a scope.
+message ScopeVersion {
+  // scope is "<type>/<namespace>/<instance>". The types are pool, market,
+  // vault, route, intermediate_account and service.
+  string scope = 1;
+  uint64 version = 2;
+  // effective_height in a request is the earliest height the version may
+  // take effect. In a stored version it is the height at which it did.
+  int64 effective_height = 3;
+  Handler handler = 4 [(gogoproto.nullable) = false];
+  // verifiers are adapters that may call for the handler.
+  repeated Handler verifiers = 5 [(gogoproto.nullable) = false];
+  repeated Action actions = 6 [(gogoproto.nullable) = false];
+  repeated Budget budgets = 7 [(gogoproto.nullable) = false];
+  repeated Signal signals = 8 [(gogoproto.nullable) = false];
+  repeated Trigger triggers = 9 [(gogoproto.nullable) = false];
+  RecoveryRule recovery = 10 [(gogoproto.nullable) = false];
+  // parent is a scope whose restrictions also apply to this one.
+  string parent = 11;
+  // event_version is the version of the module's events, now 1.
+  uint32 event_version = 12;
+}
+
+// Scope is the live state of a registered scope.
+message Scope {
+  string id = 1;
+  string chain_id = 2;
+  // owner is the application owner.
+  string owner = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Appointment appointment = 4;
+  uint64 version = 5;
+  // state is the scope's own recorded state. What applies can be stricter.
+  State state = 6;
+  int64 state_height = 7;
+  // active_incidents are the trips that no recovery has cleared.
+  repeated uint64 active_incidents = 8;
+  uint64 last_incident = 9;
+  int64 last_trip_height = 10;
+  // pending_recovery is an open request, or zero.
+  uint64 pending_recovery = 11;
+  // open_reservations counts the asynchronous operations without an outcome.
+  uint64 open_reservations = 12;
+  int64 created_height = 13;
+}
+
+// PendingVersion is a version that waits for its height or its approvals.
+message PendingVersion {
+  ScopeVersion next = 1 [(gogoproto.nullable) = false];
+  // commitment is the SHA-256 that approvals name.
+  bytes commitment = 2;
+  int64 proposed_height = 3;
+  // loosens lists the fields that relax the scope. An empty list means that
+  // the version only waits for its height.
+  repeated string loosens = 4;
+  repeated string approvals = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // roles_changed means the scope's appointment process has to agree too.
+  bool roles_changed = 6;
+  bool appointed = 7;
+}
+
+// VersionBinding is what a version commitment hashes.
+message VersionBinding {
+  string chain_id = 1;
+  uint64 base_version = 2;
+  ScopeVersion next = 3 [(gogoproto.nullable) = false];
+}
+
+// Observation is one value of a signal.
+message Observation {
+  string signal = 1;
+  uint32 schema_version = 2;
+  string unit = 3;
+  // revision is the source's own revision or height. It only goes up.
+  uint64 revision = 4;
+  // observed_unix_time is when the source was read, not when it was sent.
+  int64 observed_unix_time = 5;
+  // value may be negative.
+  string value = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // commitment is a hash of the source's record.
+  bytes commitment = 7;
+}
+
+// ObservationBinding is what an observation's digest hashes.
+message ObservationBinding {
+  string chain_id = 1;
+  string scope = 2;
+  uint64 stream = 3;
+  Observation observation = 4 [(gogoproto.nullable) = false];
+}
+
+// SignalRecord is an accepted observation.
+message SignalRecord {
+  string scope = 1;
+  uint64 stream = 2;
+  Observation observation = 3 [(gogoproto.nullable) = false];
+  string producer = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string source = 5;
+  int64 accepted_height = 6;
+  // digests are of the different observations of this revision, sorted. More
+  // than one means that they conflict and the revision cannot be used.
+  repeated bytes digests = 7;
+}
+
+// Stream is where a signal's stream stands.
+message Stream {
+  string scope = 1;
+  string signal = 2;
+  uint64 stream = 3;
+  uint64 revision = 4;
+  // retained is how many observations are stored.
+  uint32 retained = 5;
+}
+
+// SignalOutcome is what a submission did.
+enum SignalOutcome {
+  SIGNAL_OUTCOME_UNSPECIFIED = 0;
+  SIGNAL_OUTCOME_ACCEPTED = 1;
+  // SIGNAL_OUTCOME_REPLAYED means that the observation was already recorded.
+  SIGNAL_OUTCOME_REPLAYED = 2;
+  // SIGNAL_OUTCOME_CONFLICT means that a different observation of the same
+  // revision was recorded before. The conflict is committed, so this is not
+  // an error.
+  SIGNAL_OUTCOME_CONFLICT = 3;
+}
+
+// Amount is a quantity of one measure.
+message Amount {
+  string measure = 1;
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Request is one effect a handler is about to perform.
+message Request {
+  string scope = 1;
+  string action = 2;
+  // operation is unique for the scope and action. Use the operation ID that
+  // x/policy gets for the same effect.
+  string operation = 3;
+  // amounts are the gross quantities that go out.
+  repeated Amount amounts = 4 [(gogoproto.nullable) = false];
+  // terms is an optional hash of whatever else the application binds, such as
+  // the recipient. A retry with other terms is a conflict.
+  bytes terms = 5;
+  // leg is the application's own ID of an asynchronous leg. A leg can be
+  // reserved once, whatever the operation ID.
+  string leg = 6;
+  // evidence_rule names how the outcome of a reservation will be proved.
+  string evidence_rule = 7;
+}
+
+// RequestBinding is what an operation's digest hashes.
+message RequestBinding {
+  string chain_id = 1;
+  Request request = 2 [(gogoproto.nullable) = false];
+}
+
+// OperationState is the state of an operation's capacity.
+enum OperationState {
+  OPERATION_STATE_UNSPECIFIED = 0;
+  // OPERATION_STATE_CONSUMED was charged together with a local effect.
+  OPERATION_STATE_CONSUMED = 1;
+  // OPERATION_STATE_RESERVED has no known outcome yet.
+  OPERATION_STATE_RESERVED = 2;
+  OPERATION_STATE_COMMITTED = 3;
+  OPERATION_STATE_RELEASED = 4;
+}
+
+// ReleaseCause is what was proved before a reservation was released.
+enum ReleaseCause {
+  RELEASE_CAUSE_UNSPECIFIED = 0;
+  RELEASE_CAUSE_CANCELLED = 1;
+  RELEASE_CAUSE_FAILED = 2;
+  RELEASE_CAUSE_REFUNDED = 3;
+}
+
+// Charge is what an operation took from one budget.
+message Charge {
+  string budget = 1;
+  string measure = 2;
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Operation is the record of one operation. It is kept for ever.
+message Operation {
+  string scope = 1;
+  // action is the canonical name.
+  string action = 2;
+  string operation = 3;
+  string leg = 4;
+  bytes digest = 5;
+  OperationState state = 6;
+  // handler made the first call, under scope_version.
+  Handler handler = 7 [(gogoproto.nullable) = false];
+  uint64 scope_version = 8;
+  repeated Charge charges = 9 [(gogoproto.nullable) = false];
+  int64 height = 10;
+  int64 closed_height = 11;
+  string evidence_rule = 12;
+  // evidence is a hash of the proof of the outcome.
+  bytes evidence = 13;
+  ReleaseCause cause = 14;
+}
+
+// Settlement ends a reservation.
+message Settlement {
+  string scope = 1;
+  string action = 2;
+  string operation = 3;
+  // evidence_rule is the one the reservation was made under.
+  string evidence_rule = 4;
+  bytes evidence = 5;
+  // cause is only for a release.
+  ReleaseCause cause = 6;
+}
+
+// Bucket is what was used in one bucket of a window.
+message Bucket {
+  // index is the height or time divided by the bucket width.
+  uint64 index = 1;
+  string used = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// BudgetUsage is the history a budget still counts. It keeps the window it was
+// recorded under, so that a new version can carry it over.
+message BudgetUsage {
+  string scope = 1;
+  string budget = 2;
+  WindowAlgorithm algorithm = 3;
+  WindowUnit unit = 4;
+  uint64 window = 5;
+  uint64 bucket_width = 6;
+  repeated Bucket buckets = 7 [(gogoproto.nullable) = false];
+  // reserved is held by operations without an outcome, whatever their age.
+  string reserved = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Reached marks a budget trigger whose bound was reached and that no trip has
+// recorded yet. The trip follows in the next block even if the window has
+// moved on by then.
+message Reached {
+  string scope = 1;
+  string trigger = 2;
+  string measured = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// IncidentKind is what tripped a scope.
+enum IncidentKind {
+  INCIDENT_KIND_UNSPECIFIED = 0;
+  INCIDENT_KIND_TRIGGER = 1;
+  INCIDENT_KIND_CONFLICT = 2;
+  INCIDENT_KIND_GUARDIAN = 3;
+}
+
+// Incident is one trip. It is never deleted.
+message Incident {
+  uint64 id = 1;
+  string scope = 2;
+  IncidentKind kind = 3;
+  string trigger = 4;
+  string signal = 5;
+  State prior_state = 6;
+  State target_state = 7;
+  int64 height = 8;
+  uint64 scope_version = 9;
+  // evidence is the observations the trip was decided on.
+  repeated Observation evidence = 10 [(gogoproto.nullable) = false];
+  // measured is what was compared with the trigger's bound.
+  string measured = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // initiator is empty when the module found the trip by itself.
+  string initiator = 12 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string reason = 13;
+  // cleared_height and recovery are set by the recovery that cleared it.
+  int64 cleared_height = 14;
+  uint64 recovery = 15;
+}
+
+// Reconciliation is the latest reconciled snapshot of the application.
+message Reconciliation {
+  string scope = 1;
+  // commitment is a hash of the snapshot.
+  bytes commitment = 2;
+  // snapshot_height is the height the snapshot describes.
+  int64 snapshot_height = 3;
+  // open_reservations is how many operations it lists as outstanding.
+  uint64 open_reservations = 4;
+  // last_incident is the scope's latest trip when this was recorded.
+  uint64 last_incident = 5;
+  int64 recorded_height = 6;
+}
+
+// RecoveryState is the state of a recovery request.
+enum RecoveryState {
+  RECOVERY_STATE_UNSPECIFIED = 0;
+  RECOVERY_STATE_PENDING = 1;
+  RECOVERY_STATE_FINALIZED = 2;
+  RECOVERY_STATE_CANCELLED = 3;
+  RECOVERY_STATE_LAPSED = 4;
+}
+
+// Approval is one authority member's approval.
+message Approval {
+  string member = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // scope_version is the version it was given under. It does not count under
+  // another one.
+  uint64 scope_version = 2;
+}
+
+// SignalRef names one recorded observation.
+message SignalRef {
+  string signal = 1;
+  uint64 revision = 2;
+  bytes digest = 3;
+}
+
+// Recovery is one request to relax a scope. It is never deleted.
+message Recovery {
+  uint64 id = 1;
+  string scope = 2;
+  State from_state = 3;
+  State target_state = 4;
+  string requester = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // snapshot is the reconciliation the request relies on.
+  bytes snapshot = 6;
+  int64 snapshot_height = 7;
+  // signals are the scope's observations at the time of the request.
+  repeated SignalRef signals = 8 [(gogoproto.nullable) = false];
+  string reason = 9;
+  int64 requested_height = 10;
+  int64 proposed_height = 11;
+  // earliest_height and expiry_height bound the finalization. A version that
+  // tightens the rules while the request is open can only narrow them.
+  int64 earliest_height = 12;
+  int64 expiry_height = 13;
+  uint64 scope_version = 14;
+  repeated Approval approvals = 15 [(gogoproto.nullable) = false];
+  RecoveryState state = 16;
+  int64 closed_height = 17;
+  string closed_by = 18 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string closed_reason = 19;
+}
+
+// Reason is one thing that restricts a scope or refuses an action.
+message Reason {
+  string code = 1;
+  // scope is the scope it comes from, which can be a parent.
+  string scope = 2;
+  // subject is the signal, trigger, budget or measure.
+  string subject = 3;
+  // incident is the recorded trip, if there is one.
+  uint64 incident = 4;
+  State state = 5;
+}
+
+// Decision answers whether an action may run.
+message Decision {
+  // registered is false when the scope does not exist. Then this module has
+  // nothing to say, and only x/policy and the application decide.
+  bool registered = 1;
+  bool allowed = 2;
+  uint64 scope_version = 3;
+  // state is the most restrictive state that applies.
+  State state = 4;
+  repeated Reason reasons = 5 [(gogoproto.nullable) = false];
+}
+
+// DueEntry asks for a scope to be looked at from a height on.
+message DueEntry {
+  int64 height = 1;
+  string scope = 2;
+}
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_list_length = 1;
+  uint32 max_reason_length = 2;
+  uint32 max_page_size = 3;
+  // max_depth is the longest chain of scopes, the scope itself included.
+  uint32 max_depth = 4;
+  uint32 max_buckets = 5;
+  uint32 max_history = 6;
+  // max_delay_blocks bounds a recovery delay and its expiry.
+  uint64 max_delay_blocks = 7;
+  uint32 max_due_per_block = 8;
+}
