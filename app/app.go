@@ -59,6 +59,7 @@ import (
 	terraappparams "github.com/terra-money/core/v2/app/params"
 	"github.com/terra-money/core/v2/app/post"
 	"github.com/terra-money/core/v2/app/rpc"
+	"github.com/terra-money/core/v2/x/randomness/beacon"
 	"github.com/terra-money/core/v2/x/voteext/observe"
 )
 
@@ -230,6 +231,14 @@ func NewTerraApp(
 	app.SetExtendVoteHandler(voteExt.ExtendVoteHandler())
 	app.SetVerifyVoteExtensionHandler(voteExt.VerifyVoteExtensionHandler())
 	app.SetPreBlocker(voteExt.PreBlocker(app.PreBlocker))
+	// A node without shares accepts those of others.
+	if dir := cast.ToString(appOpts.Get("randomness.keys")); dir != "" {
+		shares, err := beacon.LoadKeys(dir, app.ChainID())
+		if err != nil {
+			panic(err)
+		}
+		app.Keepers.RandomnessKeeper.SetSigner(shares)
+	}
 	if err := app.startObservations(logger, cast.ToString(appOpts.Get("observations.sidecar"))); err != nil {
 		panic(err)
 	}

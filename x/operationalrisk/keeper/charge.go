@@ -207,7 +207,7 @@ func (k *Keeper) watch(ctx sdk.Context, l *live, budget string, taken sdkmath.In
 		if err != nil {
 			return err
 		}
-		if tripped(incidents, t.Id) {
+		if tripped(incidents, t.Id) && l.PendingRecovery == 0 {
 			continue
 		}
 		if err := k.Reached.Set(ctx, collections.Join(l.Id, t.Id), types.Reached{Scope: l.Id, Trigger: t.Id, Measured: taken}); err != nil {

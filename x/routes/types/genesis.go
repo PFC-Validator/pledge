@@ -3,6 +3,7 @@ package types
 import (
 	"bytes"
 	"slices"
+	"strings"
 
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
@@ -56,7 +57,7 @@ func (g GenesisState) Validate() error {
 		packets: map[packetKey]bool{}, evidence: map[string]string{}, movements: map[Movement]bool{},
 		held: map[LedgerKey]sdkmath.Int{}, inFlight: map[LedgerKey]sdkmath.Int{}, explained: map[uint64]sdkmath.Int{}, open: map[LedgerKey]uint64{},
 	}
-	for _, check := range []func() error{c.checkAccounts, c.checkRoutes, c.checkMints, c.checkRequests, c.checkEvidence, c.checkIncidents, c.checkLedgers, c.checkOperations} {
+	for _, check := range []func() error{c.checkAccounts, c.checkRoutes, c.checkMints, c.checkRequests, c.checkBooked, c.checkEvidence, c.checkIncidents, c.checkLedgers, c.checkOperations} {
 		if err := check(); err != nil {
 			return err
 		}
@@ -416,6 +417,27 @@ func (c *checker) checkReceipt(r Request, config RouteConfig, legs []Leg) error 
 	return nil
 }
 
+// checkBooked matches the mints that owners booked. One that a request has
+// attested belongs to the request.
+func (c *checker) checkBooked() error {
+	for _, v := range c.Movements {
+		if v.Kind != MovementKind_MOVEMENT_KIND_UNCLAIMED_MINT {
+			continue
+		}
+		m, ok := c.mints[strings.TrimPrefix(v.Evidence, MintEvidence(""))]
+		if !ok || v.Evidence != MintEvidence(m.Id) || v.Request != "" || v.Incident != 0 || m.Recipient != AccountAddress(v.Account).String() || m.Denom != v.Denom || v.Amount.IsNil() || !m.Amount.Equal(v.Amount) {
+			return invalid("movement %d of %s in account %.80q books no mint", v.Sequence, v.Denom, v.Account)
+		}
+		if by, ok := c.evidence[MessageEvidence(m.SourceDomain, m.Nonce)]; ok {
+			return invalid("mint %s was booked and belongs to request %s", m.Id, by)
+		}
+		if err := c.use(v.Evidence, BookedBy(v.Account)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
 func (c *checker) checkEvidence() error {
 	for _, e := range c.Evidence {
 		if by, ok := c.evidence[e.Id]; !ok || by != e.Request {
@@ -476,7 +498,8 @@ func (c *checker) checkIncidents() error {
 }
 
 func (c *checker) checkSample(s Sample, key LedgerKey) error {
-	if s.Account != key.Account || s.Denom != key.Denom || s.Height < 0 || s.Balance.IsNil() || s.Expected.IsNil() || s.Balance.IsNegative() || s.Expected.IsNegative() {
+	if s.Account != key.Account || s.Denom != key.Denom || s.Height < 0 || s.Balance.IsNil() || s.Expected.IsNil() || s.Unconfirmed.IsNil() ||
+		s.Balance.IsNegative() || s.Expected.IsNegative() || s.Unconfirmed.IsNegative() || s.Unconfirmed.GT(s.Expected) {
 		return invalid("a sample of %s in account %s is damaged", key.Denom, key.Account)
 	}
 	return nil
@@ -571,7 +594,7 @@ func (c *checker) checkLedger(l Ledger, movements []Movement, samples []Sample) 
 				}
 				c.explained[m.Incident] = left.Sub(m.Amount)
 			}
-		} else {
+		} else if m.Kind != MovementKind_MOVEMENT_KIND_UNCLAIMED_MINT {
 			proven := Movement{Account: m.Account, Denom: m.Denom, Kind: m.Kind, Request: m.Request, Evidence: m.Evidence + " " + m.Amount.String()}
 			if !c.movements[proven] || m.Incident != 0 {
 				return bad("a movement is not proven by its request")
@@ -598,7 +621,7 @@ func (c *checker) checkLedger(l Ledger, movements []Movement, samples []Sample) 
 		if err := c.checkSample(s, key); err != nil {
 			return err
 		}
-		if s.Movements >= uint64(len(expected)) || !s.Expected.Equal(expected[s.Movements]) {
+		if s.Movements >= uint64(len(expected)) || !s.Expected.Sub(s.Unconfirmed).Equal(expected[s.Movements]) {
 			return bad("a sample expected something else")
 		}
 	}

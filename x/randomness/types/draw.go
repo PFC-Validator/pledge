@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/randomness/beacon"
@@ -44,6 +45,9 @@ func (p Population) ValidateShape(max uint32) error {
 	}
 	return nil
 }
+
+// PeriodOf returns the calendar month of a block time.
+func PeriodOf(t time.Time) string { return t.UTC().Format("2006-01") }
 
 // ValidatePeriod checks a calendar month.
 func ValidatePeriod(period string) error {

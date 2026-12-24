@@ -88,18 +88,28 @@ import (
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	"github.com/terra-money/core/v2/x/collateral"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	"github.com/terra-money/core/v2/x/dispatch"
+	dispatchtypes "github.com/terra-money/core/v2/x/dispatch/types"
 	"github.com/terra-money/core/v2/x/intents"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
+	"github.com/terra-money/core/v2/x/jobs"
+	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	"github.com/terra-money/core/v2/x/listoracle"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	"github.com/terra-money/core/v2/x/obligations"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	"github.com/terra-money/core/v2/x/operationalrisk"
 	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
+	"github.com/terra-money/core/v2/x/payments"
+	paymentstypes "github.com/terra-money/core/v2/x/payments/types"
 	"github.com/terra-money/core/v2/x/policy"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	"github.com/terra-money/core/v2/x/priceoracle"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	"github.com/terra-money/core/v2/x/randomness"
+	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
+	"github.com/terra-money/core/v2/x/routes"
+	routestypes "github.com/terra-money/core/v2/x/routes/types"
 	"github.com/terra-money/core/v2/x/topics"
 	topicstypes "github.com/terra-money/core/v2/x/topics/types"
 	"github.com/terra-money/core/v2/x/voteext"
@@ -148,6 +158,7 @@ var ModuleBasics = module.NewBasicManager(
 	feeshare.AppModuleBasic{},
 	liquidstaking.AppModuleBasic{},
 	policy.AppModuleBasic{},
+	randomness.AppModuleBasic{},
 	operationalrisk.AppModuleBasic{},
 	voteext.AppModuleBasic{},
 	priceoracle.AppModuleBasic{},
@@ -158,6 +169,10 @@ var ModuleBasics = module.NewBasicManager(
 	collateral.AppModuleBasic{},
 	obligations.AppModuleBasic{},
 	topics.AppModuleBasic{},
+	dispatch.AppModuleBasic{},
+	routes.AppModuleBasic{},
+	payments.AppModuleBasic{},
+	jobs.AppModuleBasic{},
 )
 
 // NOTE: Any module instantiated in the module manager that is later modified
@@ -201,6 +216,7 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		feeshare.NewAppModule(app.Keepers.FeeShareKeeper, app.Keepers.AccountKeeper),
 		liquidstaking.NewAppModule(app.Keepers.LiquidStakingKeeper),
 		policy.NewAppModule(app.Keepers.PolicyKeeper),
+		randomness.NewAppModule(app.Keepers.RandomnessKeeper),
 		operationalrisk.NewAppModule(app.Keepers.OperationalRiskKeeper),
 		voteext.NewAppModule(app.Keepers.VoteExtKeeper),
 		priceoracle.NewAppModule(app.Keepers.PriceOracleKeeper),
@@ -211,6 +227,10 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		collateral.NewAppModule(app.Keepers.CollateralKeeper),
 		obligations.NewAppModule(app.Keepers.ObligationsKeeper),
 		topics.NewAppModule(app.Keepers.TopicsKeeper),
+		routes.NewAppModule(app.Keepers.RoutesKeeper),
+		dispatch.NewAppModule(app.Keepers.DispatchKeeper),
+		payments.NewAppModule(app.Keepers.PaymentsKeeper),
+		jobs.NewAppModule(app.Keepers.JobsKeeper),
 		ibctm.NewAppModule(app.Keepers.TMLightClientModule),
 	}
 }
@@ -256,6 +276,7 @@ var initGenesisOrder = []string{
 	voteexttypes.ModuleName,
 	priceoracletypes.ModuleName,
 	listoracletypes.ModuleName,
+	randomnesstypes.ModuleName,
 	// Attestation refuses an issuer whose namespace x/policy does not know.
 	// The rest follow what they refer to: an obligation names attestations
 	// and intents, a delegation its intent, and a queued command an intent.
@@ -266,6 +287,11 @@ var initGenesisOrder = []string{
 	agentstypes.ModuleName,
 	obligationstypes.ModuleName,
 	topicstypes.ModuleName,
+	paymentstypes.ModuleName,
+	jobstypes.ModuleName,
+	dispatchtypes.ModuleName,
+	// It compares its open packets with x/ibc.
+	routestypes.ModuleName,
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
@@ -307,6 +333,8 @@ var beginBlockersOrder = []string{
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
+	// It writes down the first height of each month.
+	randomnesstypes.ModuleName,
 	// It records trips, so it must come before any module that pays out of a
 	// registered scope in its begin or end block. None does yet.
 	operationalrisktypes.ModuleName,
@@ -357,6 +385,9 @@ var endBlockerOrder = []string{
 	attestationtypes.ModuleName,
 	obligationstypes.ModuleName,
 	topicstypes.ModuleName,
+	// It compares balances with its books, so it follows everything that
+	// moves money.
+	routestypes.ModuleName,
 }
 
 func (app *TerraApp) SimulationManager() *module.SimulationManager {

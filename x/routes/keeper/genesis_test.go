@@ -1,6 +1,7 @@
 package keeper_test
 
 import (
+	"slices"
 	"testing"
 
 	"github.com/stretchr/testify/require"
@@ -41,11 +42,32 @@ func populated(t *testing.T) *fixture {
 	f.ok(res, err)
 	f.ok(f.msg.Resume(f.ctx, &types.MsgResume{Owner: owner, Incident: 1, SampleHeight: res.Sample.Height, Reason: "restored"}))
 	f.next()
-	// A mint that is not matched yet covers a loss of the same size.
 	f.minted("acme/b-minted", 100, 90, 2)
-	f.lose(98 + 2)
+	mint, message := f.gift(5)
+	f.ok(f.book("book", mint, message))
+	f.gift(6)
+	f.lose(2)
 	f.next()
 	return f
+}
+
+// restarted is a new chain with the state that f exports.
+func (f *fixture) restarted() *fixture {
+	f.Helper()
+	g, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(f, err)
+	h := bare(f.T)
+	h.nonce, *h.risk = f.nonce, *f.risk
+	h.ctx = f.ctx.WithMultiStore(h.ctx.MultiStore())
+	for _, name := range []string{"bank", "policy", "ibc"} {
+		it := f.ctx.KVStore(f.keys[name]).Iterator(nil, nil)
+		for ; it.Valid(); it.Next() {
+			h.ctx.KVStore(h.keys[name]).Set(it.Key(), it.Value())
+		}
+		require.NoError(f, it.Close())
+	}
+	require.NoError(f, h.k.InitGenesis(h.ctx, *g))
+	return h
 }
 
 func TestGenesisRoundTrip(t *testing.T) {
@@ -53,17 +75,7 @@ func TestGenesisRoundTrip(t *testing.T) {
 	g, err := f.k.ExportGenesis(f.ctx)
 	require.NoError(t, err)
 
-	h := bare(t)
-	h.risk.covered["route/"+mainID] = true
-	h.ctx = f.ctx.WithMultiStore(h.ctx.MultiStore())
-	for _, name := range []string{"bank", "policy", "ibc"} {
-		it := f.ctx.KVStore(f.keys[name]).Iterator(nil, nil)
-		for ; it.Valid(); it.Next() {
-			h.ctx.KVStore(h.keys[name]).Set(it.Key(), it.Value())
-		}
-		require.NoError(t, it.Close())
-	}
-	require.NoError(t, h.k.InitGenesis(h.ctx, *g))
+	h := f.restarted()
 	require.Equal(t, f.dump(), h.dump())
 
 	// The packet that was in flight ends on the new chain, and only once.
@@ -152,9 +164,20 @@ func TestGenesisRefusesInconsistentState(t *testing.T) {
 		"evidence of none": func(g *types.GenesisState) { g.Evidence[0].Id = "cctp-mint/none" },
 		"mint label":       func(g *types.GenesisState) { g.SimulatedMints[0].Simulated = false },
 		"mint amount":      func(g *types.GenesisState) { g.SimulatedMints[1].Amount = n(1) },
-		"operation":        func(g *types.GenesisState) { g.Operations[0].Digest = nil },
-		"nil amount":       func(g *types.GenesisState) { g.Requests[0].Held = types.Request{}.Held },
-		"checked":          func(g *types.GenesisState) { g.Checked = &types.LedgerKey{Account: "acme/none"} },
+		"mint not booked": func(g *types.GenesisState) {
+			g.Evidence = slices.DeleteFunc(g.Evidence, func(e types.UsedEvidence) bool { return e.Request == types.BookedBy(pool) })
+		},
+		"booked by hand": func(g *types.GenesisState) {
+			for i := range g.Movements {
+				if g.Movements[i].Kind == types.MovementKind_MOVEMENT_KIND_CORRECTION_CREDIT {
+					g.Movements[i].Kind = types.MovementKind_MOVEMENT_KIND_UNCLAIMED_MINT
+				}
+			}
+		},
+		"sample mints": func(g *types.GenesisState) { g.Incidents[1].Opened.Unconfirmed = n(1) },
+		"operation":    func(g *types.GenesisState) { g.Operations[0].Digest = nil },
+		"nil amount":   func(g *types.GenesisState) { g.Requests[0].Held = types.Request{}.Held },
+		"checked":      func(g *types.GenesisState) { g.Checked = &types.LedgerKey{Account: "acme/none"} },
 	} {
 		t.Run(name, func(t *testing.T) {
 			var g types.GenesisState

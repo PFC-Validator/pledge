@@ -33,6 +33,10 @@ func (s msgServer) PauseMarket(ctx context.Context, msg *types.MsgPauseMarket) (
 	return answer(&types.MsgPauseMarketResponse{}, s.k.PauseMarket(sdk.UnwrapSDKContext(ctx), msg))
 }
 
+func (s msgServer) SetMinLots(ctx context.Context, msg *types.MsgSetMinLots) (*types.MsgSetMinLotsResponse, error) {
+	return answer(&types.MsgSetMinLotsResponse{}, s.k.SetMinLots(sdk.UnwrapSDKContext(ctx), msg))
+}
+
 func (s msgServer) SettleBatch(ctx context.Context, msg *types.MsgSettleBatch) (*types.MsgSettleBatchResponse, error) {
 	return s.k.SettleBatch(sdk.UnwrapSDKContext(ctx), msg)
 }

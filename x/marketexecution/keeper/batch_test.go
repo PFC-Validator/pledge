@@ -468,3 +468,145 @@ func TestQueuedSettlement(t *testing.T) {
 	require.Equal(t, first, again)
 	require.Equal(t, before, f.dump())
 }
+
+func (f *fixture) limitBatch(orders uint32) {
+	f.Helper()
+	params, err := f.k.Params.Get(f.ctx)
+	require.NoError(f, err)
+	params.MaxBatchOrders = orders
+	require.NoError(f, f.k.Params.Set(f.ctx, params))
+}
+
+// Orders that cannot take part leave the places in a batch to the others.
+func TestIneligibleOrdersTakeNoPlaces(t *testing.T) {
+	const limit = 2
+	t.Run("new", func(t *testing.T) {
+		f := newFixture(t)
+		f.limitBatch(limit)
+		f.buy(alice, 10, 100)
+		f.sell(bob, 10, 100)
+		f.block()
+		// More than a batch may read, too.
+		for range limit*types.ReadFactor + 1 {
+			f.buy(carol, 1, 101)
+			f.sell(carol, 1, 99)
+		}
+		res, err := f.settle(1)
+		require.NoError(t, err)
+		require.EqualValues(t, 10, res.Batch.Lots)
+		require.Empty(t, res.Suspended)
+		f.sound()
+	})
+	t.Run("expired", func(t *testing.T) {
+		f := newFixture(t)
+		f.limitBatch(limit)
+		for range limit * 2 {
+			p, most := f.order(carol, types.Side_SIDE_BUY, 1, 101, 0)
+			doc := f.doc(carol, orderType, most, &p)
+			doc.Deadline = pledgeway.Deadline{Height: f.ctx.BlockHeight() + 1}
+			_, err := f.submit(carol, doc)
+			require.NoError(t, err)
+		}
+		f.buy(alice, 10, 100)
+		f.sell(bob, 10, 100)
+		f.block()
+		res, err := f.settle(1)
+		require.NoError(t, err)
+		require.EqualValues(t, 10, res.Batch.Lots)
+		require.Len(t, res.Suspended, limit, "the work of one batch is bounded")
+		f.sound()
+	})
+	t.Run("minimum not met", func(t *testing.T) {
+		f := newFixture(t)
+		f.limitBatch(limit)
+		var waiting []string
+		for range limit * 2 {
+			waiting = append(waiting, f.place(carol, types.Side_SIDE_BUY, 11, 101, 11))
+		}
+		f.buy(alice, 10, 100)
+		f.sell(bob, 10, 100)
+		f.block()
+		res, err := f.settle(1)
+		require.NoError(t, err)
+		require.EqualValues(t, 10, res.Batch.Lots)
+		require.Empty(t, res.Suspended)
+		for _, id := range waiting {
+			require.Equal(t, open, f.get(id).State)
+		}
+		f.sound()
+	})
+}
+
+// Even more of them than a batch may read cannot stop a market for good.
+func TestHiddenBookComesBack(t *testing.T) {
+	f := newFixture(t)
+	f.limitBatch(2)
+	for range 2*types.ReadFactor + 3 {
+		f.place(carol, types.Side_SIDE_BUY, 11, 101, 11)
+	}
+	f.buy(alice, 10, 100)
+	f.sell(bob, 10, 100)
+	f.block()
+	suspended := 0
+	for range 3 {
+		res, err := f.settle(1)
+		require.NoError(t, err)
+		suspended += len(res.Suspended)
+		for _, id := range res.Suspended {
+			require.Equal(t, types.ReasonMinimumNotMet, f.get(id).Reason)
+		}
+		if res.Batch.Lots > 0 {
+			require.EqualValues(t, 10, res.Batch.Lots)
+			require.Equal(t, 4, suspended)
+			f.sound()
+			f.restart()
+			return
+		}
+	}
+	t.Fatal("the orders below never traded")
+}
+
+// Someone who trades tiny lots with themselves at the best price fills every
+// batch. The owner can raise the smallest order, which clears them away.
+func TestOwnerClearsTinyOrders(t *testing.T) {
+	f := newFixture(t)
+	f.limitBatch(2)
+	var tiny []string
+	for range 6 {
+		tiny = append(tiny, f.buy(carol, 1, 101), f.sell(carol, 1, 99))
+	}
+	f.buy(alice, 10, 100)
+	f.sell(bob, 10, 100)
+	f.block()
+	res, err := f.settle(1)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, res.Batch.Lots)
+
+	set := func(owner account, lots uint64) error {
+		_, err := f.msg.SetMinLots(f.ctx, &types.MsgSetMinLots{Owner: owner.Addr, Market: venue, MinLots: lots})
+		return err
+	}
+	f.refused(pledgeway.ErrUnauthorized, func() error { return set(carol, 5) })
+	f.refused(nil, func() error { return set(desk, 0) })
+	require.NoError(t, set(desk, 5))
+	f.restart()
+	f.block()
+	res, err = f.settle(2)
+	require.NoError(t, err)
+	require.EqualValues(t, 10, res.Batch.Lots)
+	require.NotEmpty(t, res.Suspended)
+	id := res.Suspended[0]
+	require.Contains(t, tiny, id)
+	require.Equal(t, types.ReasonTooSmall, f.get(id).Reason)
+	f.refused(pledgeway.ErrState, func() error {
+		_, err := f.msg.ResumeOrder(f.ctx, &types.MsgResumeOrder{Principal: carol.Addr, OrderId: id})
+		return err
+	})
+	p, most := f.order(carol, types.Side_SIDE_BUY, 4, 100, 0)
+	doc := f.doc(carol, orderType, most, &p)
+	f.refused(nil, func() error { _, err := f.submit(carol, doc); return err })
+	_, err = f.cancel(carol, id)
+	require.NoError(t, err)
+	f.sound()
+	f.restart()
+}

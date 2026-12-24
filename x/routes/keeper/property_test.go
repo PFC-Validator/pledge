@@ -94,12 +94,8 @@ func TestRandomHistories(t *testing.T) {
 				f.next()
 			}
 			require.Equal(t, start, f.balance(addr(applicant))+f.balance(types.SimulatedSupply())+f.held()+f.balance(escrow)+lost, "no money was made")
-			unmatched := int64(0)
 			for _, id := range ids {
 				res := f.get(id)
-				if mints[id] != "" && res.Request.State == types.RequestState_REQUEST_STATE_AWAITING_MINT {
-					unmatched += 98
-				}
 				require.LessOrEqual(t, delivered[id], 1)
 				require.Equal(t, res.Request.Ended(), res.Receipt != nil)
 				if delivered[id] == 1 {
@@ -107,7 +103,7 @@ func TestRandomHistories(t *testing.T) {
 				}
 			}
 			now := f.position().Now
-			require.Equal(t, lost-unmatched, now.Expected.Sub(now.Balance).Int64())
+			require.Equal(t, lost, now.Expected.Sub(now.Balance).Int64())
 		})
 	}
 }

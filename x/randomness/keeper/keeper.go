@@ -49,6 +49,8 @@ type Keeper struct {
 	Shares collections.Map[collections.Triple[uint64, uint64, uint32], []byte]
 	Draws  collections.Map[string, types.Draw]
 	Audits collections.Map[string, types.Population]
+	// Months holds the first height of each month.
+	Months collections.Map[string, int64]
 }
 
 // NewKeeper returns a keeper whose validator abstains until SetSigner is
@@ -66,6 +68,7 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, policy typ
 			collections.TripleKeyCodec(collections.Uint64Key, collections.Uint64Key, collections.Uint32Key), collections.BytesValue),
 		Draws:  collections.NewMap(sb, types.DrawsKey, "draws", collections.StringKey, codec.CollValue[types.Draw](cdc)),
 		Audits: collections.NewMap(sb, types.AuditsKey, "audits", collections.StringKey, codec.CollValue[types.Population](cdc)),
+		Months: collections.NewMap(sb, types.MonthsKey, "months", collections.StringKey, collections.Int64Value),
 	}
 	schema, err := sb.Build()
 	if err != nil {

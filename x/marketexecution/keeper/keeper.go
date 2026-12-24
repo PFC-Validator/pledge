@@ -196,6 +196,25 @@ func (k *Keeper) PauseMarket(ctx sdk.Context, msg *types.MsgPauseMarket) error {
 	})
 }
 
+// SetMinLots changes the market's smallest order.
+func (k *Keeper) SetMinLots(ctx sdk.Context, msg *types.MsgSetMinLots) error {
+	return atomic(ctx, func(ctx sdk.Context) error {
+		m, err := k.market(ctx, msg.Market)
+		if err != nil {
+			return err
+		}
+		if m.Owner != msg.Owner {
+			return errorsmod.Wrapf(pledgeway.ErrUnauthorized, "%.80q does not own market %s", msg.Owner, m.Id)
+		}
+		m.MinLots = msg.MinLots
+		if err := m.Validate(types.Ceilings()); err != nil {
+			return err
+		}
+		emit(ctx, types.EventMinLotsSet, m.Id, attribute(types.AttributeLots, number(m.MinLots)))
+		return k.Markets.Set(ctx, m.Id, m)
+	})
+}
+
 // CanRelease refuses while an open intent rests on the reservation. Only the
 // intent's principal can open one, and it can always cancel it.
 func (k *Keeper) CanRelease(ctx sdk.Context, reservation collateral.Reservation) error {

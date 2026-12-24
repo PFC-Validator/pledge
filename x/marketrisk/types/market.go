@@ -18,14 +18,17 @@ func (c Config) Validate(p Params) error {
 	if c.BorrowLtvBps == 0 || c.BorrowLtvBps >= c.LiquidationLtvBps || c.LiquidationLtvBps > c.FullLtvBps || c.FullLtvBps > BasisPoints {
 		return invalid("the limits must ascend: 0 < borrow_ltv_bps < liquidation_ltv_bps <= full_ltv_bps <= %d", BasisPoints)
 	}
-	if c.CloseFactorBps == 0 || c.CloseFactorBps > BasisPoints || c.MaxDiscountBps >= BasisPoints {
-		return invalid("close_factor_bps must be 1 to %d and max_discount_bps below it", BasisPoints)
+	if c.CloseFactorBps < MinCloseFactorBps || c.CloseFactorBps > BasisPoints || c.MaxDiscountBps >= BasisPoints {
+		return invalid("close_factor_bps must be %d to %d and max_discount_bps below %d", MinCloseFactorBps, BasisPoints, BasisPoints)
 	}
 	if !exact.Positive(c.MinDebt) || !exact.Positive(c.DebtCeiling) || c.DebtCeiling.LT(c.MinDebt) {
 		return invalid("min_debt must be positive and debt_ceiling at least as much")
 	}
 	if !exact.Positive(c.MinPartialRepay) || !exact.NotNegative(c.MaxReserveDraw) {
 		return invalid("min_partial_repay must be positive and max_reserve_draw zero or more")
+	}
+	if c.MinPartialRepay.MulRaw(MinPartialPart).LT(c.MinDebt) {
+		return invalid("min_partial_repay must be at least 1/%d of min_debt", MinPartialPart)
 	}
 	if c.MaxPriceAgeSeconds <= 0 || c.MaxPriceAgeSeconds > MaxSeconds {
 		return invalid("max_price_age_seconds must be 1 to %d", MaxSeconds)
@@ -94,7 +97,7 @@ func digest(domain string, m pledgeway.Marshaler) ([]byte, error) {
 // NewPosition is an account without anything in it.
 func NewPosition(market, borrower string) Position {
 	zero := sdkmath.ZeroInt()
-	return Position{Market: market, Borrower: borrower, Collateral: zero, Debt: zero, Credit: zero, Impaired: zero}
+	return Position{Market: market, Borrower: borrower, Collateral: zero, Debt: zero, Credit: zero, Impaired: zero, BlockRepaid: zero}
 }
 
 // Empty reports whether nothing is left in a position.

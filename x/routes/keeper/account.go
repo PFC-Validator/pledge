@@ -69,8 +69,14 @@ func (k *Keeper) CreateAccount(ctx sdk.Context, msg *types.MsgCreateAccount) (ty
 	}
 	return a, atomic(ctx, func(ctx sdk.Context) error {
 		for _, denom := range a.Denoms {
-			// Anyone can send to the address before the account exists.
-			if err := k.setLedger(ctx, types.NewLedger(a.Id, denom, k.bank.GetBalance(ctx, address, denom).Amount)); err != nil {
+			// Anyone can send to the address before the account exists. A mint
+			// that came early is credited when it is confirmed.
+			minted, err := k.unconfirmed(ctx, a.Address, denom)
+			if err != nil {
+				return err
+			}
+			opening := sdkmath.MaxInt(k.bank.GetBalance(ctx, address, denom).Amount.Sub(minted), sdkmath.ZeroInt())
+			if err := k.setLedger(ctx, types.NewLedger(a.Id, denom, opening)); err != nil {
 				return err
 			}
 		}
@@ -97,13 +103,16 @@ func (k *Keeper) move(ctx sdk.Context, l *types.Ledger, m types.Movement) error 
 	return k.setLedger(ctx, *l)
 }
 
-// measure compares the account's balance with its ledger as they are now.
-func (k *Keeper) measure(ctx sdk.Context, l types.Ledger) types.Sample {
+// measure compares the account's balance with its ledger as they are now. A
+// mint that nobody has confirmed is expected too, or it would hide a loss.
+func (k *Keeper) measure(ctx sdk.Context, l types.Ledger) (types.Sample, error) {
+	address := types.AccountAddress(l.Account)
+	minted, err := k.unconfirmed(ctx, address.String(), l.Denom)
 	return types.Sample{
 		Account: l.Account, Denom: l.Denom, Height: ctx.BlockHeight(),
-		Balance:  k.bank.GetBalance(ctx, types.AccountAddress(l.Account), l.Denom).Amount,
-		Expected: l.Expected(), Movements: l.Movements,
-	}
+		Balance:  k.bank.GetBalance(ctx, address, l.Denom).Amount,
+		Expected: l.Expected().Add(minted), Unconfirmed: minted, Movements: l.Movements,
+	}, err
 }
 
 // spendable refuses while money is missing from the account, whether or not
@@ -117,7 +126,11 @@ func (k *Keeper) spendable(ctx sdk.Context, account, denom string) (types.Ledger
 	if l.Incident != 0 {
 		return l, pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrHeld, "incident %d pauses %s of account %s", l.Incident, denom, account), ReasonShortfall)
 	}
-	if missing := k.measure(ctx, l).Missing(); missing.IsPositive() {
+	now, err := k.measure(ctx, l)
+	if err != nil {
+		return l, err
+	}
+	if missing := now.Missing(); missing.IsPositive() {
 		return l, pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrHeld, "account %s is short of %s%s", account, missing, denom), ReasonShortfall)
 	}
 	return l, nil
@@ -133,7 +146,10 @@ func (k *Keeper) ObserveBalance(ctx sdk.Context, msg *types.MsgObserveBalance) (
 	if err != nil {
 		return types.Sample{}, 0, err
 	}
-	s := k.measure(ctx, l)
+	s, err := k.measure(ctx, l)
+	if err != nil {
+		return types.Sample{}, 0, err
+	}
 	err = atomic(ctx, func(ctx sdk.Context) error {
 		if err := k.record(ctx, &l, s); err != nil {
 			return err
@@ -243,7 +259,11 @@ func (k *Keeper) Correct(ctx sdk.Context, msg *types.MsgCorrect) (*types.MsgCorr
 			}
 			m.Incident = l.Incident
 			if m.Credit() {
-				if surplus := k.measure(ctx, l).Unexplained(); m.Amount.GT(surplus) {
+				now, err := k.measure(ctx, l)
+				if err != nil {
+					return err
+				}
+				if surplus := now.Unexplained(); m.Amount.GT(surplus) {
 					return errorsmod.Wrapf(pledgeway.ErrInsufficient, "only %s%s in account %s is unexplained", surplus, l.Denom, account.Id)
 				}
 			} else if err := k.explain(ctx, l.Incident, m.Amount); err != nil {
@@ -320,7 +340,10 @@ func (k *Keeper) Resume(ctx sdk.Context, msg *types.MsgResume) error {
 	if err != nil {
 		return err
 	}
-	now := k.measure(ctx, l)
+	now, err := k.measure(ctx, l)
+	if err != nil {
+		return err
+	}
 	switch {
 	case s.Height <= i.Opened.Height || s.Movements != l.Movements || uint64(ctx.BlockHeight()-s.Height) > params.MaxSampleAgeBlocks:
 		return errorsmod.Wrapf(pledgeway.ErrState, "the sample of height %d is stale", s.Height)
@@ -384,7 +407,10 @@ func (k *Keeper) EndBlocker(ctx sdk.Context) error {
 		return err
 	}
 	for _, l := range due {
-		s := k.measure(ctx, l)
+		s, err := k.measure(ctx, l)
+		if err != nil {
+			return err
+		}
 		if !s.Missing().IsPositive() {
 			continue
 		}

@@ -5,9 +5,11 @@ import (
 
 	"github.com/terra-money/core/v2/app/keepers"
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
+	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
 	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 )
 
@@ -35,5 +37,13 @@ func pledgewayCommands() map[string]*autocliv1.ModuleOptions {
 	options[policytypes.ModuleName].Tx.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
 		RpcMethod: "PublishFeed", FlagOptions: map[string]*autocliv1.FlagOptions{"sequence": {Name: "feed-sequence"}},
 	}}
+	options[jobstypes.ModuleName].Tx.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
+		RpcMethod: "SetWeights", FlagOptions: map[string]*autocliv1.FlagOptions{"ledger": {Name: "job-ledger"}},
+	}}
+	options[randomnesstypes.ModuleName].Query.RpcCommandOptions = []*autocliv1.RpcCommandOptions{
+		{RpcMethod: "GetDraw", Use: "draw [draw]", PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "draw"}}},
+		{RpcMethod: "Proof", Use: "proof [draw]", PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "draw"}}},
+		{RpcMethod: "GetRound", Use: "round [epoch] [round]", PositionalArgs: []*autocliv1.PositionalArgDescriptor{{ProtoField: "epoch"}, {ProtoField: "round"}}},
+	}
 	return options
 }

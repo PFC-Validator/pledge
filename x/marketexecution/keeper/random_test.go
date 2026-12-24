@@ -36,6 +36,9 @@ func TestRandomTrading(t *testing.T) {
 
 func trading(t *testing.T, r *rand.Rand) int {
 	f := newFixture(t)
+	if r.Intn(2) == 0 {
+		f.limitBatch(uint32(1 + r.Intn(4)))
+	}
 	bps := int64(10)
 	people := []account{alice, bob, carol}
 	orders := map[string]signed{}

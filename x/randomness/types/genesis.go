@@ -56,6 +56,9 @@ func (g GenesisState) Validate() error {
 	if err := g.validateShares(rounds); err != nil {
 		return err
 	}
+	if err := g.validateMonths(); err != nil {
+		return err
+	}
 	return g.validateDraws(rounds)
 }
 
@@ -122,6 +125,18 @@ func (g GenesisState) validateShares(rounds map[roundKey]Round) error {
 	return nil
 }
 
+func (g GenesisState) validateMonths() error {
+	for i, m := range g.Months {
+		if ValidatePeriod(m.Period) != nil || m.FirstHeight < 0 {
+			return invalid("%.20q is not a month or starts at a negative height", m.Period)
+		}
+		if i > 0 && (m.Period <= g.Months[i-1].Period || m.FirstHeight <= g.Months[i-1].FirstHeight) {
+			return invalid("month %s is out of order", m.Period)
+		}
+	}
+	return nil
+}
+
 func (g GenesisState) validateDraws(rounds map[roundKey]Round) error {
 	draws, used := map[string]Draw{}, map[roundKey]bool{}
 	for i, d := range g.Draws {
@@ -152,6 +167,7 @@ func (g GenesisState) validateDraws(rounds map[roundKey]Round) error {
 	if len(used) != len(rounds) {
 		return invalid("there is a round that no draw asked for")
 	}
+	audited := map[string]string{}
 	for i, a := range g.Audits {
 		d, ok := draws[a.Draw]
 		if !ok || i > 0 && a.Draw <= g.Audits[i-1].Draw {
@@ -165,6 +181,12 @@ func (g GenesisState) validateDraws(rounds map[roundKey]Round) error {
 			a.Population.EligibilityHeight != d.Height || d.Request.SamplingRule != beacon.SamplingRule ||
 			!bytes.Equal(a.Population.Commitment(), d.Request.InputCommitment) {
 			return invalid("the population of %s is not the one its draw committed", a.Draw)
+		}
+		for _, id := range a.Population.Members {
+			if other, ok := audited[id]; ok {
+				return invalid("obligation %s is in audits %s and %s", id, other, a.Draw)
+			}
+			audited[id] = a.Draw
 		}
 		delete(draws, a.Draw)
 	}
@@ -215,6 +237,9 @@ func (g GenesisState) Verify(chainID string, height int64) error {
 		if err := beacon.Verify(e.Participants[i].PublicShare, message, s.Signature); err != nil {
 			return invalid("share %d of round %d/%d is not valid: %v", s.Index, s.Epoch, s.Round, err)
 		}
+	}
+	if n := len(g.Months); n > 0 && g.Months[n-1].FirstHeight > height {
+		return invalid("month %s starts at a future height", g.Months[n-1].Period)
 	}
 	for _, d := range g.Draws {
 		if d.Request.ChainId != chainID || d.Height > height {

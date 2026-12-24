@@ -28,6 +28,9 @@ type book struct {
 	cash, reserve, deficit, drawn, liqs, fee int64
 	slots                                    []int64 // active funds of the bids
 	price                                    int64
+	// height is the block of sold, which is what it repaid of each position.
+	height int64
+	sold   map[string]int64
 }
 
 var discounts = []int64{0, 500, 1_000}
@@ -49,7 +52,10 @@ func (b *book) sell(collateral, wanted int64) (sold, proceeds int64) {
 }
 
 // liquidate returns false when the module must refuse.
-func (b *book) liquidate(who string) bool {
+func (b *book) liquidate(who string, height int64) bool {
+	if b.height != height {
+		b.height, b.sold = height, map[string]int64{}
+	}
 	a := b.at[who]
 	value := a.collateral * b.price
 	if a.debt*10_000 <= value*7_500 {
@@ -66,10 +72,12 @@ func (b *book) liquidate(who string) bool {
 	net := proceeds - fee - reserve
 	repaid := min(net, a.debt)
 	left := a.collateral - sold
-	if sold == 0 || left > 0 && repaid < min(target, 50) {
+	last, again := b.sold[who]
+	if sold == 0 || left > 0 && (repaid < min(target, 50) || again && repaid < a.debt && repaid <= last) {
 		b.slots = before
 		return false
 	}
+	b.sold[who] += repaid
 	b.fee, b.reserve, b.cash, b.liqs = b.fee+fee, b.reserve+reserve, b.cash+repaid, b.liqs+1
 	a.collateral, a.debt, a.credit = left, a.debt-repaid, a.credit+net-repaid
 	if left == 0 {
@@ -197,7 +205,7 @@ func compareMarket(t *testing.T, seed int64, steps int) {
 				}
 			}
 			before := *a
-			ok := b.liquidate(who)
+			ok := b.liquidate(who, f.ctx.BlockHeight())
 			_, err := f.liquidate(who, mkt)
 			require.Equal(t, ok, err == nil, "step %d: %v", step, err)
 			if !ok {
@@ -302,7 +310,7 @@ func TestCrash(t *testing.T) {
 				over++
 				continue
 			}
-			ok := b.liquidate(who)
+			ok := b.liquidate(who, f.ctx.BlockHeight())
 			_, err := f.liquidate(who, mkt)
 			require.Equal(t, ok, err == nil, "%s: %v", who, err)
 			if ok {

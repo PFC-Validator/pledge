@@ -10,6 +10,7 @@ import (
 	"cosmossdk.io/collections"
 	corestore "cosmossdk.io/core/store"
 	errorsmod "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
@@ -78,6 +79,11 @@ type Keeper struct {
 	// RiskOpen counts, for each x/operationalrisk scope, the packets that hold
 	// its capacity.
 	RiskOpen collections.Map[string, uint64]
+	// Unconfirmed is the total of the mints that arrived and have no movement
+	// yet, by recipient and denom. ConfirmMint or BookMint makes the movement.
+	Unconfirmed collections.Map[pairKey, sdkmath.Int]
+	// Commitments finds the request that a CCTP message was made for.
+	Commitments collections.Map[[]byte, string]
 }
 
 // NewKeeper wires the keeper. No CCTP adapter is enabled.
@@ -111,6 +117,8 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expec
 		Operations:     pledgeway.NewOperations(sb, types.OperationsKey, cdc),
 		Checked:        collections.NewItem(sb, types.CheckedKey, "checked", codec.CollValue[types.LedgerKey](cdc)),
 		RiskOpen:       collections.NewMap(sb, types.RiskOpenKey, "risk_open", collections.StringKey, collections.Uint64Value),
+		Unconfirmed:    collections.NewMap(sb, types.UnconfirmedKey, "unconfirmed", pairs, sdk.IntValue),
+		Commitments:    collections.NewMap(sb, types.CommitmentsKey, "commitments", collections.BytesKey, collections.StringValue),
 	}
 	schema, err := sb.Build()
 	if err != nil {

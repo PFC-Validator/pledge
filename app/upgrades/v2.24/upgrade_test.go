@@ -44,6 +44,7 @@ import (
 	upgrade "github.com/terra-money/core/v2/app/upgrades/v2.24"
 	"github.com/terra-money/core/v2/x/alliance/testutil"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
@@ -129,7 +130,7 @@ func (c *chain) export() map[string]json.RawMessage {
 // v223 returns a chain as the v2.23 binary leaves it when it stops for this
 // upgrade: none of the new stores, versions or accounts exist, and the plan
 // is due at the next height. squatted puts an ordinary account with a coin
-// at the escrow address.
+// at the address of every new module account.
 func v223(t *testing.T, squatted bool) (*chain, int64) {
 	t.Helper()
 	params.RegisterAddressesConfig()
@@ -179,14 +180,17 @@ func v223(t *testing.T, squatted bool) (*chain, int64) {
 		versions.Delete(key)
 	}
 	accounts := c.Keepers.AccountKeeper
-	escrow := accounts.GetModuleAddress(collateraltypes.ModuleName)
-	if acc := accounts.GetAccount(ctx, escrow); acc != nil {
-		accounts.RemoveAccount(ctx, acc)
-	}
-	if squatted {
-		require.NoError(t, c.Keepers.BankKeeper.SendCoins(ctx, c.sender(), escrow, sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 7))))
-		_, ordinary := accounts.GetAccount(ctx, escrow).(*authtypes.BaseAccount)
-		require.True(t, ordinary)
+	for _, name := range keepers.PledgewayAccounts {
+		addr := accounts.GetModuleAddress(name)
+		require.NotNil(t, addr, name)
+		if acc := accounts.GetAccount(ctx, addr); acc != nil {
+			accounts.RemoveAccount(ctx, acc)
+		}
+		if squatted {
+			require.NoError(t, c.Keepers.BankKeeper.SendCoins(ctx, c.sender(), addr, sdk.NewCoins(sdk.NewInt64Coin(sdk.DefaultBondDenom, 7))))
+			_, ordinary := accounts.GetAccount(ctx, addr).(*authtypes.BaseAccount)
+			require.True(t, ordinary, name)
+		}
 	}
 	require.NoError(t, c.Keepers.UpgradeKeeper.ScheduleUpgrade(ctx, plan))
 	cache.Write()
@@ -212,7 +216,7 @@ func v223(t *testing.T, squatted bool) (*chain, int64) {
 }
 
 func TestUpgradeFromV223(t *testing.T) {
-	for name, squatted := range map[string]bool{"clean": false, "coins at the escrow address": true} {
+	for name, squatted := range map[string]bool{"clean": false, "coins at the new accounts": true} {
 		t.Run(name, func(t *testing.T) { checkUpgrade(t, squatted) })
 	}
 }
@@ -227,7 +231,10 @@ func checkUpgrade(t *testing.T, squatted bool) {
 	require.Equal(t, height-1, c.LastBlockHeight())
 	escrow := c.Keepers.AccountKeeper.GetModuleAddress(collateraltypes.ModuleName)
 	before := c.export()
-	prior := c.Keepers.AccountKeeper.GetAccount(c.state(), escrow)
+	prior := map[string]sdk.AccountI{}
+	for _, name := range keepers.PledgewayAccounts {
+		prior[name] = c.Keepers.AccountKeeper.GetAccount(c.state(), authtypes.NewModuleAddress(name))
+	}
 
 	c.block()
 	ctx := c.state()
@@ -245,17 +252,22 @@ func checkUpgrade(t *testing.T, squatted bool) {
 		require.JSONEq(t, string(defaults[name]), string(state[name]), name)
 	}
 
-	account, ok := c.Keepers.AccountKeeper.GetAccount(ctx, escrow).(sdk.ModuleAccountI)
-	require.True(t, ok)
-	require.Equal(t, collateraltypes.ModuleName, account.GetName())
-	require.Empty(t, account.GetPermissions())
-	require.True(t, c.Keepers.BankKeeper.BlockedAddr(escrow))
-	if squatted {
-		require.Equal(t, prior.GetAccountNumber(), account.GetAccountNumber())
-		require.Equal(t, math.NewInt(7), c.Keepers.BankKeeper.GetBalance(ctx, escrow, sdk.DefaultBondDenom).Amount)
+	for _, name := range keepers.PledgewayAccounts {
+		addr := authtypes.NewModuleAddress(name)
+		account, ok := c.Keepers.AccountKeeper.GetAccount(ctx, addr).(sdk.ModuleAccountI)
+		require.True(t, ok, name)
+		require.Equal(t, name, account.GetName())
+		_, permissions := c.Keepers.AccountKeeper.GetModuleAddressAndPermissions(name)
+		require.ElementsMatch(t, permissions, account.GetPermissions(), name)
+		// x/collateral pays a job's reservation to the account of x/jobs.
+		require.Equal(t, name != jobstypes.ModuleName, c.Keepers.BankKeeper.BlockedAddr(addr), name)
+		if squatted {
+			require.Equal(t, prior[name].GetAccountNumber(), account.GetAccountNumber(), name)
+			require.Equal(t, math.NewInt(7), c.Keepers.BankKeeper.GetBalance(ctx, addr, sdk.DefaultBondDenom).Amount, name)
+		}
 	}
 
-	// Nothing else moved, apart from the escrow account itself.
+	// Nothing else moved, apart from the new accounts themselves.
 	after := c.export()
 	delete(before, authtypes.ModuleName)
 	delete(after, authtypes.ModuleName)

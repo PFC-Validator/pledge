@@ -81,9 +81,18 @@ check takes about 1.7 ms (measured here).
 ## Audits
 
 There is one audit for each namespace, funder and month, and a month cannot be
-drawn before it begins. Every obligation must have been funded by that funder in
-that namespace. The same message again returns the first request. Any other
-message for the same month is refused.
+drawn before it is over by block time. Every obligation must have been funded by that funder, in
+that namespace and in that month (UTC). So an obligation fits one audit only, and
+no other name gives its list a second draw. The same message again returns the
+first request. Any other message for the same month is refused.
+
+A rehearsal that cannot wait for a month to end can use `RequestRandomness` with
+the commitment that `draw-verify commit` prints, and sampling rule 1.
+
+An obligation stores the height of its funding and not the time. The begin blocker
+therefore records the first height of every month, and must run in every block.
+A chain exported before its first epoch loses this record, and what was funded
+before the export can then not be audited.
 
 A proof does **not** show that the list was complete: the chain cannot know what
 was left out. Whoever reads the audit must compare the population with the

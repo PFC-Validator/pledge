@@ -78,7 +78,7 @@ func (m Market) validate() error {
 	if m.Deficit.GT(m.DeficitTotal) || !m.UnitNum.IsPositive() || !m.UnitDen.IsPositive() || m.UnitNum.GT(MaxUnits) || m.UnitDen.GT(MaxUnits) {
 		return invalid("%s has impossible units or losses", what)
 	}
-	if m.Config.Version == 0 || m.Config.Version > m.LastConfig || m.PriceAfterUnixTime < 0 || m.PriceAfterUnixTime > MaxTime {
+	if m.Config.Version == 0 || m.Config.Version > m.LastConfig || m.PriceAfterUnixTime < 0 || m.PriceAfterUnixTime > MaxTime || m.LiquidationHeight < 0 {
 		return invalid("%s has an impossible version or time", what)
 	}
 	switch m.Lifecycle {
@@ -165,11 +165,11 @@ func (g GenesisState) Validate() error {
 		if _, err := pledgeway.Address("borrower", p.Borrower); err != nil {
 			return err
 		}
-		if err := amounts("position "+key, p.Collateral, p.Debt, p.Credit, p.Impaired); err != nil {
+		if err := amounts("position "+key, p.Collateral, p.Debt, p.Credit, p.Impaired, p.BlockRepaid); err != nil {
 			return err
 		}
 		// A debt without collateral is a loss, and a loss is recorded as one.
-		if p.Empty() || p.Debt.IsPositive() && p.Collateral.IsZero() || p.Impaired.GT(p.Debt) {
+		if p.Empty() || p.Debt.IsPositive() && p.Collateral.IsZero() || p.Impaired.GT(p.Debt) || p.LiquidatedHeight < 0 {
 			return invalid("position %s is empty or has an unrecorded loss", key)
 		}
 		m.debt, m.collateral = m.debt.Add(p.Debt), m.collateral.Add(p.Collateral)

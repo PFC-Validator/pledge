@@ -69,7 +69,10 @@ const (
 )
 
 // pledgewayModules are the modules under test.
-var pledgewayModules = []string{"policy", "attestation", "intents", "collateral", "obligations", "topics"}
+var pledgewayModules = []string{
+	"policy", "attestation", "intents", "collateral", "obligations", "topics", "operationalrisk", "agents",
+	"payments", "jobs", "routes", "dispatch", "randomness", "voteext", "priceoracle", "listoracle",
+}
 
 // actors are the accounts of the fixture. The rich ones start with Wealth of
 // Denom and Denom2. Everyone has gas money. Any other name passed to

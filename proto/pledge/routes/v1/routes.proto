@@ -78,6 +78,9 @@ enum MovementKind {
   MOVEMENT_KIND_CORRECTION_DEBIT = 6;
   // MOVEMENT_KIND_CORRECTION_CREDIT records money that came without one.
   MOVEMENT_KIND_CORRECTION_CREDIT = 7;
+  // MOVEMENT_KIND_UNCLAIMED_MINT is a mint that the owner booked because no
+  // request can claim it.
+  MOVEMENT_KIND_UNCLAIMED_MINT = 8;
 }
 
 // Movement is one change of an account's balance, counted once.
@@ -117,6 +120,12 @@ message Sample {
   ];
   // movements is the latest movement the sample includes.
   uint64 movements = 6;
+  // unconfirmed is the part of expected that is in mints without a movement.
+  string unconfirmed = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // IncidentState is the state of an incident.

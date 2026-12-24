@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"testing"
 
+	"cosmossdk.io/collections"
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
@@ -430,4 +431,104 @@ func TestQueriesPage(t *testing.T) {
 	v, err := f.qry.ScopeVersion(f.ctx, &types.QueryScopeVersionRequest{Scope: vault, Version: 1})
 	f.NoError(err)
 	f.Equal(pay, v.Version.Actions[0].Canonical)
+}
+
+// A trip during a recovery ends it, also when the same trip is active
+// already or the new one is less strict.
+func TestRepeatedTripEndsRecovery(t *testing.T) {
+	budgeted := func() types.ScopeVersion {
+		v := watched()
+		v.Budgets[0] = rolling(outflow, usd, 10_000, 1, 1)
+		v.Actions[2].Budgets = []string{outflow}
+		v.Triggers = append(v.Triggers, budgetTrigger(8_000, 0))
+		return v
+	}
+	guard := func(target types.State) func(*fixture) { return func(f *fixture) { f.guard(target) } }
+	see := func(revision uint64, value int64) func(*fixture) {
+		return func(f *fixture) { f.observe(observation(gap, revision, f.now(), value)) }
+	}
+	claim := func(operation string) func(*fixture) {
+		return func(f *fixture) {
+			f.NoError(f.settle(f.app, request(safe, operation, 8_000), false))
+			f.advance(1)
+		}
+	}
+	conflict := func(revision uint64) func(*fixture) {
+		return func(f *fixture) {
+			see(revision, 1)(f)
+			see(revision, 2)(f)
+		}
+	}
+	for name, c := range map[string]struct{ first, again func(*fixture) }{
+		"guardian, same level":  {guard(exitOnly), guard(exitOnly)},
+		"guardian, lower level": {guard(exitOnly), guard(restricted)},
+		"signal":                {see(2, 100), see(4, 100)},
+		"budget":                {claim("a"), claim("b")},
+		"conflict":              {conflict(2), conflict(4)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.register(budgeted())
+			see(1, 0)(f)
+			c.first(f)
+			_, before := f.state(vault)
+			count := len(f.incidents())
+			f.advance(2)
+			see(3, 0)(f)
+			f.reconcile("books", 0)
+			id := f.request(normal, "books")
+			f.approve(id, rec1, rec2)
+			c.again(f)
+			f.Len(f.incidents(), count+1)
+			f.Equal(1, f.events("RecoveryCancelled"))
+			f.Zero(f.scope().PendingRecovery)
+			_, after := f.state(vault)
+			f.Equal(before, after)
+
+			// Neither calm input nor time brings the recovery back.
+			f.restart()
+			f.advance(10)
+			see(5, 0)(f)
+			f.ErrorIs(f.finalize(id), pledgeway.ErrState)
+			f.ErrorIs(f.settle(f.app, request(pay, "x", 1), false), pledgeway.ErrHeld)
+			_, err := f.tryRequest(requester, normal, "books")
+			f.ErrorIs(err, pledgeway.ErrState, "the books are older than the trip")
+			f.reconcile("books 2", 0)
+			id = f.request(normal, "books 2")
+			f.approve(id, rec1, rec2)
+			f.advance(10)
+			f.NoError(f.finalize(id))
+			f.Empty(f.scope().ActiveIncidents)
+		})
+	}
+}
+
+// Old evidence alone does not end a recovery. Someone who trips on a bound
+// that is still reached does, once for each recovery.
+func TestKeeperTripDuringRecovery(t *testing.T) {
+	f := newFixture(t)
+	f.register(watched())
+	f.observe(observation(gap, 1, f.now(), 100))
+	f.reconcile("books", 0)
+	id := f.request(normal, "books")
+	f.NoError(f.k.Due.Set(f.ctx, collections.Join(f.ctx.BlockHeight()+1, vault)))
+	f.advance(1)
+	f.Equal(id, f.scope().PendingRecovery)
+	f.Len(f.incidents(), 1)
+
+	res, err := f.trip(stranger, gapTrip, 0)
+	f.NoError(err)
+	f.True(res.Recorded)
+	f.Zero(f.scope().PendingRecovery)
+	again, err := f.trip(stranger, gapTrip, 0)
+	f.NoError(err)
+	f.False(again.Recorded)
+	f.Equal(res.Incident, again.Incident)
+
+	f.reconcile("books", 0)
+	id = f.request(normal, "books")
+	f.observe(observation(gap, 2, f.now(), 0))
+	_, err = f.trip(stranger, gapTrip, 0)
+	f.ErrorIs(err, pledgeway.ErrState)
+	f.Equal(id, f.scope().PendingRecovery)
 }

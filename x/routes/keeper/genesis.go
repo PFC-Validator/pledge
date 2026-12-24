@@ -6,6 +6,7 @@ import (
 
 	"cosmossdk.io/collections"
 	errorsmod "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
@@ -123,6 +124,9 @@ func (k *Keeper) importRequests(ctx sdk.Context, g types.GenesisState) error {
 		if err := k.Requests.Set(ctx, r.Terms.Request, r); err != nil {
 			return err
 		}
+		if err := k.Commitments.Set(ctx, r.Commitment, r.Terms.Request); err != nil {
+			return err
+		}
 		if err := k.RouteRequests.Set(ctx, collections.Join(r.Terms.Route, r.Terms.Request)); err != nil {
 			return err
 		}
@@ -164,6 +168,14 @@ func (k *Keeper) importRequests(ctx sdk.Context, g types.GenesisState) error {
 	}
 	for _, m := range g.SimulatedMints {
 		if err := k.SimulatedMints.Set(ctx, m.Id, m); err != nil {
+			return err
+		}
+		if confirmed, err := k.Evidence.Has(ctx, types.MintEvidence(m.Id)); err != nil {
+			return err
+		} else if confirmed {
+			continue
+		}
+		if err := k.announce(ctx, m); err != nil {
 			return err
 		}
 	}
@@ -254,6 +266,45 @@ func (k *Keeper) checkInvariant(ctx sdk.Context) error {
 		if open := l.State == types.LegState_LEG_STATE_SUBMITTED; open != k.channels.HasPacketCommitment(ctx, transfertypes.PortID, l.Packet.Channel, l.Packet.Sequence) {
 			return errorsmod.Wrapf(sdkerrors.ErrLogic, "the packet of request %s is %s and x/ibc disagrees", l.Request, l.State)
 		}
+	}
+	for _, r := range g.Requests {
+		if id, err := k.Commitments.Get(ctx, r.Commitment); err != nil || id != r.Terms.Request {
+			return errorsmod.Wrapf(sdkerrors.ErrLogic, "the commitment of request %s is not indexed", r.Terms.Request)
+		}
+	}
+	return k.checkUnconfirmed(ctx, g)
+}
+
+// checkUnconfirmed adds the totals up again from the mints.
+func (k *Keeper) checkUnconfirmed(ctx sdk.Context, g *types.GenesisState) error {
+	want := make(map[[2]string]sdkmath.Int)
+	for _, m := range g.SimulatedMints {
+		confirmed, err := k.Evidence.Has(ctx, types.MintEvidence(m.Id))
+		if err != nil {
+			return err
+		}
+		if confirmed {
+			continue
+		}
+		key := [2]string{m.Recipient, m.Denom}
+		if sum, ok := want[key]; ok {
+			want[key] = sum.Add(m.Amount)
+		} else {
+			want[key] = m.Amount
+		}
+	}
+	entries := 0
+	if err := k.Unconfirmed.Walk(ctx, nil, func(key pairKey, total sdkmath.Int) (bool, error) {
+		entries++
+		if sum, ok := want[[2]string{key.K1(), key.K2()}]; !ok || !sum.Equal(total) {
+			return true, errorsmod.Wrapf(sdkerrors.ErrLogic, "the unconfirmed mints of %s to %s are not %s", key.K2(), key.K1(), total)
+		}
+		return false, nil
+	}); err != nil {
+		return err
+	}
+	if entries != len(want) {
+		return errorsmod.Wrap(sdkerrors.ErrLogic, "an unconfirmed mint is not counted")
 	}
 	return nil
 }

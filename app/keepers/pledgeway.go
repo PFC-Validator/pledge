@@ -16,20 +16,30 @@ import (
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	dispatchkeeper "github.com/terra-money/core/v2/x/dispatch/keeper"
+	dispatchtypes "github.com/terra-money/core/v2/x/dispatch/types"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
+	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
+	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
 	operationalrisktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
+	paymentskeeper "github.com/terra-money/core/v2/x/payments/keeper"
+	paymentstypes "github.com/terra-money/core/v2/x/payments/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	priceoraclekeeper "github.com/terra-money/core/v2/x/priceoracle/keeper"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
+	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
+	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
+	routestypes "github.com/terra-money/core/v2/x/routes/types"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
 	topicstypes "github.com/terra-money/core/v2/x/topics/types"
 	voteextkeeper "github.com/terra-money/core/v2/x/voteext/keeper"
@@ -41,13 +51,17 @@ var PledgewayStoreKeys = []string{
 	policytypes.StoreKey, attestationtypes.StoreKey, intentstypes.StoreKey,
 	collateraltypes.StoreKey, obligationstypes.StoreKey, topicstypes.StoreKey,
 	operationalrisktypes.StoreKey, agentstypes.StoreKey,
-	voteexttypes.StoreKey, priceoracletypes.StoreKey, listoracletypes.StoreKey,
+	voteexttypes.StoreKey, priceoracletypes.StoreKey, listoracletypes.StoreKey, randomnesstypes.StoreKey,
+	paymentstypes.StoreKey, jobstypes.StoreKey, routestypes.StoreKey, dispatchtypes.StoreKey,
 }
+
+// PledgewayAccounts are the module accounts that upgrade v2.24 adds.
+var PledgewayAccounts = []string{collateraltypes.ModuleName, jobstypes.ModuleName}
 
 // setPledgewayKeepers builds the modules of v2.24 and connects them. Which
 // handlers exist decides what a transaction does, so the set may depend only
 // on the chain ID, never on a node's own configuration.
-func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, chainID, authority string) {
+func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router dispatchkeeper.MessageRouter, chainID, authority string) {
 	// The bank hooks are attached to keepers.BankKeeper later. The pointer
 	// makes the modules' payments run them.
 	bank := &keepers.BankKeeper
@@ -73,6 +87,10 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, chainID, au
 		keepers.AttestationKeeper, keepers.CollateralKeeper, authority)
 	keepers.TopicsKeeper = topicskeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[topicstypes.StoreKey]), keepers.PolicyKeeper, authority)
+	keepers.PaymentsKeeper = paymentskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[paymentstypes.StoreKey]), paying, keepers.CollateralKeeper, keepers.IntentsKeeper, authority)
+	keepers.JobsKeeper = jobskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[jobstypes.StoreKey]), keepers.AccountKeeper, bank, paying, keepers.CollateralKeeper, authority)
 
 	keepers.PriceOracleKeeper = priceoraclekeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[priceoracletypes.StoreKey]), authority)
@@ -86,6 +104,9 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, chainID, au
 	// Every node must have the same slots, because they decide the state.
 	keepers.VoteExtKeeper.RegisterSlot(keepers.PriceOracleKeeper.Slot())
 	keepers.VoteExtKeeper.RegisterSlot(keepers.ListOracleKeeper.Slot())
+	keepers.RandomnessKeeper = randomnesskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[randomnesstypes.StoreKey]), keepers.PolicyKeeper, keepers.ObligationsKeeper, authority)
+	keepers.VoteExtKeeper.RegisterSlot(keepers.RandomnessKeeper.Slot())
 
 	// The wasm keeper is built later. The pointer finds it then.
 	keepers.OperationalRiskKeeper.SetContracts(operationalriskkeeper.WasmContracts(&keepers.WasmKeeper))
@@ -102,13 +123,50 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, chainID, au
 		guard(expected.HandlerFund, keepers.ObligationsKeeper.FundHandler()))
 	keepers.IntentsKeeper.RegisterHandler(expected.HandlerGuarantee,
 		guard(expected.HandlerGuarantee, keepers.CollateralKeeper.GuaranteeHandler()))
+	keepers.IntentsKeeper.RegisterHandler(expected.HandlerSettle,
+		guard(expected.HandlerSettle, keepers.PaymentsKeeper.SettleHandler()))
 
 	keepers.CollateralKeeper.RegisterHandler(expected.HandlerFund, keepers.ObligationsKeeper)
 	keepers.CollateralKeeper.RegisterHandler(expected.HandlerGuarantee, keepers.CollateralKeeper)
+	keepers.CollateralKeeper.RegisterHandler(expected.HandlerSettle, keepers.PaymentsKeeper)
+	keepers.CollateralKeeper.RegisterHandler(expected.HandlerJobPay, keepers.JobsKeeper)
 
 	keepers.TopicsKeeper.RegisterHandler(expected.HandlerIntentFill, 1, keepers.IntentsKeeper.CommandHandler())
+	keepers.TopicsKeeper.RegisterHandler(expected.HandlerJobRun, 1, keepers.JobsKeeper.CommandHandler())
+	keepers.TopicsKeeper.RegisterHandler(expected.HandlerDrawResult, 1, keepers.RandomnessKeeper.CommandHandler())
+
+	keepers.DispatchKeeper = dispatchkeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[dispatchtypes.StoreKey]), keepers.PolicyKeeper, dispatchkeeper.Topics(keepers.TopicsKeeper), authority)
+	// None of these messages pays anybody.
+	keepers.DispatchKeeper.RegisterNative("pledgeway", dispatchkeeper.MessageHandler(router, cdc, map[string]string{
+		"reserve": "/pledge.collateral.v1.MsgReserve",
+		"publish": "/pledge.topics.v1.MsgPublishEvent",
+	}))
+	keepers.DispatchKeeper.EnableWasm(&keepers.WasmKeeper, router)
+	keepers.DispatchKeeper.SetPrincipalCheck(func(ctx sdk.Context, origin sdk.AccAddress) error {
+		return checkPrincipal(ctx, keepers.RecoveryLock, origin)
+	})
+	keepers.TopicsKeeper.RegisterHandler(dispatchtypes.HandlerCall, dispatchtypes.HandlerVersion, keepers.DispatchKeeper.CallHandler())
+	keepers.TopicsKeeper.RegisterHandler(dispatchtypes.HandlerReply, dispatchtypes.HandlerVersion, keepers.DispatchKeeper.ReplyHandler())
 	if isTestChain(chainID) {
 		keepers.TopicsKeeper.RegisterHandler(expected.HandlerTest, 1, keepers.TopicsKeeper.TestHandler())
+	}
+}
+
+// setRoutesKeeper builds x/routes, which needs the transfer keeper. The
+// simulated CCTP exists on test chains only.
+func (keepers *TerraAppKeepers) setRoutesKeeper(cdc codec.Codec, chainID, authority string) {
+	keepers.RoutesKeeper = routeskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[routestypes.StoreKey]), &keepers.BankKeeper, keepers.AgentsKeeper.GuardPolicy(keepers.PolicyKeeper),
+		keepers.OperationalRiskKeeper.For(routestypes.ModuleName, 1), keepers.TransferKeeper, keepers.IBCKeeper.ChannelKeeper, authority)
+	keepers.RoutesKeeper.SetPrincipalCheck(func(ctx sdk.Context, principal sdk.AccAddress) error {
+		return checkPrincipal(ctx, keepers.RecoveryLock, principal)
+	})
+	keepers.OperationalRiskKeeper.RegisterSubjects(operationalrisktypes.TypeRoute, keepers.RoutesKeeper.RouteSubjects())
+	keepers.OperationalRiskKeeper.RegisterSubjects(operationalrisktypes.TypeIntermediateAccount, keepers.RoutesKeeper.AccountSubjects())
+	keepers.TopicsKeeper.RegisterHandler(routestypes.HandlerDispatch, 1, keepers.RoutesKeeper.CommandHandler())
+	if isTestChain(chainID) {
+		keepers.RoutesKeeper.EnableCCTP(keepers.RoutesKeeper.SimulatedCCTP())
 	}
 }
 
@@ -147,7 +205,11 @@ func (g principalGuard) check(ctx sdk.Context, principal string) error {
 	if err != nil {
 		return err
 	}
-	if err := g.lock.CheckPrincipal(ctx, addr); err != nil {
+	return checkPrincipal(ctx, g.lock, addr)
+}
+
+func checkPrincipal(ctx sdk.Context, lock *recoverylock.Lock, addr sdk.AccAddress) error {
+	if err := lock.CheckPrincipal(ctx, addr); err != nil {
 		return err
 	}
 	if err := blacklist.CheckAddress(ctx, addr, "principal"); err != nil {

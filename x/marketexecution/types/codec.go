@@ -11,6 +11,7 @@ import (
 func RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 	c.RegisterConcrete(&MsgCreateMarket{}, "marketexecution/MsgCreateMarket", nil)
 	c.RegisterConcrete(&MsgPauseMarket{}, "marketexecution/MsgPauseMarket", nil)
+	c.RegisterConcrete(&MsgSetMinLots{}, "marketexecution/MsgSetMinLots", nil)
 	c.RegisterConcrete(&MsgSettleBatch{}, "marketexecution/MsgSettleBatch", nil)
 	c.RegisterConcrete(&MsgSettleQuote{}, "marketexecution/MsgSettleQuote", nil)
 	c.RegisterConcrete(&MsgCancelOrder{}, "marketexecution/MsgCancelOrder", nil)
@@ -21,7 +22,7 @@ func RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 // RegisterInterfaces registers the messages and the Msg service.
 func RegisterInterfaces(r codectypes.InterfaceRegistry) {
 	r.RegisterImplementations((*sdk.Msg)(nil),
-		&MsgCreateMarket{}, &MsgPauseMarket{}, &MsgSettleBatch{}, &MsgSettleQuote{}, &MsgCancelOrder{}, &MsgResumeOrder{}, &MsgUpdateParams{},
+		&MsgCreateMarket{}, &MsgPauseMarket{}, &MsgSetMinLots{}, &MsgSettleBatch{}, &MsgSettleQuote{}, &MsgCancelOrder{}, &MsgResumeOrder{}, &MsgUpdateParams{},
 	)
 	msgservice.RegisterMsgServiceDesc(r, &_Msg_serviceDesc)
 }

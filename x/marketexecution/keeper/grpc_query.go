@@ -94,7 +94,8 @@ func (q queryServer) Orders(ctx context.Context, req *types.QueryOrdersRequest) 
 	return answer(&types.QueryOrdersResponse{Orders: list, Pagination: next}, err)
 }
 
-// Book adds up the open orders at each price, as far as a batch reads them.
+// Book adds up the open orders at each price, as many of each side as can take
+// part in one batch.
 // The number of the last batch and the height tell where to go on from.
 func (q queryServer) Book(c context.Context, req *types.QueryBookRequest) (*types.QueryBookResponse, error) {
 	if req == nil {
@@ -148,15 +149,20 @@ func (q queryServer) Preview(c context.Context, req *types.QueryPreviewRequest) 
 	}
 	// The next block can settle what is in this one.
 	ctx = ctx.WithBlockHeight(ctx.BlockHeight() + 1)
-	bids, asks, removed, err := q.k.match(ctx, m)
+	params, err := q.k.Params.Get(ctx)
 	if err != nil {
 		return nil, err
 	}
-	res := &types.QueryPreviewResponse{Result: result(ctx, m, bids, asks), NextHeight: ctx.BlockHeight()}
+	b := newBook(params)
+	r, err := q.k.propose(ctx, m, b)
+	if err != nil {
+		return nil, err
+	}
+	res := &types.QueryPreviewResponse{Result: r, NextHeight: ctx.BlockHeight()}
 	if m.LastBatch > 0 {
 		res.NextHeight = max(res.NextHeight, m.LastBatchHeight+int64(m.BatchBlocks))
 	}
-	for _, r := range removed {
+	for _, r := range b.removals() {
 		res.Unsettleable = append(res.Unsettleable, r.order)
 	}
 	res.Digest, err = res.Result.Hash()

@@ -13,10 +13,14 @@ option go_package = "github.com/terra-money/core/v2/x/marketexecution/types";
 service Msg {
   option (cosmos.msg.v1.service) = true;
 
-  // CreateMarket opens a market with terms that never change.
+  // CreateMarket opens a market. Only its smallest order can change later.
   rpc CreateMarket(MsgCreateMarket) returns (MsgCreateMarketResponse);
   // PauseMarket stops or resumes settlement. Orders can always be cancelled.
   rpc PauseMarket(MsgPauseMarket) returns (MsgPauseMarketResponse);
+  // SetMinLots changes the smallest order. Open orders below it leave the book
+  // with the next batches that reach them, so a market that is crowded with tiny
+  // orders can be cleared.
+  rpc SetMinLots(MsgSetMinLots) returns (MsgSetMinLotsResponse);
   // SettleBatch matches a market's book and settles the result. Anyone may.
   rpc SettleBatch(MsgSettleBatch) returns (MsgSettleBatchResponse);
   // SettleQuote exchanges a maker's quote and a taker's acceptance.
@@ -48,6 +52,9 @@ message MsgCreateMarket {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // min_lots is the smallest order. Whoever trades with themselves at the best
+  // price takes up room in a batch for only the fee on this many lots, and for
+  // nothing when that fee rounds down to zero. Set it well above that.
   uint64 min_lots = 7;
   uint64 batch_blocks = 8;
 }
@@ -67,6 +74,19 @@ message MsgPauseMarket {
 
 // MsgPauseMarketResponse is the response to MsgPauseMarket.
 message MsgPauseMarketResponse {}
+
+// MsgSetMinLots is signed by the market's owner.
+message MsgSetMinLots {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketexecution/MsgSetMinLots";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  uint64 min_lots = 3;
+}
+
+// MsgSetMinLotsResponse is the response to MsgSetMinLots.
+message MsgSetMinLotsResponse {}
 
 // MsgSettleBatch names the batch, so that a retry gets the first receipt.
 message MsgSettleBatch {

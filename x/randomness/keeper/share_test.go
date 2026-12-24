@@ -52,6 +52,7 @@ func newFixture(t testing.TB, g types.GenesisState, height int64) fixture {
 
 func (f fixture) at(height int64) fixture {
 	f.ctx = f.ctx.WithBlockHeight(height).WithBlockTime(at(height)).WithEventManager(sdk.NewEventManager())
+	require.NoError(f, f.k.BeginBlocker(f.ctx))
 	return f
 }
 
@@ -263,7 +264,7 @@ func TestRefusals(t *testing.T) {
 		"sample too big":  {func(m *types.MsgCommitAudit) { m.SampleSize = 101 }, "sample size"},
 		"month":           {func(m *types.MsgCommitAudit) { m.Period = "2026-13" }, "must be a month"},
 		"spelling":        {func(m *types.MsgCommitAudit) { m.Period = "2026-1" }, "must be a month"},
-		"future":          {func(m *types.MsgCommitAudit) { m.Period = "2027-01" }, "has not begun"},
+		"future":          {func(m *types.MsgCommitAudit) { m.Period = "2027-01" }, "has not ended"},
 		"funder":          {func(m *types.MsgCommitAudit) { m.Funder = "someone" }, "funder"},
 	} {
 		m := audit(month, batch(100))
@@ -368,6 +369,14 @@ func TestRandomDelivery(t *testing.T) {
 	}
 }
 
+func TestUnusedModuleExportsItsDefault(t *testing.T) {
+	f := newFixture(t, *types.DefaultGenesis(), 1)
+	require.NoError(t, f.k.BeginBlocker(f.at(2).ctx))
+	g, err := f.k.ExportGenesis(f.ctx)
+	require.NoError(t, err)
+	require.Equal(t, types.DefaultGenesis(), g)
+}
+
 func TestGenesisRefusals(t *testing.T) {
 	validators, files := newValidators(1, 1, 1, 1), map[*validator][]beacon.KeyFile{}
 	one := give(t, "one", types.Epoch{Number: 1, ActivationHeight: 1, RoundInterval: 3}, 3, validators, files)
@@ -443,8 +452,16 @@ func TestGenesisRefusals(t *testing.T) {
 		"draw chain":          func(g *types.GenesisState) { g.Draws[1].Request.ChainId = "x" },
 		"draw input":          func(g *types.GenesisState) { g.Draws[0].Request.InputCommitment[0] ^= 1 },
 		"draw digest":         func(g *types.GenesisState) { g.Draws[0].Digest = nil },
-		"population":          func(g *types.GenesisState) { g.Audits[0].Population.Members[0] = "demo/R000" },
-		"no population":       func(g *types.GenesisState) { g.Audits = nil },
+		"month":               func(g *types.GenesisState) { g.Months[0].Period = "2026-13" },
+		"month in the future": func(g *types.GenesisState) { g.Months[0].FirstHeight = 14 },
+		"months overlap": func(g *types.GenesisState) {
+			g.Months = append(g.Months, types.Month{Period: "2027-01", FirstHeight: 1})
+		},
+		"months out of order": func(g *types.GenesisState) {
+			g.Months = append(g.Months, types.Month{Period: "2026-11", FirstHeight: 3})
+		},
+		"population":    func(g *types.GenesisState) { g.Audits[0].Population.Members[0] = "demo/R000" },
+		"no population": func(g *types.GenesisState) { g.Audits = nil },
 	} {
 		g := export()
 		change(&g)

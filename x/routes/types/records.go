@@ -268,6 +268,10 @@ func MessageEvidence(domain uint32, nonce []byte) string {
 	return fmt.Sprintf("cctp-message/%s", MintID(domain, nonce))
 }
 
+// BookedBy stands for the request in the evidence of a booked mint. No
+// request ID has two slashes.
+func BookedBy(account string) string { return "account/" + account }
+
 func MintEvidence(id string) string { return "cctp-mint/" + id }
 
 func PacketEvidence(channel string, sequence uint64, outcome string) string {
@@ -315,7 +319,8 @@ func (i Incident) Open() bool { return i.State == IncidentState_INCIDENT_STATE_O
 // Credit reports whether the movement brought money in.
 func (m Movement) Credit() bool {
 	switch m.Kind {
-	case MovementKind_MOVEMENT_KIND_DEPOSIT, MovementKind_MOVEMENT_KIND_MINT, MovementKind_MOVEMENT_KIND_REFUND, MovementKind_MOVEMENT_KIND_CORRECTION_CREDIT:
+	case MovementKind_MOVEMENT_KIND_DEPOSIT, MovementKind_MOVEMENT_KIND_MINT, MovementKind_MOVEMENT_KIND_REFUND, MovementKind_MOVEMENT_KIND_CORRECTION_CREDIT,
+		MovementKind_MOVEMENT_KIND_UNCLAIMED_MINT:
 		return true
 	default:
 		return false

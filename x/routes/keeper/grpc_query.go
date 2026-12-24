@@ -96,7 +96,10 @@ func (q queryServer) Account(goCtx context.Context, req *types.QueryAccountReque
 		if err != nil {
 			return nil, err
 		}
-		now := q.k.measure(ctx, l)
+		now, err := q.k.measure(ctx, l)
+		if err != nil {
+			return nil, err
+		}
 		res.Positions = append(res.Positions, types.Position{
 			Ledger: l, Now: now, Missing: now.Missing(), Unexplained: now.Unexplained(), Paused: l.Incident != 0 || now.Missing().IsPositive(),
 		})

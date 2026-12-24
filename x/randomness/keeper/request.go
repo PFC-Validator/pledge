@@ -145,8 +145,11 @@ func (k *Keeper) Request(ctx sdk.Context, msg *types.MsgRequestRandomness) (type
 	return request, false, err
 }
 
-// CommitAudit checks that every obligation was funded by the funder, stores the
-// list and commits the draw over it.
+// CommitAudit checks that every obligation was funded by the funder in the
+// named month, stores the list and commits the draw over it. An obligation has
+// one namespace, one funder and one month of funding, and they name the audit,
+// so it can be in no other. Otherwise one list could be drawn under several
+// names until a draw pleases.
 func (k *Keeper) CommitAudit(ctx sdk.Context, msg *types.MsgCommitAudit) (types.DrawRequest, bool, error) {
 	draw := msg.Namespace + "/" + types.AuditName(msg.Period, msg.Funder)
 	old, digest, found, err := k.existing(ctx, draw, msg)
@@ -166,10 +169,10 @@ func (k *Keeper) CommitAudit(ctx sdk.Context, msg *types.MsgCommitAudit) (types.
 	if err := types.ValidatePeriod(msg.Period); err != nil {
 		return types.DrawRequest{}, false, err
 	}
-	// Otherwise the owner could draw now under a later month's name and choose
-	// which of the results to call that month's audit.
-	if now := ctx.BlockTime().UTC().Format("2006-01"); msg.Period > now {
-		return types.DrawRequest{}, false, errorsmod.Wrapf(pledgeway.ErrState, "period %s has not begun", msg.Period)
+	// There is one audit of a month, so what is funded after it would never be
+	// in any.
+	if msg.Period >= types.PeriodOf(ctx.BlockTime()) {
+		return types.DrawRequest{}, false, errorsmod.Wrapf(pledgeway.ErrState, "period %s has not ended", msg.Period)
 	}
 	population := types.Population{
 		Subject: msg.Funder, Period: msg.Period, EligibilityHeight: ctx.BlockHeight(),
@@ -181,8 +184,12 @@ func (k *Keeper) CommitAudit(ctx sdk.Context, msg *types.MsgCommitAudit) (types.
 	if err := k.checkOwner(ctx, msg.Namespace, msg.Requester); err != nil {
 		return types.DrawRequest{}, false, err
 	}
+	month, err := k.span(ctx, msg.Period)
+	if err != nil {
+		return types.DrawRequest{}, false, err
+	}
 	for _, id := range msg.Obligations {
-		if err := k.checkFunded(ctx, id, msg.Namespace, msg.Funder, params.MaxIdLength); err != nil {
+		if err := k.checkEligible(ctx, id, msg.Namespace, msg.Funder, month, params.MaxIdLength); err != nil {
 			return types.DrawRequest{}, false, err
 		}
 	}
@@ -196,7 +203,7 @@ func (k *Keeper) CommitAudit(ctx sdk.Context, msg *types.MsgCommitAudit) (types.
 	return request, false, k.Audits.Set(ctx, draw, population)
 }
 
-func (k *Keeper) checkFunded(ctx sdk.Context, id, namespace, funder string, max uint32) error {
+func (k *Keeper) checkEligible(ctx sdk.Context, id, namespace, funder string, month span, max uint32) error {
 	in, _, err := pledgeway.ParseRef(id, max)
 	if err != nil {
 		return err
@@ -211,6 +218,9 @@ func (k *Keeper) checkFunded(ctx sdk.Context, id, namespace, funder string, max 
 	funded := o.State == obligationstypes.ObligationState_OBLIGATION_STATE_FUNDED || o.State == obligationstypes.ObligationState_OBLIGATION_STATE_CLOSED
 	if !funded || o.Funding == nil {
 		return errorsmod.Wrapf(pledgeway.ErrState, "obligation %s is not funded", id)
+	}
+	if h := o.Funding.Height; h < month.first || h > month.last {
+		return errorsmod.Wrapf(pledgeway.ErrState, "obligation %s was funded at height %d, and the month has heights %d to %d", id, h, month.first, month.last)
 	}
 	return nil
 }

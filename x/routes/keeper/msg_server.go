@@ -106,6 +106,10 @@ func (s msgServer) Correct(ctx context.Context, msg *types.MsgCorrect) (*types.M
 	return s.k.Correct(sdk.UnwrapSDKContext(ctx), msg)
 }
 
+func (s msgServer) BookMint(ctx context.Context, msg *types.MsgBookMint) (*types.MsgBookMintResponse, error) {
+	return s.k.BookMint(sdk.UnwrapSDKContext(ctx), msg)
+}
+
 func (s msgServer) Resume(ctx context.Context, msg *types.MsgResume) (*types.MsgResumeResponse, error) {
 	if err := s.k.Resume(sdk.UnwrapSDKContext(ctx), msg); err != nil {
 		return nil, err

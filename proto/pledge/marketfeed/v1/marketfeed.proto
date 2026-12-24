@@ -1,0 +1,159 @@
+syntax = "proto3";
+package pledge.marketfeed.v1;
+
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/cmd/marketreplica/feed";
+
+// Event is the payload of an entry with schema "marketfeed.event/1" on a
+// market's results topic. The venue publishes one in the transaction of each
+// change. The entry's sequence is the execution order, and its time the
+// execution time.
+message Event {
+  string chain_id = 1;
+  string market = 2;
+  oneof change {
+    Placed placed = 3;
+    Traded traded = 4;
+    Closed closed = 5;
+    Anchor anchor = 6;
+  }
+}
+
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  SIDE_BUY = 1;
+  SIDE_SELL = 2;
+}
+
+// Placed puts an order into the book.
+message Placed {
+  string order_id = 1;
+  Side side = 2;
+  // price is in ticks and quantity in lots.
+  uint64 price = 3;
+  uint64 quantity = 4;
+  // priority rises with every order of the market. It decides at one price.
+  uint64 priority = 5;
+}
+
+// Traded is one settled fill. An order that has nothing left leaves the book.
+message Traded {
+  string fill_id = 1;
+  string buy_order_id = 2;
+  string sell_order_id = 3;
+  uint64 price = 4;
+  uint64 quantity = 5;
+  uint64 buy_remaining = 6;
+  uint64 sell_remaining = 7;
+}
+
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_CANCELLED = 1;
+  OUTCOME_EXPIRED = 2;
+  // OUTCOME_REJECTED is for a request that never became an order.
+  OUTCOME_REJECTED = 3;
+}
+
+// Closed ends an order for good. The order may be one that nobody saw placed,
+// such as after a cancel that overtook its placement.
+message Closed {
+  string order_id = 1;
+  Outcome outcome = 2;
+  uint64 remaining = 3;
+  string reason = 4;
+}
+
+// Anchor commits to the book after everything before this entry. digest is the
+// SHA-256 of a Book under the domain "pledge.marketfeed.v1.Book".
+message Anchor { bytes digest = 1; }
+
+// Order is an order in the book.
+message Order {
+  string order_id = 1;
+  Side side = 2;
+  uint64 price = 3;
+  uint64 quantity = 4;
+  uint64 remaining = 5;
+  uint64 priority = 6;
+}
+
+// Book is every open order, in ascending priority.
+message Book {
+  string chain_id = 1;
+  string market = 2;
+  repeated Order orders = 3 [(gogoproto.nullable) = false];
+}
+
+// Snapshot is a book and the position of the anchor that commits to it.
+message Snapshot {
+  Book book = 1 [(gogoproto.nullable) = false];
+  string topic = 2;
+  uint64 sequence = 3;
+}
+
+// Request is what the sequencing committee puts in order. The signature is the
+// principal's, which the venue checks and a replica does not.
+message Request {
+  string chain_id = 1;
+  string market = 2;
+  enum Kind {
+    KIND_UNSPECIFIED = 0;
+    KIND_PLACE = 1;
+    KIND_CANCEL = 2;
+  }
+  Kind kind = 3;
+  string order_id = 4;
+  bytes body = 5;
+  bytes signature = 6;
+}
+
+// Checkpoint is one certified batch. The committee signs it under the domain
+// "pledge.marketfeed.v1.Checkpoint".
+message Checkpoint {
+  string chain_id = 1;
+  string market = 2;
+  uint64 epoch = 3;
+  // batch starts at 1 and rises by one.
+  uint64 batch = 4;
+  // first and last are the positions of the batch. Positions start at 1 and
+  // have no holes.
+  uint64 first = 5;
+  uint64 last = 6;
+  // previous is the digest of the checkpoint before, or empty in the first.
+  bytes previous = 7;
+  // root is the Merkle root over the requests.
+  bytes root = 8;
+}
+
+message Signature {
+  bytes public_key = 1;
+  bytes signature = 2;
+}
+
+// Batch is a checkpoint with its proof and content.
+message Batch {
+  Checkpoint checkpoint = 1 [(gogoproto.nullable) = false];
+  repeated Signature signatures = 2 [(gogoproto.nullable) = false];
+  // requests are encoded Request messages in the order of their positions.
+  repeated bytes requests = 3;
+}
+
+// Sequencing is what a sequencing replica serves.
+service Sequencing {
+  // Batches returns the batches after one, oldest first.
+  rpc Batches(BatchesRequest) returns (BatchesResponse);
+}
+
+message BatchesRequest {
+  string market = 1;
+  uint64 after = 2;
+  uint32 limit = 3;
+}
+
+message BatchesResponse {
+  repeated Batch batches = 1 [(gogoproto.nullable) = false];
+  // latest is the last batch the replica has.
+  uint64 latest = 2;
+}

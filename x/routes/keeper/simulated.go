@@ -133,6 +133,9 @@ func (k *Keeper) SimulateMint(ctx sdk.Context, msg *types.MsgSimulateMint) (type
 		if err := k.SimulatedMints.Set(ctx, mint.Id, mint); err != nil {
 			return err
 		}
+		if err := k.announce(ctx, mint); err != nil {
+			return err
+		}
 		emit(ctx, types.EventSimulatedMint, mint.Id,
 			sdk.NewAttribute(types.AttributeSimulated, strconv.FormatBool(true)),
 			sdk.NewAttribute(types.AttributeRecipient, mint.Recipient),

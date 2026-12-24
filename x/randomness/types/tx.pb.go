@@ -164,11 +164,11 @@ type MsgCommitAudit struct {
 	Requester string `protobuf:"bytes,1,opt,name=requester,proto3" json:"requester,omitempty"`
 	Namespace string `protobuf:"bytes,2,opt,name=namespace,proto3" json:"namespace,omitempty"`
 	Funder    string `protobuf:"bytes,3,opt,name=funder,proto3" json:"funder,omitempty"`
-	// period is a calendar month in UTC, "YYYY-MM", that has begun.
+	// period is a calendar month in UTC, "YYYY-MM", that is over.
 	Period     string `protobuf:"bytes,4,opt,name=period,proto3" json:"period,omitempty"`
 	SampleSize uint32 `protobuf:"varint,5,opt,name=sample_size,json=sampleSize,proto3" json:"sample_size,omitempty"`
 	// obligations are in ascending order without repeats. Each must be in the
-	// namespace and funded by the funder. The module cannot tell whether one is
+	// namespace and funded by the funder in the period. The module cannot tell whether one is
 	// missing: compare the list with the journal of x/obligations.
 	Obligations []string `protobuf:"bytes,6,rep,name=obligations,proto3" json:"obligations,omitempty"`
 }

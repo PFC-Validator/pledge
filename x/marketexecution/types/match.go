@@ -30,11 +30,21 @@ func (e Entry) least() uint64 { return min(max(e.MinLots, 1), e.Lots) }
 // It returns no fills when nothing can trade. Every step follows from the
 // arguments alone, so all nodes and solvers get the same result.
 func Match(bids, asks []Entry) (price, lots uint64, fills []BatchFill) {
+	bids, asks = LeaveOut(bids, asks)
+	c := cross(bids, asks)
+	if c.lots == 0 {
+		return 0, 0, nil
+	}
+	return c.price(bids, asks), c.lots, append(c.fills(bids[:c.bids], c.bidPart), c.fills(asks[:c.asks], c.askPart)...)
+}
+
+// LeaveOut returns a book without the orders that rule 3 leaves out of it.
+func LeaveOut(bids, asks []Entry) ([]Entry, []Entry) {
 	bids, asks = slices.Clone(bids), slices.Clone(asks)
 	for {
 		c := cross(bids, asks)
 		if c.lots == 0 {
-			return 0, 0, nil
+			return bids, asks
 		}
 		if last := c.bids - 1; c.bidPart < bids[last].least() {
 			bids = slices.Delete(bids, last, last+1)
@@ -44,7 +54,7 @@ func Match(bids, asks []Entry) (price, lots uint64, fills []BatchFill) {
 			asks = slices.Delete(asks, last, last+1)
 			continue
 		}
-		return c.price(bids, asks), c.lots, append(c.fills(bids[:c.bids], c.bidPart), c.fills(asks[:c.asks], c.askPart)...)
+		return bids, asks
 	}
 }
 

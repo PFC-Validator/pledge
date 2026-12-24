@@ -18,6 +18,10 @@ const (
 
 	// BasisPoints is one, in hundredths of a percent.
 	BasisPoints = 10_000
+	// MinCloseFactorBps and MinPartialPart keep a market from selling a failing
+	// position in crumbs, which would take blocks and protect nobody.
+	MinCloseFactorBps = 1_000
+	MinPartialPart    = 10
 	// MaxSeconds bounds a duration, so that sums of times cannot overflow.
 	MaxSeconds = 10 * 365 * 24 * 3600
 	// MaxTime bounds a consensus time.
@@ -83,8 +87,7 @@ var (
 	EventsKey       = collections.NewPrefix(7)
 	OpenEventsKey   = collections.NewPrefix(8)
 	DueKey          = collections.NewPrefix(9)
-	BlockWorkKey    = collections.NewPrefix(10)
-	OperationsKey   = collections.NewPrefix(11)
+	OperationsKey   = collections.NewPrefix(10)
 )
 
 func invalid(format string, args ...any) error {

@@ -79,7 +79,8 @@ func (m *LedgerKey) GetDenom() string {
 
 // UsedEvidence is evidence that can never be used again.
 type UsedEvidence struct {
-	Id      string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	Id string `protobuf:"bytes,1,opt,name=id,proto3" json:"id,omitempty"`
+	// request used it. A mint that the owner booked has "account/<account>".
 	Request string `protobuf:"bytes,2,opt,name=request,proto3" json:"request,omitempty"`
 }
 

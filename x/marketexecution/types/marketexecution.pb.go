@@ -109,7 +109,7 @@ type Market struct {
 	Lot cosmossdk_io_math.Int `protobuf:"bytes,5,opt,name=lot,proto3,customtype=cosmossdk.io/math.Int" json:"lot"`
 	// tick is how many quote units one step of the price adds for one lot.
 	Tick cosmossdk_io_math.Int `protobuf:"bytes,6,opt,name=tick,proto3,customtype=cosmossdk.io/math.Int" json:"tick"`
-	// min_lots is the smallest order.
+	// min_lots is the smallest order. The owner can change it.
 	MinLots uint64 `protobuf:"varint,7,opt,name=min_lots,json=minLots,proto3" json:"min_lots,omitempty"`
 	// batch_blocks is the least number of blocks from one batch to the next.
 	BatchBlocks uint64 `protobuf:"varint,8,opt,name=batch_blocks,json=batchBlocks,proto3" json:"batch_blocks,omitempty"`
@@ -1495,7 +1495,8 @@ func (m *Use) GetIntentId() string {
 type Params struct {
 	MaxIdLength uint32 `protobuf:"varint,1,opt,name=max_id_length,json=maxIdLength,proto3" json:"max_id_length,omitempty"`
 	MaxPageSize uint32 `protobuf:"varint,2,opt,name=max_page_size,json=maxPageSize,proto3" json:"max_page_size,omitempty"`
-	// max_batch_orders bounds how many orders of each side a batch reads.
+	// max_batch_orders bounds how many orders of each side take part in a batch.
+	// Those that cannot take part do not count, up to a multiple of it.
 	MaxBatchOrders uint32 `protobuf:"varint,3,opt,name=max_batch_orders,json=maxBatchOrders,proto3" json:"max_batch_orders,omitempty"`
 	// max_failures bounds how many orders a batch drops because their transfer
 	// failed.

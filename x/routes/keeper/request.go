@@ -124,6 +124,9 @@ func (k *Keeper) OpenRequest(ctx sdk.Context, msg *types.MsgOpenRequest) ([]byte
 		if err := k.setLeg(ctx, ibc); err != nil {
 			return err
 		}
+		if err := k.Commitments.Set(ctx, commitment, t.Request); err != nil {
+			return err
+		}
 		if err := k.RouteRequests.Set(ctx, collections.Join(route.Id, t.Request)); err != nil {
 			return err
 		}

@@ -26,6 +26,9 @@ const (
 	MaxPrice = 1 << 48
 	// MaxBatchBlocks bounds the time between a market's batches.
 	MaxBatchBlocks = 1_000_000
+	// ReadFactor times the orders that a batch may have is how many of each side
+	// it reads to find them.
+	ReadFactor = 5
 	// QuoteFillID names the one fill of a quote or an acceptance.
 	QuoteFillID = "trade"
 	// QuoteMarket is the market that the fee schedule sees for quoted trades.
@@ -62,6 +65,7 @@ var (
 const (
 	EventMarketCreated  = "MarketCreated"
 	EventMarketPaused   = "MarketPaused"
+	EventMinLotsSet     = "MinLotsSet"
 	EventOrderAccepted  = "OrderAccepted"
 	EventOrderClosed    = "OrderClosed"
 	EventOrderSuspended = "OrderSuspended"
@@ -103,4 +107,6 @@ const (
 	ReasonReservation     = "reservation_insufficient"
 	ReasonBeneficiary     = "beneficiary_blocked"
 	ReasonSettlementFails = "settlement_failed"
+	ReasonTooSmall        = "below_market_minimum"
+	ReasonMinimumNotMet   = "minimum_not_met"
 )

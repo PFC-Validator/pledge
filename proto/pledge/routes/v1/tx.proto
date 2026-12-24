@@ -40,6 +40,9 @@ service Msg {
   rpc ObserveBalance(MsgObserveBalance) returns (MsgObserveBalanceResponse);
   // Correct records money that moved without a request.
   rpc Correct(MsgCorrect) returns (MsgCorrectResponse);
+  // BookMint credits a mint that no request can claim. No request can claim it
+  // afterwards.
+  rpc BookMint(MsgBookMint) returns (MsgBookMintResponse);
   // Resume ends an incident.
   rpc Resume(MsgResume) returns (MsgResumeResponse);
   // UpdateParams replaces the parameters. Governance only.
@@ -217,8 +220,8 @@ message MsgObserveBalanceResponse {
 }
 
 // MsgCorrect is signed by the account's owner. A debit needs an open incident
-// that it explains. A credit needs money in the account that no record
-// explains.
+// that it explains. A credit needs money in the account that no record and no
+// mint explains.
 message MsgCorrect {
   option (cosmos.msg.v1.signer) = "owner";
   option (amino.name) = "routes/MsgCorrect";
@@ -240,6 +243,26 @@ message MsgCorrect {
 
 // MsgCorrectResponse is the response to MsgCorrect.
 message MsgCorrectResponse {
+  uint64 movement = 1;
+}
+
+// MsgBookMint is signed by the account's owner. It is refused while there is a
+// request that could still confirm the mint.
+message MsgBookMint {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgBookMint";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string account = 3;
+  string adapter = 4;
+  string mint = 5;
+  // message is the CCTP message the mint was made for.
+  bytes message = 6;
+}
+
+// MsgBookMintResponse is the response to MsgBookMint.
+message MsgBookMintResponse {
   uint64 movement = 1;
 }
 

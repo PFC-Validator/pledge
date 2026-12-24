@@ -45,9 +45,7 @@ type Keeper struct {
 	// OpenEvents is each market's event that has not happened, if it has one.
 	OpenEvents collections.Map[string, uint64]
 	// Due lists the markets that the start of a block has to look at, by time.
-	Due collections.KeySet[dueKey]
-	// BlockWork counts this block's liquidations.
-	BlockWork  collections.Item[uint64]
+	Due        collections.KeySet[dueKey]
 	Operations pledgeway.Operations
 }
 
@@ -69,7 +67,6 @@ func NewKeeper(
 		Events:       collections.NewMap(sb, types.EventsKey, "events", numbered, codec.CollValue[types.MarketEvent](cdc)),
 		OpenEvents:   collections.NewMap(sb, types.OpenEventsKey, "open_events", str, collections.Uint64Value),
 		Due:          collections.NewKeySet(sb, types.DueKey, "due", collections.PairKeyCodec(collections.Int64Key, str)),
-		BlockWork:    collections.NewItem(sb, types.BlockWorkKey, "block_work", collections.Uint64Value),
 		Operations:   pledgeway.NewOperations(sb, types.OperationsKey, cdc),
 	}
 	schema, err := sb.Build()

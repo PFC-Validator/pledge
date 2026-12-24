@@ -13,12 +13,20 @@ type TerraAppConfig struct {
 	WASMConfig wasmtypes.NodeConfig `mapstructure:"wasm"`
 
 	Observations ObservationsConfig `mapstructure:"observations"`
+
+	Randomness RandomnessConfig `mapstructure:"randomness"`
 }
 
 // ObservationsConfig says where a validator reads what it reports in its vote
 // extensions.
 type ObservationsConfig struct {
 	Sidecar string `mapstructure:"sidecar"`
+}
+
+// RandomnessConfig says where a validator keeps its shares of the randomness
+// keys.
+type RandomnessConfig struct {
+	Keys string `mapstructure:"keys"`
 }
 
 const observationsTemplate = `
@@ -30,6 +38,15 @@ const observationsTemplate = `
 # Address of observerd on this machine, as "unix:///run/observerd.sock" or
 # "http://127.0.0.1:PORT". Without it this validator reports no prices or lists.
 sidecar = "{{ .Observations.Sidecar }}"
+
+###############################################################################
+###                        Randomness                                       ###
+###############################################################################
+
+[randomness]
+# Directory with the key shares that beacon-dkg wrote for this validator.
+# Without it this validator checks the shares of others and signs none.
+keys = "{{ .Randomness.Keys }}"
 `
 
 // initAppConfig helps to override default appConfig template and configs.

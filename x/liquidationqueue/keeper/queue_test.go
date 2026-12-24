@@ -231,6 +231,34 @@ func TestWorkIsBounded(t *testing.T) {
 	}
 }
 
+// The bids that a block activates by itself are counted over all queues. A
+// flood in one queue still holds up no other, because anyone can activate a
+// bid that is due and no limit applies to that.
+func TestFloodedQueueDoesNotHoldUpAnother(t *testing.T) {
+	f := setup(t, terms(0))
+	other := terms(0)
+	other.Market = "acme/other"
+	_, err := f.msg.CreateQueue(f.ctx, &types.MsgCreateQueue{Owner: owner, Id: "acme/flood", Terms: other})
+	f.NoError(err)
+	g, err := f.k.ExportGenesis(f.ctx)
+	f.NoError(err)
+	for i := range int(g.Params.MaxBlockActivations) {
+		who := markettest.Account("b" + strconv.Itoa(i))
+		f.bank.Add(f.ctx, markettest.Addr(who), usd, n(1))
+		_, err := f.msg.PlaceBid(f.ctx, &types.MsgPlaceBid{Bidder: who, OperationId: "flood", Queue: "acme/flood", Amount: sdk.NewInt64Coin(usd, 1)})
+		f.NoError(err)
+	}
+	bid := f.bid(alice, 0, 500)
+	f.advance(delay)
+	_, err = f.sell(request("l1", 100, 5, 500))
+	f.ErrorIs(err, pledgeway.ErrInsufficient)
+	_, err = f.msg.ActivateBid(f.ctx, &types.MsgActivateBid{Signer: bob, Queue: queue, Bid: bid})
+	f.NoError(err)
+	_, err = f.sell(request("l1", 100, 5, 500))
+	f.NoError(err)
+	f.NoError(f.k.CheckInvariant(f.ctx))
+}
+
 func TestQuoteMatchesTheSaleAndChangesNothing(t *testing.T) {
 	f := setup(t, terms(0, 1_000))
 	f.bid(alice, 0, 1_050)

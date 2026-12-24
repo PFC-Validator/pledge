@@ -160,6 +160,7 @@ func TestCloseFactor(t *testing.T) {
 	f.Less(p.Health.LtvBps, uint32(8_000))
 
 	// Sold in parts, so that each one fits into a small budget.
+	f.blocks(1)
 	f.quote(60)
 	small := &types.MsgLiquidate{Liquidator: keep, OperationId: f.op(), Market: mkt, Borrower: alice, MinRepay: n(0), MaxCollateral: n(10)}
 	r, err = f.msg.Liquidate(f.ctx, small)
@@ -246,7 +247,7 @@ func TestFailedFillLeavesNothing(t *testing.T) {
 		_, err := f.msg.Liquidate(ctx, &types.MsgLiquidate{Liquidator: keep, OperationId: "nested", Market: mkt, Borrower: alice, MinRepay: n(0), MaxCollateral: n(0)})
 		return err
 	}
-	fails(pledgeway.ErrInsufficient)
+	fails(pledgeway.ErrLimit)
 	f.policy.Refuse[pledgeway.ChainScope] = pledgeway.ErrDenied
 	fails(pledgeway.ErrDenied)
 	delete(f.policy.Refuse, pledgeway.ChainScope)
@@ -484,6 +485,86 @@ func TestLiquidationsAreBoundedByBudgetAndBlock(t *testing.T) {
 	_, err = f.liquidate(bob, mkt)
 	f.NoError(err)
 	f.sound()
+}
+
+// A market that is out of liquidations for the block stops no other one.
+func TestMarketsDoNotShareThroughput(t *testing.T) {
+	f := setup(t)
+	f.open("acme/m2", "acme/q2", silver, 0)
+	g, _ := f.state()
+	p := g.Params
+	p.MaxBlockLiquidations = 1
+	_, err := f.msg.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: gov, Params: p})
+	f.NoError(err)
+	f.prices.Set(f.ctx, silver, usd, 100, 0)
+	for _, id := range []string{mkt, "acme/m2"} {
+		f.loan(alice, id, 1_000, 60_000)
+		f.loan(bob, id, 1_000, 60_000)
+	}
+	f.bid("acme/q1", 0, 10_000_000)
+	f.bid("acme/q2", 0, 10_000_000)
+	f.advance(delay)
+	f.quote(65)
+	f.prices.Set(f.ctx, silver, usd, 65, 0)
+	for _, id := range []string{mkt, "acme/m2"} {
+		_, err = f.liquidate(alice, id)
+		f.NoError(err)
+		_, err = f.liquidate(bob, id)
+		f.ErrorIs(err, pledgeway.ErrLimit)
+	}
+	f.sound()
+}
+
+// A borrower who sells a little of their own position takes one place of the
+// market's, and cannot keep a full sale away with it.
+func TestSmallSalesDoNotShieldAPosition(t *testing.T) {
+	f := setup(t)
+	f.loan(alice, mkt, 1_000, 60_000)
+	f.bid("acme/q1", 0, 10_000_000)
+	f.advance(delay)
+	f.quote(75)
+	sell := func(most int64) error {
+		_, err := f.msg.Liquidate(f.ctx, &types.MsgLiquidate{Liquidator: alice, OperationId: f.op(), Market: mkt, Borrower: alice, MinRepay: n(0), MaxCollateral: n(most)})
+		return err
+	}
+	count := 0
+	for range 200 {
+		if sell(1) == nil {
+			count++
+		}
+	}
+	f.Equal(1, count)
+	f.Error(sell(1))
+	f.Equal(uint32(1), f.market(mkt).BlockPositions)
+	_, err := f.liquidate(alice, mkt)
+	f.NoError(err)
+	f.Greater(f.last(mkt).Repaid.Int64(), int64(29_000))
+	f.Equal(uint32(1), f.market(mkt).BlockPositions)
+	// A second full sale would repay less, so it waits for the next block.
+	f.quote(65)
+	f.restart()
+	_, err = f.liquidate(alice, mkt)
+	f.ErrorIs(err, pledgeway.ErrLimit)
+	f.Equal([]string{types.ReasonThroughput}, pledgeway.Reasons(err))
+	f.blocks(1)
+	_, err = f.liquidate(alice, mkt)
+	f.NoError(err)
+	f.sound()
+}
+
+func TestConfigsThatOnlySellCrumbsAreRefused(t *testing.T) {
+	f := setup(t)
+	for name, edit := range map[string]func(c *types.Config){
+		"close factor": func(c *types.Config) { c.CloseFactorBps = types.MinCloseFactorBps - 1 },
+		"partial":      func(c *types.Config) { c.MinPartialRepay = n(9) },
+	} {
+		c := config("acme/q1")
+		edit(&c)
+		f.Error(c.Validate(types.DefaultParams()), name)
+	}
+	c := config("acme/q1")
+	c.CloseFactorBps, c.MinPartialRepay = types.MinCloseFactorBps, n(10)
+	f.NoError(c.Validate(types.DefaultParams()))
 }
 
 func TestGenesisRefusesWhatDoesNotAddUp(t *testing.T) {

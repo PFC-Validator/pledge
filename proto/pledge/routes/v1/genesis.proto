@@ -16,6 +16,7 @@ message LedgerKey {
 // UsedEvidence is evidence that can never be used again.
 message UsedEvidence {
   string id = 1;
+  // request used it. A mint that the owner booked has "account/<account>".
   string request = 2;
 }
 

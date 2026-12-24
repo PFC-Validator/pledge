@@ -143,13 +143,14 @@ func validateBeneficiary(address string) error {
 	return err
 }
 
-// Validate checks the terms of an order for a market.
-func (o OrderPayload) Validate(m Market, p Params) error {
+// Validate checks the terms of an order. The market's smallest order is not
+// among them, because it can change after an order was accepted.
+func (o OrderPayload) Validate(p Params) error {
 	if o.Side != Side_SIDE_BUY && o.Side != Side_SIDE_SELL {
 		return invalid("an order buys or sells")
 	}
-	if o.Lots < m.MinLots || o.Lots > MaxLots {
-		return invalid("market %s takes orders of %d to %d lots", m.Id, m.MinLots, uint64(MaxLots))
+	if o.Lots == 0 || o.Lots > MaxLots {
+		return invalid("an order has 1 to %d lots", uint64(MaxLots))
 	}
 	if o.MinLots > o.Lots {
 		return invalid("min_lots is above the order's lots")
@@ -188,7 +189,7 @@ func DecodeOrder(doc intents.IntentDoc) (OrderPayload, error) {
 
 // CheckOrder compares an order with the intent that carries it.
 func CheckOrder(doc intents.IntentDoc, o OrderPayload, m Market, p Params) error {
-	if err := o.Validate(m, p); err != nil {
+	if err := o.Validate(p); err != nil {
 		return err
 	}
 	most, err := o.MaxDebit(m)

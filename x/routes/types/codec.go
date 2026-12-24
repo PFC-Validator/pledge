@@ -21,6 +21,7 @@ func RegisterLegacyAminoCodec(c *codec.LegacyAmino) {
 	c.RegisterConcrete(&MsgRecover{}, "routes/MsgRecover", nil)
 	c.RegisterConcrete(&MsgObserveBalance{}, "routes/MsgObserveBalance", nil)
 	c.RegisterConcrete(&MsgCorrect{}, "routes/MsgCorrect", nil)
+	c.RegisterConcrete(&MsgBookMint{}, "routes/MsgBookMint", nil)
 	c.RegisterConcrete(&MsgResume{}, "routes/MsgResume", nil)
 	c.RegisterConcrete(&MsgUpdateParams{}, "routes/MsgUpdateParams", nil)
 }
@@ -31,7 +32,7 @@ func RegisterInterfaces(r codectypes.InterfaceRegistry) {
 		&MsgCreateAccount{}, &MsgSetRoute{}, &MsgActivateRoute{}, &MsgOpenRequest{},
 		&MsgReportBurn{}, &MsgConfirmAttestation{}, &MsgConfirmMint{}, &MsgSimulateMint{},
 		&MsgDispatch{}, &MsgRecover{}, &MsgObserveBalance{}, &MsgCorrect{},
-		&MsgResume{}, &MsgUpdateParams{},
+		&MsgBookMint{}, &MsgResume{}, &MsgUpdateParams{},
 	)
 	msgservice.RegisterMsgServiceDesc(r, &_Msg_serviceDesc)
 }

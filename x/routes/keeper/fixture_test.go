@@ -464,6 +464,20 @@ func (f *fixture) minted(request string, in, out, fee int64) (mint string) {
 	return res.Mint
 }
 
+// gift is a mint to the account that no request asked for.
+func (f *fixture) gift(amount int64) (mint string, message []byte) {
+	f.Helper()
+	m, a := f.attest(f.message([]byte("a gift"), amount, 0))
+	res, err := f.msg.SimulateMint(f.ctx, &types.MsgSimulateMint{Signer: stranger, Message: m, Attestation: a})
+	f.ok(res, err)
+	f.next()
+	return res.Mint, m
+}
+
+func (f *fixture) book(op, mint string, message []byte) (*types.MsgBookMintResponse, error) {
+	return f.msg.BookMint(f.ctx, &types.MsgBookMint{Owner: owner, OperationId: op, Account: pool, Adapter: "simulated", Mint: mint, Message: message})
+}
+
 func nameOf(ref string) string { _, name, _ := pledgeway.ParseRef(ref, 100); return name }
 
 // ready takes a request to the point where its packet can be sent.

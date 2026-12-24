@@ -21,7 +21,8 @@ message Config {
   uint32 borrow_ltv_bps = 3;
   uint32 liquidation_ltv_bps = 4;
   uint32 full_ltv_bps = 5;
-  // close_factor_bps is the part of a debt that one liquidation repays.
+  // close_factor_bps is the part of a debt that one liquidation repays, at
+  // least a tenth.
   uint32 close_factor_bps = 6;
   // max_discount_bps is the deepest slot that a liquidation may sell to.
   uint32 max_discount_bps = 7;
@@ -37,7 +38,8 @@ message Config {
     (gogoproto.nullable) = false
   ];
   // min_partial_repay is the least that a liquidation repays when the queue
-  // cannot buy enough for all it should.
+  // cannot buy enough for all it should, or the liquidator sells less. It is
+  // at least a tenth of min_debt.
   string min_partial_repay = 10 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
@@ -212,6 +214,10 @@ message Market {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // liquidation_height is the last block with a liquidation, and
+  // block_positions is how many positions it was of.
+  int64 liquidation_height = 29;
+  uint32 block_positions = 30;
 }
 
 // PendingConfig waits for its approval and its height. A market has at most one.
@@ -249,6 +255,14 @@ message Position {
   // impaired is the part of the debt that the collateral was not worth when
   // someone last looked. It is an expected loss and not a realized one.
   string impaired = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // liquidated_height is the last block in which the position was liquidated,
+  // and block_repaid is what that repaid in all.
+  int64 liquidated_height = 7;
+  string block_repaid = 8 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
@@ -413,8 +427,9 @@ message Params {
   uint32 max_page_size = 2;
   uint32 max_reference_length = 3;
   uint64 max_notice_blocks = 4;
-  // max_block_liquidations bounds the liquidations in one block, over all
-  // markets. A market's own throughput is a budget in x/operationalrisk.
+  // max_block_liquidations bounds the positions that each market liquidates in
+  // one block. No market takes from another one's. A market can set itself a
+  // lower throughput as a budget in x/operationalrisk.
   uint32 max_block_liquidations = 5;
   // max_block_markets bounds the markets looked at when a block begins.
   uint32 max_block_markets = 6;

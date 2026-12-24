@@ -19,9 +19,6 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 		if err := k.Params.Set(ctx, g.Params); err != nil {
 			return err
 		}
-		if err := k.BlockWork.Set(ctx, 0); err != nil {
-			return err
-		}
 		for _, m := range g.Markets {
 			m.Custody = k.escrow.Address(m.Id).String()
 			if err := k.backed(ctx, m); err != nil {
@@ -69,8 +66,7 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 	})
 }
 
-// ExportGenesis returns the module's whole state. How many liquidations the
-// block had is left out, because the next block starts from zero.
+// ExportGenesis returns the module's whole state.
 func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 	params, err := k.Params.Get(ctx)
 	if err != nil {

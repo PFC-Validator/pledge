@@ -25,6 +25,7 @@ var (
 	_ module.HasGenesis          = AppModule{}
 	_ module.HasServices         = AppModule{}
 	_ appmodule.AppModule        = AppModule{}
+	_ appmodule.HasBeginBlocker  = AppModule{}
 	_ module.HasConsensusVersion = AppModule{}
 )
 
@@ -68,6 +69,11 @@ func NewAppModule(k *keeper.Keeper) AppModule { return AppModule{keeper: k} }
 func (AppModule) IsAppModule()             {}
 func (AppModule) IsOnePerModuleType()      {}
 func (AppModule) ConsensusVersion() uint64 { return ConsensusVersion }
+
+// BeginBlock records the first height of each month.
+func (m AppModule) BeginBlock(ctx context.Context) error {
+	return m.keeper.BeginBlocker(sdk.UnwrapSDKContext(ctx))
+}
 
 func (m AppModule) RegisterServices(c module.Configurator) {
 	types.RegisterMsgServer(c.MsgServer(), keeper.NewMsgServerImpl(m.keeper))

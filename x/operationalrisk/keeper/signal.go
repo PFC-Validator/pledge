@@ -154,16 +154,38 @@ func (k *Keeper) prune(ctx sdk.Context, stream *types.Stream, history uint32) er
 	return nil
 }
 
-// tripConflict applies a signal's conflict rule once until it is cleared.
-func (k *Keeper) tripConflict(ctx sdk.Context, l *live, s types.Signal, record types.SignalRecord, o types.Observation) (uint64, error) {
+// repeated returns the newest active trip that match accepts, for a trip that
+// adds nothing to it. While a recovery is open there is none: that recovery
+// did not know of the new trip, so it has to be recorded and end it.
+func (k *Keeper) repeated(ctx sdk.Context, l *live, match func(types.Incident) bool) (uint64, error) {
+	if l.PendingRecovery != 0 {
+		return 0, nil
+	}
+	return k.newest(ctx, l, match)
+}
+
+// newest returns the newest active trip that match accepts, or zero.
+func (k *Keeper) newest(ctx sdk.Context, l *live, match func(types.Incident) bool) (uint64, error) {
 	incidents, err := k.active(ctx, l)
 	if err != nil {
 		return 0, err
 	}
-	for _, i := range incidents {
-		if i.Kind == types.IncidentKind_INCIDENT_KIND_CONFLICT && i.Signal == s.Name {
-			return 0, nil
+	for _, i := range slices.Backward(incidents) {
+		if match(i) {
+			return i.Id, nil
 		}
+	}
+	return 0, nil
+}
+
+// tripConflict applies a signal's conflict rule once until it is cleared or a
+// recovery is requested.
+func (k *Keeper) tripConflict(ctx sdk.Context, l *live, s types.Signal, record types.SignalRecord, o types.Observation) (uint64, error) {
+	old, err := k.repeated(ctx, l, func(i types.Incident) bool {
+		return i.Kind == types.IncidentKind_INCIDENT_KIND_CONFLICT && i.Signal == s.Name
+	})
+	if err != nil || old != 0 {
+		return 0, err
 	}
 	return k.trip(ctx, l, types.Incident{
 		Kind: types.IncidentKind_INCIDENT_KIND_CONFLICT, Signal: s.Name, TargetState: s.ConflictState,
@@ -173,7 +195,8 @@ func (k *Keeper) tripConflict(ctx sdk.Context, l *live, s types.Signal, record t
 
 // tripReached records a trip for every trigger whose bound is reached and that
 // has no active trip. With an observation, only its triggers are judged, and
-// they judge it even if its revision is in conflict.
+// they judge it even if its revision is in conflict. It is new evidence, so it
+// also ends an open recovery of a trigger that is tripped already.
 func (k *Keeper) tripReached(ctx sdk.Context, l *live, initiator string, o *types.Observation) ([]uint64, error) {
 	views, err := k.views(ctx, l)
 	if err != nil {
@@ -195,7 +218,7 @@ func (k *Keeper) tripReached(ctx sdk.Context, l *live, initiator string, o *type
 		if !f.reached {
 			continue
 		}
-		id, recorded, err := k.tripTrigger(ctx, l, t, f, initiator, "")
+		id, recorded, err := k.tripTrigger(ctx, l, t, f, o != nil, initiator, "")
 		if err != nil {
 			return nil, err
 		}
@@ -206,19 +229,28 @@ func (k *Keeper) tripReached(ctx sdk.Context, l *live, initiator string, o *type
 	return ids, nil
 }
 
-// tripTrigger records a trigger's trip, or returns the active one.
-func (k *Keeper) tripTrigger(ctx sdk.Context, l *live, t types.Trigger, f finding, initiator, reason string) (uint64, bool, error) {
-	incidents, err := k.active(ctx, l)
+// tripTrigger records a trigger's trip, or returns the active one. renewed
+// means that something new reached the bound, as the mark of a budget trigger
+// does too. Without it an open recovery is left alone, because it was
+// requested with the active trip in view.
+func (k *Keeper) tripTrigger(ctx sdk.Context, l *live, t types.Trigger, f finding, renewed bool, initiator, reason string) (uint64, bool, error) {
+	mark := collections.Join(l.Id, t.Id)
+	marked, err := k.Reached.Has(ctx, mark)
 	if err != nil {
 		return 0, false, err
 	}
-	for _, i := range incidents {
-		if i.Kind == types.IncidentKind_INCIDENT_KIND_TRIGGER && i.Trigger == t.Id {
-			return i.Id, false, nil
-		}
-	}
-	if err := k.Reached.Remove(ctx, collections.Join(l.Id, t.Id)); err != nil {
+	if err := k.Reached.Remove(ctx, mark); err != nil {
 		return 0, false, err
+	}
+	find := k.newest
+	if renewed || marked {
+		find = k.repeated
+	}
+	old, err := find(ctx, l, func(i types.Incident) bool {
+		return i.Kind == types.IncidentKind_INCIDENT_KIND_TRIGGER && i.Trigger == t.Id
+	})
+	if err != nil || old != 0 {
+		return old, false, err
 	}
 	id, err := k.trip(ctx, l, types.Incident{
 		Kind: types.IncidentKind_INCIDENT_KIND_TRIGGER, Trigger: t.Id, Signal: t.Signal, TargetState: t.TargetState,
@@ -262,7 +294,8 @@ func (k *Keeper) trip(ctx sdk.Context, l *live, i types.Incident) (uint64, error
 }
 
 // Trip restricts a scope for its guardian, or for anyone when a registered
-// trigger is reached. The same trip again returns the active one.
+// trigger is reached. The same trip again returns the active one, unless a
+// recovery is open. Then it is a new trip and ends the recovery.
 func (k *Keeper) Trip(ctx sdk.Context, msg *types.MsgTrip) (id uint64, recorded bool, err error) {
 	params, err := k.Params.Get(ctx)
 	if err != nil {
@@ -295,10 +328,10 @@ func (k *Keeper) Trip(ctx sdk.Context, msg *types.MsgTrip) (id uint64, recorded 
 	}
 	if incidents, err := k.active(ctx, l); err != nil {
 		return 0, false, err
-	} else if !f.reached && !tripped(incidents, t.Id) {
+	} else if !f.reached && (l.PendingRecovery != 0 || !tripped(incidents, t.Id)) {
 		return 0, false, errorsmod.Wrapf(pledgeway.ErrState, "trigger %s has not reached its bound", t.Id)
 	}
-	return k.tripTrigger(ctx, l, t, f, msg.Signer, msg.Reason)
+	return k.tripTrigger(ctx, l, t, f, true, msg.Signer, msg.Reason)
 }
 
 func (k *Keeper) tripGuardian(ctx sdk.Context, l *live, msg *types.MsgTrip) (uint64, bool, error) {
@@ -308,17 +341,15 @@ func (k *Keeper) tripGuardian(ctx sdk.Context, l *live, msg *types.MsgTrip) (uin
 	if msg.TargetState <= types.State_STATE_NORMAL || msg.TargetState > types.State_STATE_HALTED {
 		return 0, false, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "a trip needs a restrictive target_state")
 	}
-	if msg.TargetState < l.State {
+	// During a recovery a lesser trip still ends it. The scope stays as it is.
+	if msg.TargetState < l.State && l.PendingRecovery == 0 {
 		return 0, false, errorsmod.Wrapf(pledgeway.ErrState, "scope %s is in %s, and a trip can only restrict it further", l.Id, l.State)
 	}
-	incidents, err := k.active(ctx, l)
-	if err != nil {
-		return 0, false, err
-	}
-	for _, i := range incidents {
-		if i.Kind == types.IncidentKind_INCIDENT_KIND_GUARDIAN && i.TargetState >= msg.TargetState {
-			return i.Id, false, nil
-		}
+	old, err := k.repeated(ctx, l, func(i types.Incident) bool {
+		return i.Kind == types.IncidentKind_INCIDENT_KIND_GUARDIAN && i.TargetState >= msg.TargetState
+	})
+	if err != nil || old != 0 {
+		return old, false, err
 	}
 	id, err := k.trip(ctx, l, types.Incident{
 		Kind: types.IncidentKind_INCIDENT_KIND_GUARDIAN, TargetState: msg.TargetState,

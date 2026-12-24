@@ -23,6 +23,7 @@ func TestModuleBasics(t *testing.T) {
 	for _, msg := range []sdk.Msg{
 		&types.MsgCreateMarket{Owner: signer.String(), Lot: one, Tick: one},
 		&types.MsgPauseMarket{Owner: signer.String()},
+		&types.MsgSetMinLots{Owner: signer.String()},
 		&types.MsgSettleBatch{Executor: signer.String()},
 		&types.MsgSettleQuote{Executor: signer.String()},
 		&types.MsgCancelOrder{Principal: signer.String()},

@@ -6,6 +6,8 @@ import (
 	"crypto/sha256"
 	"fmt"
 	"slices"
+	"strconv"
+	"strings"
 	"testing"
 	"time"
 
@@ -57,7 +59,8 @@ var (
 	authority = account("authority")
 	owner     = account("owner")
 	funder    = account("funder")
-	start     = time.Date(2026, 12, 24, 0, 0, 0, 0, time.UTC)
+	// Block 1 is the last of December, in which the obligations were funded.
+	start = time.Date(2026, 12, 31, 23, 59, 50, 0, time.UTC)
 )
 
 func account(name string) string {
@@ -72,6 +75,12 @@ func (funded) GetObligation(_ sdk.Context, id string) (obligations.Obligation, e
 	o := obligations.Obligation{
 		Id: id, Terms: obligations.Terms{Funder: funder}, State: obligations.ObligationState_OBLIGATION_STATE_FUNDED,
 		Funding: &pledgeway.EffectRef{Module: "collateral", Kind: "payment", Id: id, Height: 1},
+	}
+	// "demo/H12" was funded at height 12.
+	if height, ok := strings.CutPrefix(id, "demo/H"); ok {
+		var err error
+		o.Funding.Height, err = strconv.ParseInt(height, 10, 64)
+		return o, err
 	}
 	switch id {
 	case "demo/none":
@@ -243,6 +252,7 @@ func (n *network) start(v *validator) {
 	a.SetPreBlocker(a.transfer.PreBlocker(func(sdk.Context, *abci.RequestFinalizeBlock) (*sdk.ResponsePreBlock, error) {
 		return &sdk.ResponsePreBlock{}, nil
 	}))
+	a.SetBeginBlocker(func(ctx sdk.Context) (sdk.BeginBlock, error) { return sdk.BeginBlock{}, a.random.BeginBlocker(ctx) })
 	a.SetInitChainer(func(ctx sdk.Context, _ *abci.RequestInitChain) (*abci.ResponseInitChain, error) {
 		p := *policytypes.DefaultGenesis()
 		p.Namespaces = []policytypes.Namespace{{Name: "demo", Owner: owner, CreatedHeight: 0}}

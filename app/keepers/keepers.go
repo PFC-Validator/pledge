@@ -113,12 +113,19 @@ import (
 	attestationkeeper "github.com/terra-money/core/v2/x/attestation/keeper"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	dispatchkeeper "github.com/terra-money/core/v2/x/dispatch/keeper"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
+	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
+	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
 	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
+	paymentskeeper "github.com/terra-money/core/v2/x/payments/keeper"
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
 	priceoraclekeeper "github.com/terra-money/core/v2/x/priceoracle/keeper"
+	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
+	"github.com/terra-money/core/v2/x/routes"
+	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
 	voteextkeeper "github.com/terra-money/core/v2/x/voteext/keeper"
 
@@ -137,7 +144,9 @@ var maccPerms = map[string][]string{
 	liquidstakingtypes.ClaimsAccount:    nil,
 	// The escrow account only holds deposits. It stays blocked, because coins
 	// sent to it directly would belong to no vault.
-	collateraltypes.ModuleName:          nil,
+	collateraltypes.ModuleName: nil,
+	// Payments of a job pass through its account within one message.
+	jobstypes.ModuleName:                nil,
 	ibcfeetypes.ModuleName:              nil,
 	authtypes.FeeCollectorName:          nil,
 	distrtypes.ModuleName:               nil,
@@ -198,16 +207,21 @@ type TerraAppKeepers struct {
 	FeeShareKeeper        feesharekeeper.Keeper
 	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
 	PolicyKeeper          *policykeeper.Keeper
+	RoutesKeeper          *routeskeeper.Keeper
 	OperationalRiskKeeper *operationalriskkeeper.Keeper
 	VoteExtKeeper         *voteextkeeper.Keeper
 	PriceOracleKeeper     *priceoraclekeeper.Keeper
 	ListOracleKeeper      *listoraclekeeper.Keeper
+	RandomnessKeeper      *randomnesskeeper.Keeper
 	AgentsKeeper          *agentskeeper.Keeper
 	AttestationKeeper     *attestationkeeper.Keeper
 	IntentsKeeper         *intentskeeper.Keeper
 	CollateralKeeper      *collateralkeeper.Keeper
 	ObligationsKeeper     *obligationskeeper.Keeper
 	TopicsKeeper          *topicskeeper.Keeper
+	DispatchKeeper        *dispatchkeeper.Keeper
+	PaymentsKeeper        *paymentskeeper.Keeper
+	JobsKeeper            *jobskeeper.Keeper
 
 	// IBC hooks
 	IBCHooksKeeper      *ibchookskeeper.Keeper
@@ -408,7 +422,7 @@ func NewTerraAppKeepers(
 		keepers.AccountKeeper,
 	)
 
-	keepers.setPledgewayKeepers(appCodec, chainID, govModuleAddress)
+	keepers.setPledgewayKeepers(appCodec, internalRouter, chainID, govModuleAddress)
 
 	// register the proposal types
 	govRouter := govtypesv1beta1.NewRouter()
@@ -437,12 +451,15 @@ func NewTerraAppKeepers(
 	keepers.PacketForwardKeeper = packetforwardkeeper.NewKeeper(appCodec, keepers.AccountKeeper.AddressCodec(),
 		runtime.NewKVStoreService(keys[packetforwardtypes.StoreKey]), keepers.TransferKeeper,
 		keepers.IBCKeeper.ChannelKeeper, keepers.BankKeeper, govModuleAddress)
+	keepers.setRoutesKeeper(appCodec, chainID, govModuleAddress)
 	transferModule := ibctransfer.NewIBCModule(keepers.TransferKeeper)
 	hooks := ibchooks.NewIBCMiddleware(transferModule, &keepers.HooksICS4Wrapper)
 	keepers.TransferStack = porttypes.NewIBCStackBuilder(keepers.IBCKeeper.ChannelKeeper).Base(transferModule).
 		Next(&transferHooks{IBCMiddleware: hooks, PacketDataUnmarshaler: transferModule}).
 		Next(packetforward.NewIBCMiddleware(keepers.PacketForwardKeeper, 5, packetforwardkeeper.DefaultForwardTransferPacketTimeoutTimestamp)).
-		Next(ratelimit.NewIBCMiddleware(keepers.RatelimitKeeper)).Build()
+		Next(ratelimit.NewIBCMiddleware(keepers.RatelimitKeeper)).
+		// Last, so that it sees the balance after every other layer has run.
+		Next(routes.NewIBCMiddleware(keepers.RoutesKeeper)).Build()
 
 	keepers.ICAControllerKeeper = icacontrollerkeeper.NewKeeper(
 		appCodec,
@@ -505,7 +522,7 @@ func NewTerraAppKeepers(
 	}
 	wasmOpts = append(wasmOpts, wasmkeeper.WithMessageHandlerDecorator(func(next wasmkeeper.Messenger) wasmkeeper.Messenger {
 		return recoverylock.WasmMessenger{Next: next, Lock: lock}
-	}))
+	}), wasmkeeper.WithMessageHandlerDecorator(dispatchkeeper.GuardMessenger))
 	keepers.WasmKeeper = customwasmkeeper.NewKeeper(
 		appCodec,
 		runtime.NewKVStoreService(keys[wasmtypes.StoreKey]),
@@ -617,6 +634,8 @@ func (app *TerraAppKeepers) ModuleAccountAddrs() map[string]bool {
 	// rejects a blocked recipient, so the rewards account stays open. The
 	// delegator and claims accounts stay blocked.
 	delete(modAccAddrs, authtypes.NewModuleAddress(liquidstakingtypes.RewardsAccount).String())
+	// x/collateral pays no blocked beneficiary, and a job's is this account.
+	delete(modAccAddrs, authtypes.NewModuleAddress(jobstypes.ModuleName).String())
 
 	return modAccAddrs
 }
@@ -669,6 +688,8 @@ func ModuleAccountAddrs() map[string]bool {
 	delete(dupMaccPerms, authtypes.NewModuleAddress(alliancetypes.ModuleName).String())
 	// See TerraAppKeepers.ModuleAccountAddrs.
 	delete(dupMaccPerms, authtypes.NewModuleAddress(liquidstakingtypes.RewardsAccount).String())
+	// x/collateral pays no blocked beneficiary, and a job's is this account.
+	delete(dupMaccPerms, authtypes.NewModuleAddress(jobstypes.ModuleName).String())
 
 	return dupMaccPerms
 }

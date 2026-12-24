@@ -17,6 +17,16 @@ message GenesisState {
   repeated Draw draws = 5 [(gogoproto.nullable) = false];
   // audits are the populations of the draws CommitAudit made.
   repeated Audit audits = 6 [(gogoproto.nullable) = false];
+  // months are in ascending order.
+  repeated Month months = 7 [(gogoproto.nullable) = false];
+}
+
+// Month is the first height of a calendar month, UTC. The month ends where the
+// next one starts.
+message Month {
+  // period is YYYY-MM.
+  string period = 1;
+  int64 first_height = 2;
 }
 
 // StoredShare is a verified share of a pending round.

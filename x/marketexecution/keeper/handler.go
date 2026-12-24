@@ -211,6 +211,9 @@ func (h orderHandler) Open(ctx sdk.Context, i intents.Intent) error {
 	if err := types.CheckOrder(i.Doc, terms, m, params); err != nil {
 		return err
 	}
+	if terms.Lots < m.MinLots {
+		return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "market %s takes orders of at least %d lots", m.Id, m.MinLots)
+	}
 	t, err := k.intents.GetType(ctx, i.Doc.Type, i.Doc.TypeVersion)
 	if err != nil {
 		return err
@@ -409,7 +412,7 @@ func (k *Keeper) ResumeOrder(ctx sdk.Context, msg *types.MsgResumeOrder) error {
 		if err != nil {
 			return err
 		}
-		if reason, err := k.unsettleable(ctx, o); err != nil {
+		if reason, err := k.unsettleable(ctx, m, o); err != nil {
 			return err
 		} else if reason != "" {
 			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrState, "order %s still cannot be settled: %s", o.Id, reason), reason)
@@ -423,7 +426,10 @@ func (k *Keeper) ResumeOrder(ctx sdk.Context, msg *types.MsgResumeOrder) error {
 }
 
 // unsettleable gives the reason why an order cannot be settled now, or none.
-func (k *Keeper) unsettleable(ctx sdk.Context, o types.Order) (string, error) {
+func (k *Keeper) unsettleable(ctx sdk.Context, m types.Market, o types.Order) (string, error) {
+	if o.Terms.Lots < m.MinLots {
+		return types.ReasonTooSmall, nil
+	}
 	i, err := k.intents.GetIntent(ctx, o.Id)
 	if err != nil {
 		return "", err

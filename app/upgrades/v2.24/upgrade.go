@@ -12,7 +12,6 @@ import (
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 
 	"github.com/terra-money/core/v2/app/keepers"
-	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 )
 
 // CreateUpgradeHandler starts the new modules from their default genesis and
@@ -26,8 +25,10 @@ func CreateUpgradeHandler(
 ) upgradetypes.UpgradeHandler {
 	return func(ctx context.Context, _ upgradetypes.Plan, vm module.VersionMap) (module.VersionMap, error) {
 		cacheCtx, write := sdk.UnwrapSDKContext(ctx).CacheContext()
-		if err := claimEscrowAccount(cacheCtx, k); err != nil {
-			return nil, err
+		for _, name := range keepers.PledgewayAccounts {
+			if err := claimModuleAccount(cacheCtx, k, name); err != nil {
+				return nil, err
+			}
 		}
 		after, err := mm.RunMigrations(cacheCtx, cfg, vm)
 		if err != nil {
@@ -38,16 +39,16 @@ func CreateUpgradeHandler(
 	}
 }
 
-// claimEscrowAccount makes the escrow address a module account. The address
-// is public and was open until this upgrade, so anyone may have created an
-// ordinary account there by sending it a coin, and x/auth panics when a
-// module account's address holds one. The account number is kept. Coins
-// already there stay and belong to no vault.
-func claimEscrowAccount(ctx sdk.Context, k keepers.TerraAppKeepers) error {
-	addr := k.AccountKeeper.GetModuleAddress(collateraltypes.ModuleName)
+// claimModuleAccount makes the address of a new module a module account. The
+// address is public and was open until this upgrade, so anyone may have
+// created an ordinary account there by sending it a coin, and x/auth panics
+// when a module account's address holds one. The account number is kept. Coins
+// already there stay and belong to nobody.
+func claimModuleAccount(ctx sdk.Context, k keepers.TerraAppKeepers, name string) error {
+	addr := k.AccountKeeper.GetModuleAddress(name)
 	acc := k.AccountKeeper.GetAccount(ctx, addr)
 	if acc == nil {
-		k.AccountKeeper.GetModuleAccount(ctx, collateraltypes.ModuleName)
+		k.AccountKeeper.GetModuleAccount(ctx, name)
 		return nil
 	}
 	if _, ok := acc.(sdk.ModuleAccountI); ok {
@@ -55,9 +56,9 @@ func claimEscrowAccount(ctx sdk.Context, k keepers.TerraAppKeepers) error {
 	}
 	// No key hashes to this address, so nobody has signed with the account.
 	if acc.GetPubKey() != nil || acc.GetSequence() != 0 {
-		return fmt.Errorf("escrow address %s is in use", addr)
+		return fmt.Errorf("the address %s of x/%s is in use", addr, name)
 	}
 	base := authtypes.NewBaseAccount(addr, nil, acc.GetAccountNumber(), 0)
-	k.AccountKeeper.SetModuleAccount(ctx, authtypes.NewModuleAccount(base, collateraltypes.ModuleName))
+	k.AccountKeeper.SetModuleAccount(ctx, authtypes.NewModuleAccount(base, name))
 	return nil
 }

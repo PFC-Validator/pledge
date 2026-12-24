@@ -82,6 +82,8 @@ var (
 	OperationsKey     = collections.NewPrefix(18)
 	CheckedKey        = collections.NewPrefix(19)
 	RiskOpenKey       = collections.NewPrefix(20)
+	UnconfirmedKey    = collections.NewPrefix(21)
+	CommitmentsKey    = collections.NewPrefix(22)
 )
 
 // AccountAddress is the keyless address of an intermediate account.
@@ -108,6 +110,7 @@ const (
 	EventChangeReturned    = "ChangeReturned"
 	EventSpendingPaused    = "SpendingPaused"
 	EventSpendingResumed   = "SpendingResumed"
+	EventMintBooked        = "MintBooked"
 	EventCorrected         = "MovementCorrected"
 	EventSimulatedMint     = "SimulatedMint"
 	EventSettlementSkipped = "SettlementSkipped"

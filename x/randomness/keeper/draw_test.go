@@ -191,19 +191,19 @@ func TestSevenWithRotation(t *testing.T) {
 		v.mute = true
 	}
 	n.until(2)
-	n.ok(audit("2026-11", batch(100)), &types.MsgRegisterEpoch{Authority: authority, Epoch: second})
+	n.ok(audit(month, batch(100)), &types.MsgRegisterEpoch{Authority: authority, Epoch: second})
 	n.until(14)
 	require.Equal(t, []uint32{0, 1, 2, 3}, n.round(1, 1).Received)
 	require.Equal(t, pricetypes.PriceState_PRICE_STATE_FRESH, n.price())
-	n.ok(audit(month, batch(50)))
-	require.EqualValues(t, 2, n.draw(auditID(month)).Draw.Request.Epoch)
+	n.ok(&types.MsgRequestRandomness{Requester: owner, Draw: "demo/later", InputCommitment: second.KeyId})
+	require.EqualValues(t, 2, n.draw("demo/later").Draw.Request.Epoch)
 	n.until(20)
 	require.Equal(t, []uint32{0, 1, 2, 3}, n.round(2, 1).Received)
 
 	validators[6].mute = false
 	n.next()
 	n.next()
-	old, latest := n.proof(auditID("2026-11"), first.Key.Public()), n.proof(auditID(month), second.Key.Public())
+	old, latest := n.proof(auditID(month), first.Key.Public()), n.proof("demo/later", second.Key.Public())
 	require.Equal(t, first.KeyId, old.Request.KeyId)
 	require.NotEqual(t, old.Output, latest.Output)
 	_, err := old.Verify(second.Key.Public())
@@ -213,8 +213,8 @@ func TestSevenWithRotation(t *testing.T) {
 	exported := n.export()
 	m := newNetwork(t, newValidators(10, 10, 10, 10, 10, 10, 10), exported, n.height+1)
 	m.next()
-	require.Equal(t, old, m.proof(auditID("2026-11"), first.Key.Public()))
-	require.Equal(t, latest, m.proof(auditID(month), second.Key.Public()))
+	require.Equal(t, old, m.proof(auditID(month), first.Key.Public()))
+	require.Equal(t, latest, m.proof("demo/later", second.Key.Public()))
 	require.Equal(t, exported, m.export())
 }
 
@@ -237,7 +237,7 @@ func TestNoSecondDraw(t *testing.T) {
 		require.Contains(t, n.results[0].Log, "different content")
 		require.Contains(t, n.results[1].Log, "different content")
 		require.Zero(t, n.results[2].Code, "the same request again gets the first answer")
-		require.Contains(t, n.results[3].Log, "has not begun")
+		require.Contains(t, n.results[3].Log, "has not ended")
 		require.Contains(t, n.results[4].Log, "only CommitAudit")
 	}
 	refused()

@@ -2,9 +2,12 @@ package keeper
 
 import (
 	"bytes"
+	"errors"
 	"strconv"
 
+	"cosmossdk.io/collections"
 	errorsmod "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/terra-money/core/v2/x/pledgeway"
@@ -26,7 +29,9 @@ type CCTP interface {
 	CheckBurn(ctx sdk.Context, config types.CCTPConfig, reporter string, burn types.Burn) error
 	// CheckAttestation verifies the attesters' signatures and nothing else.
 	CheckAttestation(ctx sdk.Context, message, attestation []byte) error
-	// FinalizedMint returns a mint that can no longer be undone.
+	// FinalizedMint returns a mint that can no longer be undone. The adapter
+	// has to announce each mint in the transaction in which its money arrives,
+	// so that it is expected in the account before a request confirms it.
 	FinalizedMint(ctx sdk.Context, id string) (types.Mint, error)
 }
 
@@ -58,6 +63,40 @@ func (k *Keeper) cctpJob(ctx sdk.Context, request string) (job, CCTP, error) {
 	}
 	a, err := k.adapter(j.cctp.Adapter)
 	return j, a, err
+}
+
+// announce counts a mint whose money has just arrived. The account is
+// expected to have it, though the ledger does not count it yet.
+func (k *Keeper) announce(ctx sdk.Context, m types.Mint) error {
+	total, err := k.unconfirmed(ctx, m.Recipient, m.Denom)
+	if err != nil {
+		return err
+	}
+	return k.Unconfirmed.Set(ctx, collections.Join(m.Recipient, m.Denom), total.Add(m.Amount))
+}
+
+// match takes a mint off the total, because a movement counts it from now on.
+func (k *Keeper) match(ctx sdk.Context, m types.Mint) error {
+	total, err := k.unconfirmed(ctx, m.Recipient, m.Denom)
+	if err != nil {
+		return err
+	}
+	key, left := collections.Join(m.Recipient, m.Denom), total.Sub(m.Amount)
+	switch {
+	case left.IsNegative():
+		return errorsmod.Wrapf(pledgeway.ErrState, "mint %s was never announced", m.Id)
+	case left.IsZero():
+		return k.Unconfirmed.Remove(ctx, key)
+	}
+	return k.Unconfirmed.Set(ctx, key, left)
+}
+
+func (k *Keeper) unconfirmed(ctx sdk.Context, recipient, denom string) (sdkmath.Int, error) {
+	total, err := k.Unconfirmed.Get(ctx, collections.Join(recipient, denom))
+	if errors.Is(err, collections.ErrNotFound) {
+		return sdkmath.ZeroInt(), nil
+	}
+	return total, err
 }
 
 // outOfTurn refuses evidence that came before what it builds on. The sender
@@ -139,6 +178,22 @@ func (k *Keeper) ConfirmAttestation(ctx sdk.Context, msg *types.MsgConfirmAttest
 	if err != nil {
 		return evidence("%s", err)
 	}
+	if err := j.matches(m); err != nil {
+		return err
+	}
+	if booked, err := k.Evidence.Has(ctx, types.MintEvidence(types.MintID(m.SourceDomain, m.Nonce[:]))); err != nil {
+		return err
+	} else if booked {
+		return errorsmod.Wrap(pledgeway.ErrConflict, "the account's owner has booked the mint of this message")
+	}
+	return atomic(ctx, func(ctx sdk.Context) error {
+		j.cctp.Attestation = &types.Attestation{MessageHash: digest, Nonce: m.Nonce[:], Fee: m.Fee, Finality: m.Finality}
+		return k.advance(ctx, j, types.LegState_LEG_STATE_ATTESTED, types.MessageEvidence(m.SourceDomain, m.Nonce[:]))
+	})
+}
+
+// matches checks that a message carries out the terms of the request.
+func (j job) matches(m cctp.Message) error {
 	c, t := j.config.Cctp, j.request.Terms
 	switch {
 	case m.SourceDomain != c.SourceDomain || m.DestinationDomain != c.DestinationDomain:
@@ -156,10 +211,7 @@ func (k *Keeper) ConfirmAttestation(ctx sdk.Context, msg *types.MsgConfirmAttest
 	case !bytes.Equal(m.Hook, j.request.Commitment):
 		return evidence("the message is not for the terms of request %s", t.Request)
 	}
-	return atomic(ctx, func(ctx sdk.Context) error {
-		j.cctp.Attestation = &types.Attestation{MessageHash: digest, Nonce: m.Nonce[:], Fee: m.Fee, Finality: m.Finality}
-		return k.advance(ctx, j, types.LegState_LEG_STATE_ATTESTED, types.MessageEvidence(m.SourceDomain, m.Nonce[:]))
-	})
+	return nil
 }
 
 func evidence(format string, args ...any) error {
@@ -200,6 +252,9 @@ func (k *Keeper) ConfirmMint(ctx sdk.Context, msg *types.MsgConfirmMint) error {
 		if err != nil {
 			return err
 		}
+		if err := k.match(ctx, mint); err != nil {
+			return err
+		}
 		id := types.MintEvidence(mint.Id)
 		r.Held, l.Held = mint.Amount, l.Held.Add(mint.Amount)
 		if err := k.move(ctx, &l, types.Movement{
@@ -217,4 +272,98 @@ func (k *Keeper) ConfirmMint(ctx sdk.Context, msg *types.MsgConfirmMint) error {
 		}
 		return k.advance(ctx, j, types.LegState_LEG_STATE_CONFIRMED, id)
 	})
+}
+
+// BookMint credits a mint that no request can claim, such as one that a
+// stranger sent. It uses the evidence that ConfirmMint would use, so one mint
+// can never be credited by both.
+func (k *Keeper) BookMint(ctx sdk.Context, msg *types.MsgBookMint) (*types.MsgBookMintResponse, error) {
+	account, err := k.GetAccount(ctx, msg.Account)
+	if err != nil {
+		return nil, err
+	}
+	if msg.Owner != account.Owner {
+		return nil, errorsmod.Wrapf(pledgeway.ErrUnauthorized, "%.80q does not own account %s", msg.Owner, account.Id)
+	}
+	if len(msg.Message) > cctp.MaxLength {
+		return nil, errorsmod.Wrapf(pledgeway.ErrLimit, "a message has at most %d bytes", cctp.MaxLength)
+	}
+	res := new(types.MsgBookMintResponse)
+	return res, atomic(ctx, func(ctx sdk.Context) error {
+		return k.Operations.Once(ctx, msg.Owner, msg.OperationId, msg, res, func() error {
+			mint, err := k.unclaimed(ctx, account, msg)
+			if err != nil {
+				return err
+			}
+			l, err := k.getLedger(ctx, account.Id, mint.Denom)
+			if err != nil {
+				return err
+			}
+			id := types.MintEvidence(mint.Id)
+			if err := k.use(ctx, id, types.BookedBy(account.Id)); err != nil {
+				return err
+			}
+			if err := k.match(ctx, mint); err != nil {
+				return err
+			}
+			if err := k.move(ctx, &l, types.Movement{Kind: types.MovementKind_MOVEMENT_KIND_UNCLAIMED_MINT, Amount: mint.Amount, Evidence: id}); err != nil {
+				return err
+			}
+			res.Movement = l.Movements
+			emit(ctx, types.EventMintBooked, account.Id,
+				sdk.NewAttribute(types.AttributeOperationID, msg.OperationId),
+				sdk.NewAttribute(types.AttributeDenom, mint.Denom),
+				sdk.NewAttribute(types.AttributeAmount, mint.Amount.String()),
+				sdk.NewAttribute(types.AttributeSimulated, strconv.FormatBool(mint.Simulated)),
+				sdk.NewAttribute(types.AttributeEvidence, id))
+			return nil
+		})
+	})
+}
+
+// unclaimed returns a mint to the account that no request can confirm. While
+// one still could, however late, the money is its applicant's.
+func (k *Keeper) unclaimed(ctx sdk.Context, account types.Account, msg *types.MsgBookMint) (types.Mint, error) {
+	fail := func(err error) (types.Mint, error) { return types.Mint{}, err }
+	a, err := k.adapter(msg.Adapter)
+	if err != nil {
+		return fail(err)
+	}
+	mint, err := a.FinalizedMint(ctx, msg.Mint)
+	if err != nil {
+		return fail(err)
+	}
+	switch {
+	case mint.Recipient != account.Address:
+		return fail(evidence("mint %s went to %s, not to account %s", mint.Id, mint.Recipient, account.Id))
+	case !bytes.Equal(cctp.Hash(msg.Message), mint.MessageHash):
+		return fail(evidence("mint %s was made for another message", mint.Id))
+	}
+	claimed := func(request string) (types.Mint, error) {
+		return fail(errorsmod.Wrapf(pledgeway.ErrState, "mint %s is for request %s", mint.Id, request))
+	}
+	by, err := k.Evidence.Get(ctx, types.MessageEvidence(mint.SourceDomain, mint.Nonce))
+	if err == nil {
+		return claimed(by)
+	} else if !errors.Is(err, collections.ErrNotFound) {
+		return fail(err)
+	}
+	m, err := cctp.Decode(msg.Message)
+	if err != nil {
+		return fail(evidence("%s", err))
+	}
+	id, err := k.Commitments.Get(ctx, m.Hook)
+	if errors.Is(err, collections.ErrNotFound) {
+		return mint, nil
+	} else if err != nil {
+		return fail(err)
+	}
+	j, err := k.load(ctx, id)
+	if err != nil {
+		return fail(err)
+	}
+	if j.cctp != nil && j.cctp.Attestation == nil && j.matches(m) == nil {
+		return claimed(id)
+	}
+	return mint, nil
 }

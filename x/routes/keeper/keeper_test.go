@@ -635,3 +635,146 @@ func TestQueriesArePaged(t *testing.T) {
 	require.Len(t, moves.Movements, 1)
 	require.EqualValues(t, 3, moves.Movements[0].Sequence)
 }
+
+// A mint is credited by ConfirmMint and by nothing else, whatever comes first.
+func TestMintIsCreditedOnce(t *testing.T) {
+	f := newFixture(t)
+	credit := func(op string, amount int64) (any, error) {
+		return f.msg.Correct(f.ctx, &types.MsgCorrect{
+			Owner: owner, OperationId: op, Account: pool, Denom: usd, Kind: types.MovementKind_MOVEMENT_KIND_CORRECTION_CREDIT, Amount: n(amount), Reference: "unknown credit",
+		})
+	}
+	confirm := func(request, mint string) (any, error) {
+		return f.msg.ConfirmMint(f.ctx, &types.MsgConfirmMint{Signer: stranger, Request: request, Mint: mint})
+	}
+	first, second := f.minted(req, 100, 90, 2), f.minted("acme/r2", 50, 40, 0)
+	f.lose(-7) // a gift
+	f.next()
+	f.refused(pledgeway.ErrInsufficient, func() (any, error) { return credit("a", 98) })
+	f.refused(pledgeway.ErrInsufficient, func() (any, error) { return credit("a", 8) })
+	f.ok(credit("a", 7))
+	f.ok(confirm(req, first))
+	f.refused(pledgeway.ErrInsufficient, func() (any, error) { return credit("b", 1) })
+	f.ok(confirm("acme/r2", second))
+	f.refused(pledgeway.ErrInsufficient, func() (any, error) { return credit("b", 1) })
+	f.next()
+	require.Equal(t, n(155), f.position().Ledger.Credited)
+	require.False(t, f.position().Paused)
+	f.dispatch(req)
+	f.dispatch("acme/r2")
+}
+
+// A mint can reach the address before the account is there.
+func TestEarlyMintIsNotOpeningBalance(t *testing.T) {
+	f := newFixture(t)
+	const early = "acme/early"
+	c := f.config()
+	c.Account = early
+	terms := f.terms(req, "acme/later", 100, 90, 0)
+	commitment, err := terms.Commitment(f.ctx.ChainID())
+	require.NoError(t, err)
+	m := f.message(commitment, 100, 0)
+	m.MintRecipient = cctp.Word(types.AccountAddress(early))
+	b, a := f.attest(m)
+	mint, err := f.msg.SimulateMint(f.ctx, &types.MsgSimulateMint{Signer: stranger, Message: b, Attestation: a})
+	f.ok(mint, err)
+	f.bank.add(f.ctx, types.AccountAddress(early), coin(3))
+
+	f.ok(f.msg.CreateAccount(f.ctx, &types.MsgCreateAccount{Owner: owner, Id: early, Denoms: []string{usd}}))
+	f.route("acme/later", c)
+	f.open(terms)
+	f.ok(f.msg.ReportBurn(f.ctx, &types.MsgReportBurn{Observer: observer, Request: req, Burn: burn("a")}))
+	f.ok(f.msg.ConfirmAttestation(f.ctx, &types.MsgConfirmAttestation{Signer: stranger, Request: req, Message: b, Attestation: a}))
+	f.next()
+	f.ok(f.msg.ConfirmMint(f.ctx, &types.MsgConfirmMint{Signer: stranger, Request: req, Mint: mint.Mint}))
+	f.next()
+	res, err := f.query.Account(f.ctx, &types.QueryAccountRequest{Id: early})
+	require.NoError(t, err)
+	require.Equal(t, n(3), res.Positions[0].Ledger.Opening)
+	require.True(t, res.Positions[0].Missing.IsZero())
+	f.dispatch(req)
+}
+
+// Money that nobody claims hides no loss, and the owner can book it once.
+func TestUnclaimedMint(t *testing.T) {
+	f := newFixture(t)
+	mint, message := f.gift(100)
+	require.Equal(t, n(100), f.position().Now.Unconfirmed)
+	require.Equal(t, n(100), f.position().Now.Expected)
+	require.True(t, f.position().Unexplained.IsZero())
+
+	f.lose(60)
+	require.Equal(t, n(60), f.position().Missing)
+	require.True(t, f.position().Paused)
+	f.lose(-60)
+
+	// A reference that looks like the mint's evidence is only text.
+	f.lose(-1)
+	f.ok(f.msg.Correct(f.ctx, &types.MsgCorrect{
+		Owner: owner, OperationId: "text", Account: pool, Denom: usd, Kind: types.MovementKind_MOVEMENT_KIND_CORRECTION_CREDIT, Amount: n(1), Reference: types.MintEvidence(mint),
+	}))
+	bad := func(want error, change func(*types.MsgBookMint)) {
+		t.Helper()
+		m := types.MsgBookMint{Owner: owner, OperationId: "bad", Account: pool, Adapter: "simulated", Mint: mint, Message: message}
+		change(&m)
+		f.refused(want, func() (any, error) { return f.msg.BookMint(f.ctx, &m) })
+	}
+	bad(pledgeway.ErrUnauthorized, func(m *types.MsgBookMint) { m.Owner = stranger })
+	bad(pledgeway.ErrNotAllowed, func(m *types.MsgBookMint) { m.Adapter = "real" })
+	bad(pledgeway.ErrNotFound, func(m *types.MsgBookMint) { m.Mint = "6-00" })
+	bad(pledgeway.ErrEvidence, func(m *types.MsgBookMint) { m.Message = append([]byte{1}, message...) })
+	bad(pledgeway.ErrLimit, func(m *types.MsgBookMint) { m.Message = make([]byte, cctp.MaxLength+1) })
+	f.ok(f.msg.CreateAccount(f.ctx, &types.MsgCreateAccount{Owner: owner, Id: "acme/other", Denoms: []string{usd}}))
+	bad(pledgeway.ErrEvidence, func(m *types.MsgBookMint) { m.Account = "acme/other" })
+
+	for range 2 {
+		res, err := f.book("a", mint, message)
+		f.ok(res, err)
+		require.EqualValues(t, 2, res.Movement)
+	}
+	bad(pledgeway.ErrConflict, func(*types.MsgBookMint) {})
+	require.Equal(t, n(101), f.position().Ledger.Credited)
+	require.True(t, f.position().Now.Unconfirmed.IsZero())
+	require.Equal(t, n(101), f.position().Now.Expected)
+}
+
+// The owner cannot book what a request can still confirm, and what the owner
+// has booked no request can confirm.
+func TestBookedMintIsNotConfirmed(t *testing.T) {
+	f := newFixture(t)
+	mint := func(m []byte, a []byte) string {
+		res, err := f.msg.SimulateMint(f.ctx, &types.MsgSimulateMint{Signer: stranger, Message: m, Attestation: a})
+		f.ok(res, err)
+		f.next()
+		return res.Mint
+	}
+	attest := func(m, a []byte) (any, error) {
+		return f.msg.ConfirmAttestation(f.ctx, &types.MsgConfirmAttestation{Signer: stranger, Request: req, Message: m, Attestation: a})
+	}
+	terms := f.terms(req, mainID, 100, 90, 0)
+	commitment, err := terms.Commitment(f.ctx.ChainID())
+	require.NoError(t, err)
+
+	// Paid before the request exists.
+	early, earlySig := f.attest(f.message(commitment, 100, 0))
+	first := mint(early, earlySig)
+	f.ok(f.book("early", first, early))
+	f.open(terms)
+	f.ok(f.msg.ReportBurn(f.ctx, &types.MsgReportBurn{Observer: observer, Request: req, Burn: burn("a")}))
+	f.refused(pledgeway.ErrConflict, func() (any, error) { return attest(early, earlySig) })
+
+	// Two payments for one request: it takes one, and the other is left over.
+	second, secondSig := f.attest(f.message(commitment, 100, 0))
+	third, thirdSig := f.attest(f.message(commitment, 100, 0))
+	two, three := mint(second, secondSig), mint(third, thirdSig)
+	f.refused(pledgeway.ErrState, func() (any, error) { return f.book("b", two, second) })
+	f.refused(pledgeway.ErrState, func() (any, error) { return f.book("b", three, third) })
+	f.ok(attest(second, secondSig))
+	f.refused(pledgeway.ErrState, func() (any, error) { return f.book("b", two, second) })
+	f.ok(f.book("b", three, third))
+	f.ok(f.msg.ConfirmMint(f.ctx, &types.MsgConfirmMint{Signer: stranger, Request: req, Mint: two}))
+	f.refused(pledgeway.ErrState, func() (any, error) { return f.book("c", two, second) })
+	require.Equal(t, n(300), f.position().Ledger.Credited)
+	require.True(t, f.position().Now.Unconfirmed.IsZero())
+	f.dispatch(req)
+}

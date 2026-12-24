@@ -28,7 +28,7 @@ message Market {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
-  // min_lots is the smallest order.
+  // min_lots is the smallest order. The owner can change it.
   uint64 min_lots = 7;
   // batch_blocks is the least number of blocks from one batch to the next.
   uint64 batch_blocks = 8;
@@ -295,7 +295,8 @@ message Use {
 message Params {
   uint32 max_id_length = 1;
   uint32 max_page_size = 2;
-  // max_batch_orders bounds how many orders of each side a batch reads.
+  // max_batch_orders bounds how many orders of each side take part in a batch.
+  // Those that cannot take part do not count, up to a multiple of it.
   uint32 max_batch_orders = 3;
   // max_failures bounds how many orders a batch drops because their transfer
   // failed.

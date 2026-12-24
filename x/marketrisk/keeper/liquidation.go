@@ -19,20 +19,34 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway/market"
 )
 
-// work takes one of the block's liquidations.
-func (k *Keeper) work(ctx sdk.Context) error {
-	p, err := k.Params.Get(ctx)
+// work counts a liquidation that repays an amount, or that closes its
+// position. Each market has a number of positions for every block, so that no
+// market can use up another one's. A position counts once, however often it is
+// sold. To be sold again in the same block it has to repay more than all that
+// block repaid before. That lets a full sale follow one that somebody kept
+// small, and the doubling bounds how many there can be.
+func (k *Keeper) work(ctx sdk.Context, m *types.Market, p *types.Position, repaid sdkmath.Int, closes bool) error {
+	height := ctx.BlockHeight()
+	if p.LiquidatedHeight == height {
+		if !closes && repaid.LTE(p.BlockRepaid) {
+			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already repaid %s of the position, and another sale has to repay more", p.BlockRepaid), types.ReasonThroughput)
+		}
+		p.BlockRepaid = p.BlockRepaid.Add(repaid)
+		return nil
+	}
+	params, err := k.Params.Get(ctx)
 	if err != nil {
 		return err
 	}
-	done, err := k.BlockWork.Get(ctx)
-	if err != nil && !errors.Is(err, collections.ErrNotFound) {
-		return err
+	if m.LiquidationHeight != height {
+		m.LiquidationHeight, m.BlockPositions = height, 0
 	}
-	if done >= uint64(p.MaxBlockLiquidations) {
-		return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already has %d liquidations", done), types.ReasonThroughput)
+	if m.BlockPositions >= params.MaxBlockLiquidations {
+		return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrLimit, "this block already liquidated %d positions of market %s", m.BlockPositions, m.Id), types.ReasonThroughput)
 	}
-	return k.BlockWork.Set(ctx, done+1)
+	m.BlockPositions++
+	p.LiquidatedHeight, p.BlockRepaid = height, repaid
+	return nil
 }
 
 // liquidate sells collateral of a position that owes too much. Every part of
@@ -62,9 +76,6 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	value := rate.Value(p.Collateral)
 	if types.Within(p.Debt, value, c.LiquidationLtvBps) {
 		return fail(errorsmod.Wrapf(pledgeway.ErrState, "the position owes %s against %s and cannot be liquidated", p.Debt, value))
-	}
-	if err := k.work(ctx); err != nil {
-		return fail(err)
 	}
 	target := exact.MulDivUp(p.Debt, sdkmath.NewInt(int64(c.CloseFactorBps)), sdkmath.NewInt(types.BasisPoints))
 	full := p.Debt.MulRaw(types.BasisPoints).GTE(value.MulRaw(int64(c.FullLtvBps)))
@@ -104,6 +115,9 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 		return fail(errorsmod.Wrapf(pledgeway.ErrInsufficient, "the sale would repay %s, and a partial one needs %s", l.Repaid, c.MinPartialRepay))
 	case !full && !types.Improved(owed, left, p.Debt, p.Collateral):
 		return fail(errorsmod.Wrap(pledgeway.ErrInsufficient, "the sale would leave the position worse than it is"))
+	}
+	if err := k.work(ctx, &m, &p, l.Repaid, left.IsZero() || owed.IsZero()); err != nil {
+		return fail(err)
 	}
 	if err := k.gate(ctx, m, types.ActionLiquidate, operation(msg.Liquidator, msg.OperationId), false, collateral(m, l.Seized)); err != nil {
 		return fail(err)

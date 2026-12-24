@@ -81,7 +81,7 @@ func (o Order) validate(m Market) error {
 	if _, err := pledgeway.Address("principal", o.Principal); err != nil {
 		return err
 	}
-	if err := o.Terms.Validate(m, Ceilings()); err != nil {
+	if err := o.Terms.Validate(Ceilings()); err != nil {
 		return err
 	}
 	if _, err := o.Terms.MaxDebit(m); err != nil {

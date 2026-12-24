@@ -135,9 +135,6 @@ func finish(ctx sdk.Context, m *types.Market, p types.Price) {
 // the longest waiting first. Those left over are looked at when someone uses
 // them or in a later block.
 func (k *Keeper) BeginBlocker(ctx sdk.Context) error {
-	if err := k.BlockWork.Set(ctx, 0); err != nil {
-		return err
-	}
 	p, err := k.Params.Get(ctx)
 	if err != nil {
 		return err
