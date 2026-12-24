@@ -1,0 +1,242 @@
+syntax = "proto3";
+package pledge.liquidity.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/alliancelp/v1/alliancelp.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidity/types";
+
+// Mandate lets the manager move one account of the Alliance LP book toward
+// target weights. Every limit on a move is a budget in x/policy: tightening
+// one works at once, and loosening one takes the recovery quorum and its
+// delay. The mandate's own configuration changes only after delay_blocks.
+//
+// Taking liquidity back does not go through here. The book's owner and admin
+// can always unwind, whatever state the mandate is in.
+message Mandate {
+  // id is also the ID of the account in the book.
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 delay_blocks = 3;
+  Config config = 4 [(gogoproto.nullable) = false];
+  // pending replaces config between two epochs, once it is due.
+  PendingConfig pending = 5;
+  // plan is the one in force, and next_plan is waiting for its notice.
+  Plan plan = 6;
+  Plan next_plan = 7;
+  uint64 next_plan_id = 8;
+  // stopped_by_owner, stopped_by_admin and stopped_by_strategist each stop new
+  // moves. Collecting fees goes on.
+  bool stopped_by_owner = 9;
+  bool stopped_by_admin = 10;
+  bool stopped_by_strategist = 11;
+  Epoch epoch = 12 [(gogoproto.nullable) = false];
+  // next_epoch_height is when the next epoch may open.
+  int64 next_epoch_height = 13;
+  // closing is what the account held at the end of the last epoch that could
+  // be valued, to compare the next one with.
+  Closing closing = 14;
+}
+
+// Config is what the owner decides about a mandate.
+message Config {
+  // admin may stop, cancel plans and unwind. strategist proposes plans, and
+  // needs the grants in x/policy to have them carried out.
+  string admin = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string strategist = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // unit is the asset that values are counted in, as price feeds name it, and
+  // unit_exponent how many decimals a counted value has.
+  string unit = 3;
+  uint32 unit_exponent = 4;
+  // assets are all that the mandate values and moves, in ascending order.
+  // Other coins of the account stay where they are.
+  repeated Asset assets = 5 [(gogoproto.nullable) = false];
+  // positions are the venues it may provide to, in ascending order.
+  repeated Band positions = 6 [(gogoproto.nullable) = false];
+  // routes are the venues it may trade at.
+  repeated string routes = 7;
+  uint64 epoch_blocks = 8;
+  // notice_blocks is how long a plan waits, and max_plan_blocks how long it
+  // can stay in force after that.
+  uint64 notice_blocks = 9;
+  uint64 max_plan_blocks = 10;
+  // terms are the account's terms in the book. Version and height are
+  // assigned there.
+  pledge.alliancelp.v1.Terms terms = 11 [(gogoproto.nullable) = false];
+  // tolerance_bps is how far a position may be from its target, as a share of
+  // the value, before anything is moved.
+  uint32 tolerance_bps = 12;
+  // min_trade is the least value worth a move.
+  string min_trade = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_harvest holds back a collection until one denom reaches its amount.
+  repeated cosmos.base.v1beta1.Coin min_harvest = 14 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // related names the venues in which the strategist has an interest. A plan
+  // that uses one needs a disclosure and the owner's approval.
+  repeated string related = 15;
+}
+
+// Asset is a bank denom and its price.
+message Asset {
+  string denom = 1;
+  // exponent is how many decimals the denom has.
+  uint32 exponent = 2;
+  // base is the asset's exact name in the feed. The unit itself has no feed.
+  string base = 3;
+  string feed = 4;
+}
+
+// Band bounds a position's share of the value, in basis points.
+message Band {
+  string venue = 1;
+  uint32 min_bps = 2;
+  uint32 max_bps = 3;
+}
+
+// PendingConfig waits for its height.
+message PendingConfig {
+  Config config = 1 [(gogoproto.nullable) = false];
+  int64 effective_height = 2;
+}
+
+// Plan is a strategist's targets.
+message Plan {
+  uint64 id = 1;
+  string strategist = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // targets name every position of the configuration, in its order. What is
+  // left to 10,000 stays idle.
+  repeated Target targets = 3 [(gogoproto.nullable) = false];
+  // effective_height and expires_height bound when it is in force.
+  int64 effective_height = 4;
+  int64 expires_height = 5;
+  // disclosure names an interest of the strategist in the venues. Such a plan
+  // needs the owner's approval.
+  string disclosure = 6;
+  bool approved = 7;
+}
+
+// Target is a position's share of the value, in basis points.
+message Target {
+  string venue = 1;
+  uint32 bps = 2;
+}
+
+// Phase is a step of an epoch.
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  // PHASE_CLOSED means that no epoch is running.
+  PHASE_CLOSED = 1;
+  // PHASE_COLLECT collects and pays out fees, one position in each tick.
+  PHASE_COLLECT = 2;
+  // PHASE_VALUE values the account and compares it with holding.
+  PHASE_VALUE = 3;
+  // PHASE_REDUCE takes out what is above target, one position in each tick.
+  PHASE_REDUCE = 4;
+  // PHASE_INCREASE trades and provides, one effect in each tick.
+  PHASE_INCREASE = 5;
+}
+
+// Epoch is the running or last epoch, and its receipt.
+message Epoch {
+  uint64 number = 1;
+  Phase phase = 2;
+  // cursor is the next position, and attempts how many ticks found no price.
+  uint32 cursor = 3;
+  uint32 attempts = 4;
+  // effects numbers what the epoch did.
+  uint64 effects = 5;
+  uint64 plan = 6;
+  int64 opened_height = 7;
+  int64 closed_height = 8;
+  // failures counts steps that could not be done. The events say which.
+  uint32 failures = 9;
+  // held_reason says what ended the epoch before its targets were reached.
+  string held_reason = 10;
+  // value is what the account was worth when the epoch valued it, and held
+  // what it would have been worth with the coins of the last closing, plus
+  // what was funded and less what was returned since.
+  string value = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string held = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // turnover is the value that was withdrawn, traded or provided, each unit
+  // once, and cost what trades lost against the oracle price.
+  string turnover = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string cost = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // simulated marks an epoch that used a simulated venue or price.
+  bool simulated = 15;
+  // base is the lowest value that the epoch saw. The turnover limit is a share
+  // of it, so that a new price can only lower the allowance.
+  string base = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // moved is what the epoch withdrew or bought and did not provide yet. It
+  // does not count as turnover twice.
+  repeated cosmos.base.v1beta1.Coin moved = 17 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // step_height is when the last step was done. A block has one at most.
+  int64 step_height = 18;
+}
+
+// Closing is a composition in coins.
+message Closing {
+  uint64 epoch = 1;
+  repeated cosmos.base.v1beta1.Coin holdings = 2 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // funded and returned are the account's running totals at that time.
+  repeated cosmos.base.v1beta1.Coin funded = 3 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  repeated cosmos.base.v1beta1.Coin returned = 4 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Receipt is the record of an epoch that closed.
+message Receipt {
+  string mandate = 1;
+  Epoch epoch = 2 [(gogoproto.nullable) = false];
+}
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_page_size = 1;
+  uint32 max_positions = 2;
+  uint32 max_assets = 3;
+  uint32 max_routes = 4;
+  // min_delay_blocks is the shortest delay a mandate can have.
+  uint64 min_delay_blocks = 5;
+  // max_step_gas bounds one step, so that a pool that uses too much fails its
+  // own step and does not stop the epoch.
+  uint64 max_step_gas = 6;
+}

@@ -1,0 +1,15 @@
+syntax = "proto3";
+package pledge.payments.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/payments/v1/payments.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/payments/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated OfferKey offer_keys = 2 [(gogoproto.nullable) = false];
+  repeated Payment payments = 3 [(gogoproto.nullable) = false];
+  repeated OpenAuthorization open_authorizations = 4 [(gogoproto.nullable) = false];
+}

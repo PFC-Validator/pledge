@@ -1,0 +1,196 @@
+syntax = "proto3";
+package pledge.marketexecution.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/marketexecution/v1/marketexecution.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketexecution/types";
+
+// Query is the marketexecution query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/params";
+  }
+  // Market answers from committed state.
+  rpc Market(QueryMarketRequest) returns (QueryMarketResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/market";
+  }
+  // Markets answers from committed state.
+  rpc Markets(QueryMarketsRequest) returns (QueryMarketsResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/markets";
+  }
+  // Order answers from committed state.
+  rpc Order(QueryOrderRequest) returns (QueryOrderResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/order";
+  }
+  // Orders answers from committed state.
+  rpc Orders(QueryOrdersRequest) returns (QueryOrdersResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/orders";
+  }
+  // Book answers from committed state.
+  rpc Book(QueryBookRequest) returns (QueryBookResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/book";
+  }
+  // Preview answers from committed state.
+  rpc Preview(QueryPreviewRequest) returns (QueryPreviewResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/preview";
+  }
+  // Batch answers from committed state.
+  rpc Batch(QueryBatchRequest) returns (QueryBatchResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/batch";
+  }
+  // BatchFills answers from committed state.
+  rpc BatchFills(QueryBatchFillsRequest) returns (QueryBatchFillsResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/batch_fills";
+  }
+  // OrderFills answers from committed state.
+  rpc OrderFills(QueryOrderFillsRequest) returns (QueryOrderFillsResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/order_fills";
+  }
+  // Trade answers from committed state.
+  rpc Trade(QueryTradeRequest) returns (QueryTradeResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/trade";
+  }
+  // Fee answers from committed state.
+  rpc Fee(QueryFeeRequest) returns (QueryFeeResponse) {
+    option (google.api.http).get = "/pledge/marketexecution/v1/fee";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMarketRequest is the request of Query/Market.
+message QueryMarketRequest {
+  string id = 1;
+}
+
+// QueryMarketResponse is the response of Query/Market.
+message QueryMarketResponse {
+  Market market = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMarketsRequest is the request of Query/Markets.
+message QueryMarketsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryMarketsResponse is the response of Query/Markets.
+message QueryMarketsResponse {
+  repeated Market markets = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryOrderRequest is the request of Query/Order.
+message QueryOrderRequest {
+  string id = 1;
+}
+
+// QueryOrderResponse is the response of Query/Order.
+message QueryOrderResponse {
+  Order order = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryOrdersRequest is the request of Query/Orders.
+message QueryOrdersRequest {
+  string principal = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryOrdersResponse is the response of Query/Orders.
+message QueryOrdersResponse {
+  repeated Order orders = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryBookRequest is the request of Query/Book.
+message QueryBookRequest {
+  string market = 1;
+}
+
+// QueryBookResponse is the response of Query/Book.
+message QueryBookResponse {
+  repeated Level bids = 1 [(gogoproto.nullable) = false];
+  repeated Level asks = 2 [(gogoproto.nullable) = false];
+  uint64 last_batch = 3;
+  int64 height = 4;
+}
+
+// QueryPreviewRequest is the request of Query/Preview.
+message QueryPreviewRequest {
+  string market = 1;
+}
+
+// QueryPreviewResponse is the response of Query/Preview.
+message QueryPreviewResponse {
+  BatchResult result = 1 [(gogoproto.nullable) = false];
+  bytes digest = 2;
+  repeated string unsettleable = 3;
+  int64 next_height = 4;
+}
+
+// QueryBatchRequest is the request of Query/Batch.
+message QueryBatchRequest {
+  string market = 1;
+  uint64 number = 2;
+}
+
+// QueryBatchResponse is the response of Query/Batch.
+message QueryBatchResponse {
+  Batch batch = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryBatchFillsRequest is the request of Query/BatchFills.
+message QueryBatchFillsRequest {
+  string market = 1;
+  uint64 number = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryBatchFillsResponse is the response of Query/BatchFills.
+message QueryBatchFillsResponse {
+  repeated Fill fills = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryOrderFillsRequest is the request of Query/OrderFills.
+message QueryOrderFillsRequest {
+  string order_id = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryOrderFillsResponse is the response of Query/OrderFills.
+message QueryOrderFillsResponse {
+  repeated Fill fills = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryTradeRequest is the request of Query/Trade.
+message QueryTradeRequest {
+  string accept_id = 1;
+}
+
+// QueryTradeResponse is the response of Query/Trade.
+message QueryTradeResponse {
+  Trade trade = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryFeeRequest is the request of Query/Fee.
+message QueryFeeRequest {
+  string market = 1;
+}
+
+// QueryFeeResponse is the response of Query/Fee.
+message QueryFeeResponse {
+  FeeTerms fee = 1 [(gogoproto.nullable) = false];
+  string clearing_account = 2;
+}

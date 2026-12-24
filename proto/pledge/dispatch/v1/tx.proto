@@ -1,0 +1,142 @@
+syntax = "proto3";
+package pledge.dispatch.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/dispatch/v1/dispatch.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/dispatch/types";
+
+// Msg is the dispatch transaction service. Nothing here runs a call: calls and
+// replies are x/topics commands, run with topics.v1.MsgExecute.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterBinding proposes a binding.
+  rpc RegisterBinding(MsgRegisterBinding) returns (MsgRegisterBindingResponse);
+  // AcceptBinding activates a binding, or renews it after a migration.
+  rpc AcceptBinding(MsgAcceptBinding) returns (MsgAcceptBindingResponse);
+  // DisableBinding ends a binding.
+  rpc DisableBinding(MsgDisableBinding) returns (MsgDisableBindingResponse);
+  // SendCall records a call and queues its delivery.
+  rpc SendCall(MsgSendCall) returns (MsgSendCallResponse);
+  // CancelCall withdraws a call that has not run.
+  rpc CancelCall(MsgCancelCall) returns (MsgCancelCallResponse);
+  // RequeueCall queues the outstanding step again after its command ended.
+  rpc RequeueCall(MsgRequeueCall) returns (MsgRequeueCallResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterBinding is signed by the namespace owner. The same binding again
+// changes nothing.
+message MsgRegisterBinding {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "dispatch/MsgRegisterBinding";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // binding carries the terms. Owner and the fields from state on are assigned.
+  Binding binding = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgRegisterBindingResponse is the response to MsgRegisterBinding.
+message MsgRegisterBindingResponse {
+  BindingState state = 1;
+}
+
+// MsgAcceptBinding is signed by the contract, its admin, or the account that
+// the binding names.
+message MsgAcceptBinding {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "dispatch/MsgAcceptBinding";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string binding = 2;
+}
+
+// MsgAcceptBindingResponse is the response to MsgAcceptBinding.
+message MsgAcceptBindingResponse {}
+
+// MsgDisableBinding is signed by the binding's owner or by whoever may accept
+// it.
+message MsgDisableBinding {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "dispatch/MsgDisableBinding";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string binding = 2;
+}
+
+// MsgDisableBindingResponse is the response to MsgDisableBinding.
+message MsgDisableBindingResponse {}
+
+// MsgSendCall is signed by the origin: an account, or a contract that emits
+// this message.
+message MsgSendCall {
+  option (cosmos.msg.v1.signer) = "sender";
+  option (amino.name) = "dispatch/MsgSendCall";
+
+  string sender = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  // origin is the sender's own binding.
+  string origin = 3;
+  string target = 4;
+  string interface = 5;
+  string method = 6;
+  bytes args = 7;
+  // deadline is required.
+  pledge.common.v1.Deadline deadline = 8 [(gogoproto.nullable) = false];
+  uint64 gas_limit = 9;
+  // reply_method and reply_gas_limit are set together, by a contract only.
+  string reply_method = 10;
+  uint64 reply_gas_limit = 11;
+}
+
+// MsgSendCallResponse is the response to MsgSendCall.
+message MsgSendCallResponse {
+  string call = 1;
+  // command is the x/topics command in the target's topic.
+  string command = 2;
+}
+
+// MsgCancelCall is signed by the call's origin.
+message MsgCancelCall {
+  option (cosmos.msg.v1.signer) = "sender";
+  option (amino.name) = "dispatch/MsgCancelCall";
+
+  string sender = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string call = 2;
+}
+
+// MsgCancelCallResponse is the response to MsgCancelCall.
+message MsgCancelCallResponse {}
+
+// MsgRequeueCall is signed by the call's origin. For a reply it may also be
+// the owner of either binding.
+message MsgRequeueCall {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "dispatch/MsgRequeueCall";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string call = 2;
+}
+
+// MsgRequeueCallResponse is the response to MsgRequeueCall.
+message MsgRequeueCallResponse {
+  string command = 1;
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "dispatch/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

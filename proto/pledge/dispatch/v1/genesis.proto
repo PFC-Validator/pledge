@@ -1,0 +1,16 @@
+syntax = "proto3";
+package pledge.dispatch.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/dispatch/v1/dispatch.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/dispatch/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Binding bindings = 2 [(gogoproto.nullable) = false];
+  repeated Call calls = 3 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 4 [(gogoproto.nullable) = false];
+}

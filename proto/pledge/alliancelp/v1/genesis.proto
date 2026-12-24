@@ -1,0 +1,24 @@
+syntax = "proto3";
+package pledge.alliancelp.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/alliancelp/v1/alliancelp.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/alliancelp/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Venue venues = 2 [(gogoproto.nullable) = false];
+  repeated Account accounts = 3 [(gogoproto.nullable) = false];
+  repeated AccountTerms terms = 4 [(gogoproto.nullable) = false];
+  repeated Balance balances = 5 [(gogoproto.nullable) = false];
+  repeated Funding fundings = 6 [(gogoproto.nullable) = false];
+  repeated Position positions = 7 [(gogoproto.nullable) = false];
+  repeated Lot lots = 8 [(gogoproto.nullable) = false];
+  repeated Harvest harvests = 9 [(gogoproto.nullable) = false];
+  repeated SimulatedPool simulated_pools = 10 [(gogoproto.nullable) = false];
+  repeated SimulatedHolder simulated_holders = 11 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 12 [(gogoproto.nullable) = false];
+}

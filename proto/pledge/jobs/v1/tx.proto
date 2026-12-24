@@ -1,0 +1,185 @@
+syntax = "proto3";
+package pledge.jobs.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/jobs/v1/jobs.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/jobs/types";
+
+// Msg is the jobs transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateClock publishes an epoch schedule.
+  rpc CreateClock(MsgCreateClock) returns (MsgCreateClockResponse);
+  // CreateLedger opens an empty weight ledger.
+  rpc CreateLedger(MsgCreateLedger) returns (MsgCreateLedgerResponse);
+  // SetWeights changes weights from now on.
+  rpc SetWeights(MsgSetWeights) returns (MsgSetWeightsResponse);
+  // CreateJob schedules work.
+  rpc CreateJob(MsgCreateJob) returns (MsgCreateJobResponse);
+  // FundJob names the reservation that pays the job's rewards.
+  rpc FundJob(MsgFundJob) returns (MsgFundJobResponse);
+  // CancelJob stops a job.
+  rpc CancelJob(MsgCancelJob) returns (MsgCancelJobResponse);
+  // RunJob does a job's work that is due. Anyone may.
+  rpc RunJob(MsgRunJob) returns (MsgRunJobResponse);
+  // ClaimShare pays a member its share of a pool.
+  rpc ClaimShare(MsgClaimShare) returns (MsgClaimShareResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateClock is signed by the namespace owner.
+message MsgCreateClock {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "jobs/MsgCreateClock";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  Unit unit = 3;
+  int64 start = 4;
+  int64 length = 5;
+  int64 cutoff_after = 6;
+}
+
+// MsgCreateClockResponse is the response to MsgCreateClock.
+message MsgCreateClockResponse {}
+
+// MsgCreateLedger is signed by the namespace owner.
+message MsgCreateLedger {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "jobs/MsgCreateLedger";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string clock = 3;
+}
+
+// MsgCreateLedgerResponse is the response to MsgCreateLedger.
+message MsgCreateLedgerResponse {}
+
+// MsgSetWeights is signed by the ledger's owner. Members it does not name keep
+// their weight.
+message MsgSetWeights {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "jobs/MsgSetWeights";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string ledger = 2;
+  repeated MemberWeight weights = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgSetWeightsResponse is the response to MsgSetWeights.
+message MsgSetWeightsResponse {
+  string total = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // counts_from is the first epoch whose snapshot has the change.
+  uint64 counts_from = 2;
+}
+
+// MsgCreateJob is signed by the namespace owner.
+message MsgCreateJob {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "jobs/MsgCreateJob";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // reward_reservation is required when there is a reward.
+  string reward_reservation = 4;
+}
+
+// MsgCreateJobResponse is the response to MsgCreateJob.
+message MsgCreateJobResponse {
+  uint64 first_epoch = 1;
+}
+
+// MsgFundJob is signed by the job's owner. The old reservation can be released
+// once a new one took its place.
+message MsgFundJob {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "jobs/MsgFundJob";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string job = 2;
+  string reward_reservation = 3;
+}
+
+// MsgFundJobResponse is the response to MsgFundJob.
+message MsgFundJobResponse {}
+
+// MsgCancelJob is signed by the job's owner.
+message MsgCancelJob {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "jobs/MsgCancelJob";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string job = 2;
+}
+
+// MsgCancelJobResponse is the response to MsgCancelJob.
+message MsgCancelJobResponse {
+  // final_epoch is the last one that can still be resolved. It is before the
+  // job's next_epoch when nothing can.
+  uint64 final_epoch = 1;
+}
+
+// MsgRunJob resolves the epochs up to the named one, the earliest first, as far
+// as the job's limits allow. An epoch that was resolved before is returned as
+// it is and pays nothing.
+message MsgRunJob {
+  option (cosmos.msg.v1.signer) = "keeper";
+  option (amino.name) = "jobs/MsgRunJob";
+
+  string keeper = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string job = 2;
+  uint64 epoch = 3;
+  // waive_reward does the work without being paid, for example when the
+  // rewards ran out.
+  bool waive_reward = 4;
+}
+
+// MsgRunJobResponse is the response to MsgRunJob.
+message MsgRunJobResponse {
+  // executions are the epochs this call worked on, or the one it found
+  // resolved.
+  repeated Execution executions = 1 [(gogoproto.nullable) = false];
+  // existing means that the epoch was resolved before.
+  bool existing = 2;
+}
+
+// MsgClaimShare is signed by the member.
+message MsgClaimShare {
+  option (cosmos.msg.v1.signer) = "member";
+  option (amino.name) = "jobs/MsgClaimShare";
+
+  string member = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string job = 2;
+  uint64 epoch = 3;
+}
+
+// MsgClaimShareResponse is the response to MsgClaimShare.
+message MsgClaimShareResponse {
+  Claim claim = 1 [(gogoproto.nullable) = false];
+  // existing means that the share was paid before.
+  bool existing = 2;
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "jobs/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

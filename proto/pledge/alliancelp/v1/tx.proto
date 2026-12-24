@@ -1,0 +1,307 @@
+syntax = "proto3";
+package pledge.alliancelp.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/alliancelp/v1/alliancelp.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/alliancelp/types";
+
+// Msg is the transaction service of the Alliance LP book. Deploying funds is
+// not here: only the liquidity manager does that.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterVenue approves a pool. Governance only.
+  rpc RegisterVenue(MsgRegisterVenue) returns (MsgRegisterVenueResponse);
+  // RetireVenue stops new exposure to a pool. Governance only.
+  rpc RetireVenue(MsgRetireVenue) returns (MsgRetireVenueResponse);
+  // Fund pays into an account.
+  rpc Fund(MsgFund) returns (MsgFundResponse);
+  // Unwind takes liquidity back in kind. It needs no price, no policy and no
+  // manager.
+  rpc Unwind(MsgUnwind) returns (MsgUnwindResponse);
+  // Return sends idle funds to where the terms say.
+  rpc Return(MsgReturn) returns (MsgReturnResponse);
+  // WindDown ends new exposure for good.
+  rpc WindDown(MsgWindDown) returns (MsgWindDownResponse);
+  // SettleHarvest pays the legs that have not settled yet. Anyone may.
+  rpc SettleHarvest(MsgSettleHarvest) returns (MsgSettleHarvestResponse);
+  // SweepUnrecognized returns what nobody accounted for.
+  rpc SweepUnrecognized(MsgSweepUnrecognized) returns (MsgSweepUnrecognizedResponse);
+  // CreateSimulatedPool opens a test pool. Governance only.
+  rpc CreateSimulatedPool(MsgCreateSimulatedPool) returns (MsgCreateSimulatedPoolResponse);
+  // SetSimulatedPoolState restricts or reopens a test pool. Governance only.
+  rpc SetSimulatedPoolState(MsgSetSimulatedPoolState) returns (MsgSetSimulatedPoolStateResponse);
+  // SimulatedProvide adds liquidity to a test pool.
+  rpc SimulatedProvide(MsgSimulatedProvide) returns (MsgSimulatedProvideResponse);
+  // SimulatedWithdraw takes it out.
+  rpc SimulatedWithdraw(MsgSimulatedWithdraw) returns (MsgSimulatedWithdrawResponse);
+  // SimulatedSwap trades with a test pool.
+  rpc SimulatedSwap(MsgSimulatedSwap) returns (MsgSimulatedSwapResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterVenue reads the pool's terms from the adapter.
+message MsgRegisterVenue {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "alliancelp/MsgRegisterVenue";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string kind = 3;
+  string pool = 4;
+}
+
+// MsgRegisterVenueResponse is the response to MsgRegisterVenue.
+message MsgRegisterVenueResponse {
+  Venue venue = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgRetireVenue cannot be undone.
+message MsgRetireVenue {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "alliancelp/MsgRetireVenue";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+}
+
+// MsgRetireVenueResponse is the response to MsgRetireVenue.
+message MsgRetireVenueResponse {}
+
+// MsgFund is signed by the owner or a funder. The transfer and its record are
+// one operation, so an earlier or unrelated transfer never counts.
+message MsgFund {
+  option (cosmos.msg.v1.signer) = "funder";
+  option (amino.name) = "alliancelp/MsgFund";
+
+  string funder = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string account = 3;
+  repeated cosmos.base.v1beta1.Coin amount = 4 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // community_pool spends from the community pool. Only governance may set it,
+  // and it may then fund any account.
+  bool community_pool = 5;
+}
+
+// MsgFundResponse is the response to MsgFund.
+message MsgFundResponse {}
+
+// MsgUnwind is signed by the owner or the admin, or by anyone once the
+// account is winding down.
+message MsgUnwind {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "alliancelp/MsgUnwind";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string account = 2;
+  string venue = 3;
+  // shares to withdraw. Zero means all of them.
+  string shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // return sends the proceeds on. They stay idle in the account when that
+  // fails, so a blocked destination never keeps funds in a pool. An account
+  // that is winding down always returns them.
+  bool return = 5;
+}
+
+// MsgUnwindResponse is the response to MsgUnwind.
+message MsgUnwindResponse {
+  repeated cosmos.base.v1beta1.Coin received = 1 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  bool returned = 2;
+}
+
+// MsgReturn is signed by the owner or the admin, or by anyone once the account
+// is winding down.
+message MsgReturn {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "alliancelp/MsgReturn";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string account = 2;
+  // denom names one asset, and all of what is idle goes.
+  string denom = 3;
+}
+
+// MsgReturnResponse is the response to MsgReturn.
+message MsgReturnResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWindDown is signed by the owner or the admin.
+message MsgWindDown {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "alliancelp/MsgWindDown";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string account = 2;
+}
+
+// MsgWindDownResponse is the response to MsgWindDown.
+message MsgWindDownResponse {}
+
+// MsgSettleHarvest retries one harvest under its original terms.
+message MsgSettleHarvest {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "alliancelp/MsgSettleHarvest";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string account = 2;
+  uint64 sequence = 3;
+}
+
+// MsgSettleHarvestResponse is the response to MsgSettleHarvest.
+message MsgSettleHarvestResponse {
+  Harvest harvest = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgSweepUnrecognized is signed by the owner or the admin.
+message MsgSweepUnrecognized {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "alliancelp/MsgSweepUnrecognized";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string account = 2;
+  string denom = 3;
+}
+
+// MsgSweepUnrecognizedResponse is the response to MsgSweepUnrecognized.
+message MsgSweepUnrecognizedResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgCreateSimulatedPool opens an empty test pool.
+message MsgCreateSimulatedPool {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "alliancelp/MsgCreateSimulatedPool";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string denom_a = 3;
+  string denom_b = 4;
+  uint32 fee_bps = 5;
+  FeeMode fee_mode = 6;
+}
+
+// MsgCreateSimulatedPoolResponse is the response to MsgCreateSimulatedPool.
+message MsgCreateSimulatedPoolResponse {}
+
+// MsgSetSimulatedPoolState changes what a test pool accepts.
+message MsgSetSimulatedPoolState {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "alliancelp/MsgSetSimulatedPoolState";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  SimulatedPoolState state = 3;
+}
+
+// MsgSetSimulatedPoolStateResponse is the response to MsgSetSimulatedPoolState.
+message MsgSetSimulatedPoolStateResponse {}
+
+// MsgSimulatedProvide adds at most max, in the pool's ratio.
+message MsgSimulatedProvide {
+  option (cosmos.msg.v1.signer) = "provider";
+  option (amino.name) = "alliancelp/MsgSimulatedProvide";
+
+  string provider = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  repeated cosmos.base.v1beta1.Coin max = 3 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  string min_shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSimulatedProvideResponse is the response to MsgSimulatedProvide.
+message MsgSimulatedProvideResponse {
+  repeated cosmos.base.v1beta1.Coin used = 1 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  string shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSimulatedWithdraw burns shares.
+message MsgSimulatedWithdraw {
+  option (cosmos.msg.v1.signer) = "provider";
+  option (amino.name) = "alliancelp/MsgSimulatedWithdraw";
+
+  string provider = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  string shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSimulatedWithdrawResponse is the response to MsgSimulatedWithdraw.
+message MsgSimulatedWithdrawResponse {
+  repeated cosmos.base.v1beta1.Coin received = 1 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSimulatedSwap sells an exact input.
+message MsgSimulatedSwap {
+  option (cosmos.msg.v1.signer) = "trader";
+  option (amino.name) = "alliancelp/MsgSimulatedSwap";
+
+  string trader = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  cosmos.base.v1beta1.Coin input = 3 [(gogoproto.nullable) = false];
+  string min_output = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSimulatedSwapResponse is the response to MsgSimulatedSwap.
+message MsgSimulatedSwapResponse {
+  cosmos.base.v1beta1.Coin output = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "alliancelp/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

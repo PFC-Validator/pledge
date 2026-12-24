@@ -1,0 +1,135 @@
+syntax = "proto3";
+package pledge.marketprivacy.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/intents/v1/intents.proto";
+import "pledge/marketprivacy/v1/marketprivacy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketprivacy/types";
+
+// Msg is the marketprivacy transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterVenue makes a market that never had an order take only sealed
+  // ones, for good.
+  rpc RegisterVenue(MsgRegisterVenue) returns (MsgRegisterVenueResponse);
+  // SetVenueActive lets a venue take sealed orders, or stops new ones.
+  rpc SetVenueActive(MsgSetVenueActive) returns (MsgSetVenueActiveResponse);
+  // Commit seals an order for the current round.
+  rpc Commit(MsgCommit) returns (MsgCommitResponse);
+  // Reveal opens a sealed order.
+  rpc Reveal(MsgReveal) returns (MsgRevealResponse);
+  // Advance does the next piece of a round's work: loading, settlement or,
+  // after the round, removal. Anyone can send it.
+  rpc Advance(MsgAdvance) returns (MsgAdvanceResponse);
+  // UpdateParams replaces the parameters.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterVenue is signed by the market's owner.
+message MsgRegisterVenue {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketprivacy/MsgRegisterVenue";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  VenueTerms terms = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgRegisterVenueResponse is the response to MsgRegisterVenue.
+message MsgRegisterVenueResponse {}
+
+// MsgSetVenueActive is signed by governance.
+message MsgSetVenueActive {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "marketprivacy/MsgSetVenueActive";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  bool active = 3;
+}
+
+// MsgSetVenueActiveResponse is the response to MsgSetVenueActive.
+message MsgSetVenueActiveResponse {}
+
+// MsgCommit puts nothing of the order on the chain but its hash. The account
+// that signs is public. It need not be the order's principal.
+message MsgCommit {
+  option (cosmos.msg.v1.signer) = "committer";
+  option (amino.name) = "marketprivacy/MsgCommit";
+
+  string committer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  // round must be the current one, so that a late transaction is refused
+  // instead of landing in a round its commitment does not match.
+  uint64 round = 3;
+  bytes hash = 4;
+}
+
+// MsgCommitResponse is the response to MsgCommit.
+message MsgCommitResponse {
+  uint64 sequence = 1;
+  // existing tells that the same commitment was made before.
+  bool existing = 2;
+}
+
+// MsgReveal can be sent by anyone who has the order and its salt.
+message MsgReveal {
+  option (cosmos.msg.v1.signer) = "sender";
+  option (amino.name) = "marketprivacy/MsgReveal";
+
+  string sender = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  uint64 round = 3;
+  // committer is the account that sealed the order.
+  string committer = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  bytes salt = 5;
+  pledge.intents.v1.IntentDoc doc = 6 [(gogoproto.nullable) = false];
+  // public_key and signature are the principal's, over the intent.
+  bytes public_key = 7;
+  bytes signature = 8;
+  // set_digest is the round's final one.
+  bytes set_digest = 9;
+}
+
+// MsgRevealResponse is the response to MsgReveal.
+message MsgRevealResponse {
+  string intent_id = 1;
+  // existing tells that the order was revealed before.
+  bool existing = 2;
+}
+
+// MsgAdvance is signed by whoever wants the round to go on.
+message MsgAdvance {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "marketprivacy/MsgAdvance";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  uint64 round = 3;
+  // limit lowers max_step for this transaction. Zero means max_step.
+  uint32 limit = 4;
+}
+
+// MsgAdvanceResponse is the response to MsgAdvance.
+message MsgAdvanceResponse {
+  Round round = 1 [(gogoproto.nullable) = false];
+  // handled counts the reveals or commitments that this call dealt with.
+  uint32 handled = 2;
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "marketprivacy/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

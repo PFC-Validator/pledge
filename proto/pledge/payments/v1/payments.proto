@@ -1,0 +1,88 @@
+syntax = "proto3";
+package pledge.payments.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/payments/types";
+
+// Charge is what a service asks for. A service that registered an offer key
+// signs it. See the signing rules in x/pledgeway: domain
+// "pledge.payments.v1.Charge".
+message Charge {
+  string chain_id = 1;
+  string payee = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // id is unique for the payee. A charge is paid at most once, whoever
+  // authorizes it and however often.
+  string id = 3;
+  // scheme is the x402 scheme. Only "exact" is supported.
+  string scheme = 4;
+  string denom = 5;
+  string amount = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // resource_hash is the service's 32-byte commitment to what is paid for.
+  bytes resource_hash = 7;
+  pledge.common.v1.Deadline expires = 8 [(gogoproto.nullable) = false];
+  // refund_of is a charge this charge's payee once paid to its payer. The
+  // refunds of a charge never add up to more than it. It is optional.
+  string refund_of = 9;
+}
+
+// SettlePayload is the intent payload for handler "payments.settle". The
+// intent's principal pays, from a reservation for the payee.
+message SettlePayload {
+  Charge charge = 1 [(gogoproto.nullable) = false];
+  string vault = 2;
+  string reservation = 3;
+  // offer_signature is the payee's, 64 bytes, low-s, over the SHA-256 of the
+  // charge's signing bytes. It is empty when the payee has no offer key.
+  bytes offer_signature = 4;
+}
+
+// Payment is the receipt of a settled charge. It never changes.
+message Payment {
+  Charge charge = 1 [(gogoproto.nullable) = false];
+  string payer = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // authorization is the ID of the intent the payer signed.
+  string authorization = 3;
+  // settled_by is who sent the settlement, such as an x402 facilitator.
+  string settled_by = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // effect is the transfer, a payment of x/collateral.
+  pledge.common.v1.EffectRef effect = 5 [(gogoproto.nullable) = false];
+  int64 settled_unix_time = 6;
+}
+
+// OpenAuthorization is an accepted intent that has not settled its charge.
+message OpenAuthorization {
+  string authorization = 1;
+  string payee = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string charge_id = 3;
+  string reservation = 4;
+}
+
+// OfferKey is the key a payee signs its charges with. It moves no funds.
+message OfferKey {
+  string payee = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // public_key is a 33-byte secp256k1 key.
+  bytes public_key = 2;
+}
+
+// PaymentStatus tells what is known of a charge.
+enum PaymentStatus {
+  // PAYMENT_STATUS_UNSPECIFIED means that no authorization was accepted.
+  PAYMENT_STATUS_UNSPECIFIED = 0;
+  // PAYMENT_STATUS_PENDING means that one was accepted and nothing was paid.
+  PAYMENT_STATUS_PENDING = 1;
+  // PAYMENT_STATUS_SETTLED means that the charge was paid.
+  PAYMENT_STATUS_SETTLED = 2;
+}
+
+// Params bound the module's storage.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+}

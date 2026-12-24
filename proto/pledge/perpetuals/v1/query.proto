@@ -1,0 +1,218 @@
+syntax = "proto3";
+package pledge.perpetuals.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/perpetuals/v1/perpetuals.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/perpetuals/types";
+
+// Query is the perpetuals query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/params";
+  }
+  // Market answers from committed state.
+  rpc Market(QueryMarketRequest) returns (QueryMarketResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/market";
+  }
+  // Markets answers from committed state.
+  rpc Markets(QueryMarketsRequest) returns (QueryMarketsResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/markets";
+  }
+  // Position answers from committed state.
+  rpc Position(QueryPositionRequest) returns (QueryPositionResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/position";
+  }
+  // Positions answers from committed state.
+  rpc Positions(QueryPositionsRequest) returns (QueryPositionsResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/positions";
+  }
+  // Order answers from committed state.
+  rpc Order(QueryOrderRequest) returns (QueryOrderResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/order";
+  }
+  // Fill answers from committed state.
+  rpc Fill(QueryFillRequest) returns (QueryFillResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/fill";
+  }
+  // FundingEpochs answers from committed state.
+  rpc FundingEpochs(QueryFundingEpochsRequest) returns (QueryFundingEpochsResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/funding_epochs";
+  }
+  // Liquidations answers from committed state.
+  rpc Liquidations(QueryLiquidationsRequest) returns (QueryLiquidationsResponse) {
+    option (google.api.http).get = "/pledge/perpetuals/v1/liquidations";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMarketRequest is the request of Query/Market.
+message QueryMarketRequest {
+  string id = 1;
+}
+
+// Prices are the three prices of a market, and what is wrong with them.
+message Prices {
+  // index and mark are zero without a usable index.
+  uint64 index = 1;
+  uint64 mark = 2;
+  // last is the last trade's price.
+  uint64 last = 3;
+  // problems has codes: one of the index's, such as "price_stale", or
+  // "mark_unreliable", or "no_recent_trade".
+  repeated string problems = 4;
+}
+
+// QueryMarketResponse shows the market with everything that is due done.
+message QueryMarketResponse {
+  Market market = 1 [(gogoproto.nullable) = false];
+  Prices prices = 2 [(gogoproto.nullable) = false];
+  PendingConfig pending = 3;
+  // owed is what the records add up to and held what custody has.
+  string owed = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string held = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // commitment names the current rules.
+  bytes commitment = 6;
+  // fee is what an order has to be signed with now.
+  FeeTerms fee = 7 [(gogoproto.nullable) = false];
+}
+
+// QueryMarketsRequest is the request of Query/Markets.
+message QueryMarketsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryMarketsResponse is the response of Query/Markets.
+message QueryMarketsResponse {
+  repeated Market markets = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryPositionRequest is the request of Query/Position.
+message QueryPositionRequest {
+  string market = 1;
+  string trader = 2;
+}
+
+// QueryPositionResponse shows the position with its funding settled.
+message QueryPositionResponse {
+  Position position = 1 [(gogoproto.nullable) = false];
+  // outstanding_funding is what the stored position still had to pay.
+  string outstanding_funding = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // priced says whether a mark could be used. Without one the rest is zero,
+  // except that everything is withdrawable without a position.
+  bool priced = 3;
+  uint64 mark = 4;
+  string value = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string unrealized = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string equity = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string initial_margin = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string maintenance_margin = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string withdrawable = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool liquidatable = 11;
+}
+
+// QueryPositionsRequest is the request of Query/Positions.
+message QueryPositionsRequest {
+  string market = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryPositionsResponse is the response of Query/Positions.
+message QueryPositionsResponse {
+  repeated Position positions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryOrderRequest is the request of Query/Order.
+message QueryOrderRequest {
+  string id = 1;
+}
+
+// QueryOrderResponse is the response of Query/Order.
+message QueryOrderResponse {
+  Order order = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryFillRequest is the request of Query/Fill.
+message QueryFillRequest {
+  string market = 1;
+  string id = 2;
+}
+
+// QueryFillResponse is the response of Query/Fill.
+message QueryFillResponse {
+  Fill fill = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryFundingEpochsRequest is the request of Query/FundingEpochs.
+message QueryFundingEpochsRequest {
+  string market = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryFundingEpochsResponse is the response of Query/FundingEpochs.
+message QueryFundingEpochsResponse {
+  repeated FundingEpoch epochs = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryLiquidationsRequest is the request of Query/Liquidations.
+message QueryLiquidationsRequest {
+  string market = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryLiquidationsResponse is the response of Query/Liquidations.
+message QueryLiquidationsResponse {
+  repeated Liquidation liquidations = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

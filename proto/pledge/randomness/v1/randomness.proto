@@ -1,0 +1,222 @@
+syntax = "proto3";
+package pledge.randomness.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/randomness/types";
+
+// GroupKey is the public result of a key ceremony. Its key ID is
+//
+//   SHA-256("pledge.randomness.v1.GroupKey" || 0x00 || encode(GroupKey))
+//
+// Every "encode" in this file is canonical protobuf as x/pledgeway describes
+// it: fields in ascending number order, empty scalars, strings, bytes and
+// lists left out.
+message GroupKey {
+  // ciphersuite is "BLS_SIG_BLS12381G1_XMD:SHA-256_SSWU_RO_NUL_": signatures
+  // are 48-byte compressed points on G1, and public keys 96-byte compressed
+  // points on G2.
+  string ciphersuite = 1;
+  // threshold is how many shares make a signature.
+  uint32 threshold = 2;
+  // commitments are the coefficients of the public polynomial. There are
+  // threshold of them, and the first is the group public key. The public
+  // share of index i is the polynomial at i+1.
+  repeated bytes commitments = 3;
+  // simulated marks a key whose contributors were all run by one operator,
+  // who can therefore know every output in advance. Real decisions must not
+  // depend on it.
+  bool simulated = 4;
+}
+
+// Participant is one holder of a share of an epoch's key.
+message Participant {
+  uint32 index = 1;
+  // validator is the consensus address whose votes carry the shares. Shares
+  // from any other validator count for nothing.
+  string validator = 2 [(cosmos_proto.scalar) = "cosmos.ConsensusAddressString"];
+  // confirmation is the holder's signature share over its KeyConfirmation. It
+  // proves that the ceremony gave this validator a working share.
+  bytes confirmation = 3;
+  // public_share verifies the holder's shares. It is assigned.
+  bytes public_share = 4;
+}
+
+// KeyConfirmation is what a holder signs with its share before the key is
+// registered. The signed bytes are
+//
+//   "pledge.randomness.v1.KeyConfirmation" || 0x00 || encode(KeyConfirmation)
+message KeyConfirmation {
+  string chain_id = 1;
+  uint64 epoch = 2;
+  bytes key_id = 3;
+  uint32 index = 4;
+  string validator = 5 [(cosmos_proto.scalar) = "cosmos.ConsensusAddressString"];
+}
+
+// Epoch is a period with one key. It never changes once it is registered, and
+// it is kept for ever, so that old proofs stay verifiable. It ends when the
+// next one starts. Rounds that are still pending then keep their key.
+message Epoch {
+  // number starts at 1 and rises by one.
+  uint64 number = 1;
+  GroupKey key = 2 [(gogoproto.nullable) = false];
+  // participants are in ascending order of index.
+  repeated Participant participants = 3 [(gogoproto.nullable) = false];
+  // activation_height is the first height whose requests use this key. It must
+  // be a cutoff of the epoch before.
+  int64 activation_height = 4;
+  // round_interval is the number of blocks between cutoffs. Round r, counted
+  // from 1, has its cutoff at activation_height + r * round_interval.
+  uint32 round_interval = 5;
+  // key_id and registered_height are assigned.
+  bytes key_id = 6;
+  int64 registered_height = 7;
+}
+
+// RoundMessage is what the committee signs for a round. Every holder signs
+// the same bytes:
+//
+//   "pledge.randomness.v1.Round" || 0x00 || encode(RoundMessage)
+message RoundMessage {
+  string chain_id = 1;
+  uint64 epoch = 2;
+  bytes key_id = 3;
+  uint64 round = 4;
+}
+
+// BeaconSlot is the randomness module's part of a vote extension.
+message BeaconSlot {
+  // shares are in ascending order of epoch and round without repeats.
+  repeated Share shares = 1 [(gogoproto.nullable) = false];
+}
+
+// Share is one validator's signature share for one round. Its index is that of
+// the validator that signed the vote extension.
+message Share {
+  uint64 epoch = 1;
+  uint64 round = 2;
+  bytes signature = 3;
+}
+
+// RoundStatus is the state of a round.
+enum RoundStatus {
+  ROUND_STATUS_UNSPECIFIED = 0;
+  // ROUND_STATUS_SCHEDULED is a round that nobody asked for. It is not stored
+  // and nobody signs it.
+  ROUND_STATUS_SCHEDULED = 1;
+  // ROUND_STATUS_PENDING is waiting for its cutoff or for shares.
+  ROUND_STATUS_PENDING = 2;
+  ROUND_STATUS_READY = 3;
+  // ROUND_STATUS_UNAVAILABLE means that the committee could not complete it.
+  // Its draws have no result, and nothing replaces them.
+  ROUND_STATUS_UNAVAILABLE = 4;
+}
+
+// Round is one beacon output, shared by every draw that was assigned to it.
+message Round {
+  uint64 epoch = 1;
+  uint64 number = 2;
+  bytes key_id = 3;
+  // cutoff_height is above the height of every request in the round. Shares
+  // count only when they were signed above it.
+  int64 cutoff_height = 4;
+  RoundStatus status = 5;
+  // signature is the group signature over the round's RoundMessage. Whichever
+  // shares it was made from, its bytes are the same.
+  bytes signature = 6;
+  // output is SHA-256("pledge.randomness.v1.Output" || 0x00 || signature).
+  bytes output = 7;
+  // resolved_height is when the round became ready or unavailable.
+  int64 resolved_height = 8;
+  // contributors are the indices whose shares were used. They are a record of
+  // participation and not part of the proof.
+  repeated uint32 contributors = 9;
+  // reason explains an unavailable round.
+  string reason = 10;
+}
+
+// DrawRequest is the immutable part of a draw. The request commitment is
+//
+//   SHA-256("pledge.randomness.v1.DrawRequest" || 0x00 || encode(DrawRequest))
+//
+// and the seed is
+//
+//   SHA-256("pledge.randomness.v1.Seed" || 0x00 || output || request commitment)
+message DrawRequest {
+  string chain_id = 1;
+  // draw is the draw ID, "namespace/name". It names one economic decision and
+  // is never free again.
+  string draw = 2;
+  // input_commitment is a SHA-256 that fixes what the draw is about. For a
+  // sampling rule it is that of a Population.
+  bytes input_commitment = 3;
+  // sampling_rule is the version of the sampling algorithm, or zero for a draw
+  // that only needs the seed.
+  uint32 sampling_rule = 4;
+  uint64 epoch = 5;
+  bytes key_id = 6;
+  uint64 round = 7;
+  int64 cutoff_height = 8;
+}
+
+// Draw is a stored request.
+message Draw {
+  DrawRequest request = 1 [(gogoproto.nullable) = false];
+  string requester = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // height is when the request was committed. It is below the cutoff.
+  int64 height = 3;
+  // digest is the SHA-256 of the canonical message that made the request.
+  bytes digest = 4;
+}
+
+// Population is what a sample is drawn from. Its commitment is
+//
+//   SHA-256("pledge.randomness.v1.Population" || 0x00 || encode(Population))
+message Population {
+  // subject and period say what the sample is for, such as a funder's address
+  // and "2026-12".
+  string subject = 1;
+  string period = 2;
+  // eligibility_height is the height at which every member was eligible.
+  int64 eligibility_height = 3;
+  // count is the number of members.
+  uint32 count = 4;
+  uint32 sample_size = 5;
+  // members are in ascending order of their bytes without repeats.
+  repeated string members = 6;
+}
+
+// DrawProof holds everything needed to check a draw offline. Whoever checks it
+// must know the group public key from somewhere else.
+message DrawProof {
+  DrawRequest request = 1 [(gogoproto.nullable) = false];
+  GroupKey key = 2 [(gogoproto.nullable) = false];
+  bytes signature = 3;
+  bytes output = 4;
+  bytes seed = 5;
+  // population is empty when only its commitment is on the chain.
+  Population population = 6;
+  // sample is in the order of drawing.
+  repeated string sample = 7;
+}
+
+// DeliverDraw is the body of a command for handler "randomness.result". The
+// command stays pending until the draw has a result.
+message DeliverDraw {
+  string draw = 1;
+}
+
+// Params are the module's limits.
+message Params {
+  // max_pending_rounds bounds the backlog. A request that would open another
+  // round is refused.
+  uint32 max_pending_rounds = 1;
+  // min_stall_blocks is how long after its cutoff a round must have been
+  // pending before it can be declared unavailable.
+  uint64 min_stall_blocks = 2;
+  uint32 max_population = 3;
+  uint32 max_id_length = 4;
+  uint32 max_page_size = 5;
+}

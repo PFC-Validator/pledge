@@ -1,0 +1,34 @@
+syntax = "proto3";
+package pledge.randomness.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/randomness/v1/randomness.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/randomness/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Epoch epochs = 2 [(gogoproto.nullable) = false];
+  // rounds are those that were asked for, whatever became of them.
+  repeated Round rounds = 3 [(gogoproto.nullable) = false];
+  // shares are those of pending rounds.
+  repeated StoredShare shares = 4 [(gogoproto.nullable) = false];
+  repeated Draw draws = 5 [(gogoproto.nullable) = false];
+  // audits are the populations of the draws CommitAudit made.
+  repeated Audit audits = 6 [(gogoproto.nullable) = false];
+}
+
+// StoredShare is a verified share of a pending round.
+message StoredShare {
+  uint64 epoch = 1;
+  uint64 round = 2;
+  uint32 index = 3;
+  bytes signature = 4;
+}
+
+// Audit is a draw's population.
+message Audit {
+  string draw = 1;
+  Population population = 2 [(gogoproto.nullable) = false];
+}

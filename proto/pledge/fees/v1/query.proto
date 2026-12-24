@@ -1,0 +1,225 @@
+syntax = "proto3";
+package pledge.fees.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/fees/v1/allocation.proto";
+import "pledge/fees/v1/fees.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/fees/types";
+
+// Query is the fee query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/params";
+  }
+  // Schedule returns the revision in force and the pending one.
+  rpc Schedule(QueryScheduleRequest) returns (QueryScheduleResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/schedule";
+  }
+  // ScheduleRevision returns one revision, also after it was replaced.
+  rpc ScheduleRevision(QueryScheduleRevisionRequest) returns (QueryScheduleRevisionResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/schedule_revision";
+  }
+  // Preview prices an effect. It reserves nothing and gives no right to spend.
+  rpc Preview(QueryPreviewRequest) returns (QueryPreviewResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/preview";
+  }
+  // Coverage lists every action of every module with its price.
+  rpc Coverage(QueryCoverageRequest) returns (QueryCoverageResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/coverage";
+  }
+  // Receipt returns the receipt of one fill.
+  rpc Receipt(QueryReceiptRequest) returns (QueryReceiptResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/receipt";
+  }
+  // Receipts lists a module's receipts by operation and fill.
+  rpc Receipts(QueryReceiptsRequest) returns (QueryReceiptsResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/receipts";
+  }
+  // Reservations lists a module's fees whose effects are not final.
+  rpc Reservations(QueryReservationsRequest) returns (QueryReservationsResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/reservations";
+  }
+  // Allocation returns the policy in force, the pending one and the calendar.
+  rpc Allocation(QueryAllocationRequest) returns (QueryAllocationResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/allocation";
+  }
+  // Close returns one sealed period.
+  rpc Close(QueryCloseRequest) returns (QueryCloseResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/close";
+  }
+  // Awards lists the awards by period, denom and leg.
+  rpc Awards(QueryAwardsRequest) returns (QueryAwardsResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/awards";
+  }
+  // Drifts lists the rounding by policy revision, denom and leg.
+  rpc Drifts(QueryDriftsRequest) returns (QueryDriftsResponse) {
+    option (google.api.http).get = "/pledge/fees/v1/drifts";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryScheduleRequest is the request of Query/Schedule.
+message QueryScheduleRequest {}
+
+// QueryScheduleResponse is the response of Query/Schedule.
+message QueryScheduleResponse {
+  // active has revision 0 and no rules while nothing is priced.
+  Schedule active = 1 [(gogoproto.nullable) = false];
+  Schedule pending = 2;
+}
+
+// QueryScheduleRevisionRequest is the request of Query/ScheduleRevision.
+message QueryScheduleRevisionRequest {
+  uint64 revision = 1;
+}
+
+// QueryScheduleRevisionResponse is the response of Query/ScheduleRevision.
+message QueryScheduleRevisionResponse {
+  Schedule schedule = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPreviewRequest is the request of Query/Preview.
+message QueryPreviewRequest {
+  string module = 1;
+  string action = 2;
+  string instance = 3;
+  string basis_denom = 4;
+  string basis_amount = 5;
+  // fee_denom chooses the denom of a fixed price. Empty is the basis denom.
+  string fee_denom = 6;
+}
+
+// QueryPreviewResponse is the response of Query/Preview.
+message QueryPreviewResponse {
+  Quote active = 1 [(gogoproto.nullable) = false];
+  // pending is the price under the scheduled revision. It is empty without
+  // one, or when that revision refuses the denom.
+  Quote pending = 2;
+  int64 pending_height = 3;
+}
+
+// Class tells whether an action can have a price.
+enum Class {
+  CLASS_UNSPECIFIED = 0;
+  // CLASS_ZERO is free for good: a check, a read, a recovery, or principal.
+  CLASS_ZERO = 1;
+  CLASS_BILLABLE = 2;
+}
+
+// ActionCoverage is one action of one module.
+message ActionCoverage {
+  string module = 1;
+  string action = 2;
+  Class class = 3;
+  // collects means that the module's code asks for this fee. Without it the
+  // action cannot be priced.
+  bool collects = 4;
+  // rules are the module's default and the overrides in force. None means
+  // that the action is free.
+  repeated Rule rules = 5 [(gogoproto.nullable) = false];
+}
+
+// QueryCoverageRequest is the request of Query/Coverage.
+message QueryCoverageRequest {}
+
+// QueryCoverageResponse is the response of Query/Coverage.
+message QueryCoverageResponse {
+  uint64 revision = 1;
+  repeated ActionCoverage actions = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryReceiptRequest is the request of Query/Receipt.
+message QueryReceiptRequest {
+  string module = 1;
+  string operation = 2;
+  string fill = 3;
+}
+
+// QueryReceiptResponse is the response of Query/Receipt.
+message QueryReceiptResponse {
+  Receipt receipt = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryReceiptsRequest is the request of Query/Receipts.
+message QueryReceiptsRequest {
+  string module = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReceiptsResponse is the response of Query/Receipts.
+message QueryReceiptsResponse {
+  repeated Receipt receipts = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryReservationsRequest is the request of Query/Reservations.
+message QueryReservationsRequest {
+  string module = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReservationsResponse is the response of Query/Reservations.
+message QueryReservationsResponse {
+  repeated Reservation reservations = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryAllocationRequest is the request of Query/Allocation.
+message QueryAllocationRequest {}
+
+// QueryAllocationResponse is the response of Query/Allocation.
+message QueryAllocationResponse {
+  AllocationPolicy active = 1;
+  AllocationPolicy pending = 2;
+  Calendar calendar = 3;
+  bool paused = 4;
+  // next_period is the next period to close.
+  uint64 next_period = 5;
+  // preview_only is always true: an award here is a public calculation. The
+  // community pool pays only by a separate governance spend.
+  bool preview_only = 6;
+}
+
+// QueryCloseRequest is the request of Query/Close.
+message QueryCloseRequest {
+  uint64 period = 1;
+}
+
+// QueryCloseResponse is the response of Query/Close.
+message QueryCloseResponse {
+  Close close = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryAwardsRequest is the request of Query/Awards.
+message QueryAwardsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryAwardsResponse is the response of Query/Awards.
+message QueryAwardsResponse {
+  repeated Award awards = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryDriftsRequest is the request of Query/Drifts.
+message QueryDriftsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryDriftsResponse is the response of Query/Drifts.
+message QueryDriftsResponse {
+  repeated Drift drifts = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

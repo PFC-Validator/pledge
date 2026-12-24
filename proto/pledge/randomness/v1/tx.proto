@@ -1,0 +1,115 @@
+syntax = "proto3";
+package pledge.randomness.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/randomness/v1/randomness.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/randomness/types";
+
+// Msg is the randomness transaction service. Shares come only from vote
+// extensions.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RequestRandomness commits an input and assigns the next round.
+  rpc RequestRandomness(MsgRequestRandomness) returns (MsgRequestRandomnessResponse);
+  // CommitAudit commits a population of funded obligations and assigns the
+  // next round. There is one audit for a namespace, funder and month.
+  rpc CommitAudit(MsgCommitAudit) returns (MsgCommitAuditResponse);
+  // RegisterEpoch adds the next epoch. Governance only.
+  rpc RegisterEpoch(MsgRegisterEpoch) returns (MsgRegisterEpochResponse);
+  // MarkUnavailable gives up a stalled round for ever. Governance only.
+  rpc MarkUnavailable(MsgMarkUnavailable) returns (MsgMarkUnavailableResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRequestRandomness is signed by the namespace owner. The draw ID is also
+// its operation ID: the same message again returns the first answer, and
+// another message for the same draw fails.
+message MsgRequestRandomness {
+  option (cosmos.msg.v1.signer) = "requester";
+  option (amino.name) = "randomness/MsgRequestRandomness";
+
+  string requester = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // draw is "namespace/name". Names that start with "audit." belong to
+  // CommitAudit.
+  string draw = 2;
+  bytes input_commitment = 3;
+  uint32 sampling_rule = 4;
+}
+
+// MsgRequestRandomnessResponse is the response to MsgRequestRandomness.
+message MsgRequestRandomnessResponse {
+  DrawRequest request = 1 [(gogoproto.nullable) = false];
+  bool existing = 2;
+}
+
+// MsgCommitAudit is signed by the namespace owner. The draw ID is made from
+// its fields, "namespace/audit.<period>.<funder>", and is also its operation
+// ID.
+message MsgCommitAudit {
+  option (cosmos.msg.v1.signer) = "requester";
+  option (amino.name) = "randomness/MsgCommitAudit";
+
+  string requester = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string namespace = 2;
+  string funder = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // period is a calendar month in UTC, "YYYY-MM", that has begun.
+  string period = 4;
+  uint32 sample_size = 5;
+  // obligations are in ascending order without repeats. Each must be in the
+  // namespace and funded by the funder. The module cannot tell whether one is
+  // missing: compare the list with the journal of x/obligations.
+  repeated string obligations = 6;
+}
+
+// MsgCommitAuditResponse is the response to MsgCommitAudit.
+message MsgCommitAuditResponse {
+  DrawRequest request = 1 [(gogoproto.nullable) = false];
+  bool existing = 2;
+}
+
+// MsgRegisterEpoch registers the result of a key ceremony. The same epoch
+// again changes nothing.
+message MsgRegisterEpoch {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "randomness/MsgRegisterEpoch";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Epoch epoch = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgRegisterEpochResponse is the response to MsgRegisterEpoch.
+message MsgRegisterEpochResponse {
+  bytes key_id = 1;
+}
+
+// MsgMarkUnavailable ends a stalled round without a result.
+message MsgMarkUnavailable {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "randomness/MsgMarkUnavailable";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 epoch = 2;
+  uint64 round = 3;
+  string reason = 4;
+}
+
+// MsgMarkUnavailableResponse is the response to MsgMarkUnavailable.
+message MsgMarkUnavailableResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "randomness/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

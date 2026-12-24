@@ -1,0 +1,20 @@
+syntax = "proto3";
+package pledge.incentives.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/incentives/v1/incentives.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/incentives/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Program programs = 2 [(gogoproto.nullable) = false];
+  repeated Gauge gauges = 3 [(gogoproto.nullable) = false];
+  repeated Position positions = 4 [(gogoproto.nullable) = false];
+  repeated Budget budgets = 5 [(gogoproto.nullable) = false];
+  repeated Funding fundings = 6 [(gogoproto.nullable) = false];
+  repeated EpochReceipt receipts = 7 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 8 [(gogoproto.nullable) = false];
+}

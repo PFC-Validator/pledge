@@ -1,0 +1,118 @@
+syntax = "proto3";
+package pledge.marketapps.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/marketapps/v1/marketapps.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketapps/types";
+
+// Query is the marketapps query service. Every query is also a GET request
+// whose fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/params";
+  }
+  // App answers from committed state.
+  rpc App(QueryAppRequest) returns (QueryAppResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/app";
+  }
+  // Apps answers from committed state.
+  rpc Apps(QueryAppsRequest) returns (QueryAppsResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/apps";
+  }
+  // Version answers from committed state and says what stops new intents now.
+  rpc Version(QueryVersionRequest) returns (QueryVersionResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/version";
+  }
+  // Versions answers from committed state.
+  rpc Versions(QueryVersionsRequest) returns (QueryVersionsResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/versions";
+  }
+  // Binding tells which version an intent type belongs to.
+  rpc Binding(QueryBindingRequest) returns (QueryBindingResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/binding";
+  }
+  // OpenIntent tells under which version an open intent was opened.
+  rpc OpenIntent(QueryOpenIntentRequest) returns (QueryOpenIntentResponse) {
+    option (google.api.http).get = "/pledge/marketapps/v1/open_intent";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryAppRequest is the request of Query/App.
+message QueryAppRequest {
+  string id = 1;
+}
+
+// QueryAppResponse is the response of Query/App.
+message QueryAppResponse {
+  App app = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryAppsRequest is the request of Query/Apps.
+message QueryAppsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryAppsResponse is the response of Query/Apps.
+message QueryAppsResponse {
+  repeated App apps = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryVersionRequest is the request of Query/Version.
+message QueryVersionRequest {
+  string app = 1;
+  uint32 number = 2;
+}
+
+// QueryVersionResponse is the response of Query/Version.
+message QueryVersionResponse {
+  Version version = 1 [(gogoproto.nullable) = false];
+  // stopped_by holds this module's reasons for taking no new intents now.
+  // x/policy and x/operationalrisk can have their own for the app's scopes.
+  repeated string stopped_by = 2;
+}
+
+// QueryVersionsRequest is the request of Query/Versions.
+message QueryVersionsRequest {
+  string app = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryVersionsResponse is the response of Query/Versions.
+message QueryVersionsResponse {
+  repeated Version versions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryBindingRequest is the request of Query/Binding.
+message QueryBindingRequest {
+  string type = 1;
+  uint32 version = 2;
+}
+
+// QueryBindingResponse is the response of Query/Binding.
+message QueryBindingResponse {
+  Binding binding = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryOpenIntentRequest is the request of Query/OpenIntent.
+message QueryOpenIntentRequest {
+  string intent_id = 1;
+}
+
+// QueryOpenIntentResponse is the response of Query/OpenIntent.
+message QueryOpenIntentResponse {
+  OpenIntent open_intent = 1 [(gogoproto.nullable) = false];
+}

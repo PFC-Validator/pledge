@@ -1,0 +1,23 @@
+syntax = "proto3";
+package pledge.perpetuals.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/perpetuals/v1/perpetuals.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/perpetuals/types";
+
+// GenesisState is the module's whole state. The default has no market.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Market markets = 2 [(gogoproto.nullable) = false];
+  repeated ConfigRecord configs = 3 [(gogoproto.nullable) = false];
+  repeated PendingConfig pending_configs = 4 [(gogoproto.nullable) = false];
+  repeated Position positions = 5 [(gogoproto.nullable) = false];
+  repeated Order orders = 6 [(gogoproto.nullable) = false];
+  repeated Fill fills = 7 [(gogoproto.nullable) = false];
+  repeated FundingEpoch epochs = 8 [(gogoproto.nullable) = false];
+  repeated Liquidation liquidations = 9 [(gogoproto.nullable) = false];
+  repeated CancelMark cancel_marks = 10 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 11 [(gogoproto.nullable) = false];
+}

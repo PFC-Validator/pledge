@@ -1,0 +1,248 @@
+syntax = "proto3";
+package pledge.routes.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/routes/v1/routes.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/routes/types";
+
+// Query is the routes query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/params";
+  }
+  // Adapter answers which CCTP adapter this chain has.
+  rpc Adapter(QueryAdapterRequest) returns (QueryAdapterResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/adapter";
+  }
+  // Account answers from committed state.
+  rpc Account(QueryAccountRequest) returns (QueryAccountResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/account";
+  }
+  // Route answers from committed state.
+  rpc Route(QueryRouteRequest) returns (QueryRouteResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/route";
+  }
+  // RouteVersion answers from committed state.
+  rpc RouteVersion(QueryRouteVersionRequest) returns (QueryRouteVersionResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/route_version";
+  }
+  // Request answers from committed state.
+  rpc Request(QueryRequestRequest) returns (QueryRequestResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/request";
+  }
+  // Leg answers from committed state.
+  rpc Leg(QueryLegRequest) returns (QueryLegResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/leg";
+  }
+  // Requests answers from committed state.
+  rpc Requests(QueryRequestsRequest) returns (QueryRequestsResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/requests";
+  }
+  // Movements answers from committed state.
+  rpc Movements(QueryMovementsRequest) returns (QueryMovementsResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/movements";
+  }
+  // Samples answers from committed state.
+  rpc Samples(QuerySamplesRequest) returns (QuerySamplesResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/samples";
+  }
+  // Incident answers from committed state.
+  rpc Incident(QueryIncidentRequest) returns (QueryIncidentResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/incident";
+  }
+  // Incidents answers from committed state.
+  rpc Incidents(QueryIncidentsRequest) returns (QueryIncidentsResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/incidents";
+  }
+  // SimulatedMint answers from committed state.
+  rpc SimulatedMint(QuerySimulatedMintRequest) returns (QuerySimulatedMintResponse) {
+    option (google.api.http).get = "/pledge/routes/v1/simulated_mint";
+  }
+}
+
+// Position is what an account has of one asset at the queried height.
+message Position {
+  Ledger ledger = 1 [(gogoproto.nullable) = false];
+  // now compares the ledger with the balance at the queried height.
+  Sample now = 2 [(gogoproto.nullable) = false];
+  // missing is expected minus balance, or zero.
+  string missing = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // unexplained is balance minus expected, or zero.
+  string unexplained = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool paused = 5;
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryAdapterRequest is the request of Query/Adapter.
+message QueryAdapterRequest {}
+
+// QueryAdapterResponse is the response of Query/Adapter.
+message QueryAdapterResponse {
+  // name is empty when no CCTP adapter is enabled.
+  string name = 1;
+  // simulated means that no burn, attestation or mint is real.
+  bool simulated = 2;
+  string description = 3;
+  // supply is the account that simulated mints are paid from.
+  string supply = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QueryAccountRequest is the request of Query/Account.
+message QueryAccountRequest {
+  string id = 1;
+}
+
+// QueryAccountResponse is the response of Query/Account.
+message QueryAccountResponse {
+  Account account = 1 [(gogoproto.nullable) = false];
+  // controller says who can spend from the account.
+  string controller = 2;
+  repeated Position positions = 3 [(gogoproto.nullable) = false];
+}
+
+// QueryRouteRequest is the request of Query/Route.
+message QueryRouteRequest {
+  string id = 1;
+}
+
+// QueryRouteResponse is the response of Query/Route.
+message QueryRouteResponse {
+  Route route = 1 [(gogoproto.nullable) = false];
+  // active is the version that takes requests, if there is one.
+  RouteVersion active = 2;
+}
+
+// QueryRouteVersionRequest is the request of Query/RouteVersion.
+message QueryRouteVersionRequest {
+  string route = 1;
+  uint64 version = 2;
+}
+
+// QueryRouteVersionResponse is the response of Query/RouteVersion.
+message QueryRouteVersionResponse {
+  RouteVersion version = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryRequestRequest is the request of Query/Request.
+message QueryRequestRequest {
+  string id = 1;
+}
+
+// QueryRequestResponse is the response of Query/Request.
+message QueryRequestResponse {
+  Request request = 1 [(gogoproto.nullable) = false];
+  repeated Leg legs = 2 [(gogoproto.nullable) = false];
+  // receipt is set once the request has ended.
+  Receipt receipt = 3;
+  // recoverable is what Recover would pay now, if nothing holds it.
+  string recoverable = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // blocked is why nothing can be recovered, or what holds it.
+  string blocked = 5;
+}
+
+// QueryLegRequest is the request of Query/Leg.
+message QueryLegRequest {
+  string request = 1;
+  uint32 index = 2;
+}
+
+// QueryLegResponse is the response of Query/Leg.
+message QueryLegResponse {
+  Leg leg = 1 [(gogoproto.nullable) = false];
+  // holder_address is the account that has the money, if it is known.
+  string holder_address = 2;
+}
+
+// QueryRequestsRequest is the request of Query/Requests.
+message QueryRequestsRequest {
+  string route = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryRequestsResponse is the response of Query/Requests.
+message QueryRequestsResponse {
+  repeated Request requests = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryMovementsRequest is the request of Query/Movements.
+message QueryMovementsRequest {
+  string account = 1;
+  string denom = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryMovementsResponse is the response of Query/Movements.
+message QueryMovementsResponse {
+  repeated Movement movements = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QuerySamplesRequest is the request of Query/Samples.
+message QuerySamplesRequest {
+  string account = 1;
+  string denom = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QuerySamplesResponse is the response of Query/Samples.
+message QuerySamplesResponse {
+  repeated Sample samples = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryIncidentRequest is the request of Query/Incident.
+message QueryIncidentRequest {
+  uint64 id = 1;
+}
+
+// QueryIncidentResponse is the response of Query/Incident.
+message QueryIncidentResponse {
+  Incident incident = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryIncidentsRequest is the request of Query/Incidents.
+message QueryIncidentsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryIncidentsResponse is the response of Query/Incidents.
+message QueryIncidentsResponse {
+  repeated Incident incidents = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QuerySimulatedMintRequest is the request of Query/SimulatedMint.
+message QuerySimulatedMintRequest {
+  string id = 1;
+}
+
+// QuerySimulatedMintResponse is the response of Query/SimulatedMint.
+message QuerySimulatedMintResponse {
+  Mint mint = 1 [(gogoproto.nullable) = false];
+}

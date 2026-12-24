@@ -1,0 +1,311 @@
+syntax = "proto3";
+package pledge.poolguard.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/poolguard/v1/poolguard.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/poolguard/types";
+
+// Msg is the poolguard transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreatePool opens an empty pool.
+  rpc CreatePool(MsgCreatePool) returns (MsgCreatePoolResponse);
+  // ProposeGuard proposes the next curve and bounds.
+  rpc ProposeGuard(MsgProposeGuard) returns (MsgProposeGuardResponse);
+  // ApproveGuard starts the notice of a proposed guard.
+  rpc ApproveGuard(MsgApproveGuard) returns (MsgApproveGuardResponse);
+  // CancelGuard drops a guard that has not taken effect.
+  rpc CancelGuard(MsgCancelGuard) returns (MsgCancelGuardResponse);
+  // Swap sells one asset for the other.
+  rpc Swap(MsgSwap) returns (MsgSwapResponse);
+  // AddLiquidity adds both assets in the proportion of the reserves.
+  rpc AddLiquidity(MsgAddLiquidity) returns (MsgAddLiquidityResponse);
+  // AddOneSided adds one asset, which trades a part of it.
+  rpc AddOneSided(MsgAddOneSided) returns (MsgAddOneSidedResponse);
+  // Exit burns shares for their part of both reserves. It needs no price.
+  rpc Exit(MsgExit) returns (MsgExitResponse);
+  // ExitOneSided burns shares for one asset, which is a trade.
+  rpc ExitOneSided(MsgExitOneSided) returns (MsgExitOneSidedResponse);
+  // ClaimFees pays the fees that shares have earned.
+  rpc ClaimFees(MsgClaimFees) returns (MsgClaimFeesResponse);
+  // Observe reports the pool to its scope in x/operationalrisk. It moves no
+  // money, so a trip that follows stays.
+  rpc Observe(MsgObserve) returns (MsgObserveResponse);
+  // Reconcile compares the records with custody, writes off what is missing,
+  // and tells the scope, which a recovery needs.
+  rpc Reconcile(MsgReconcile) returns (MsgReconcileResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreatePool is signed by the owner, who also owns the namespace, and by
+// the guard authority.
+message MsgCreatePool {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgCreatePool";
+
+  option (cosmos.msg.v1.signer) = "guard_authority";
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string guard_authority = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 3;
+  repeated string denoms = 4;
+  uint64 notice_blocks = 5;
+  Curve curve = 6 [(gogoproto.nullable) = false];
+  Bounds bounds = 7 [(gogoproto.nullable) = false];
+}
+
+// MsgCreatePoolResponse is the response to MsgCreatePool.
+message MsgCreatePoolResponse {
+  string custody = 1;
+}
+
+// MsgProposeGuard is signed by the owner.
+message MsgProposeGuard {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgProposeGuard";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  Curve curve = 3 [(gogoproto.nullable) = false];
+  Bounds bounds = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgProposeGuardResponse is the response to MsgProposeGuard.
+message MsgProposeGuardResponse {
+  uint64 version = 1;
+  bytes commitment = 2;
+}
+
+// MsgApproveGuard is signed by the guard authority.
+message MsgApproveGuard {
+  option (cosmos.msg.v1.signer) = "guard_authority";
+  option (amino.name) = "poolguard/MsgApproveGuard";
+
+  string guard_authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  bytes commitment = 3;
+  // effective_height is at least the notice away.
+  int64 effective_height = 4;
+}
+
+// MsgApproveGuardResponse is the response to MsgApproveGuard.
+message MsgApproveGuardResponse {}
+
+// MsgCancelGuard is signed by the owner or the guard authority.
+message MsgCancelGuard {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "poolguard/MsgCancelGuard";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+}
+
+// MsgCancelGuardResponse is the response to MsgCancelGuard.
+message MsgCancelGuardResponse {}
+
+// MsgSwap names the guard version the trader quoted. After an upgrade the old
+// one is refused.
+message MsgSwap {
+  option (cosmos.msg.v1.signer) = "trader";
+  option (amino.name) = "poolguard/MsgSwap";
+
+  string trader = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  uint64 guard_version = 4;
+  cosmos.base.v1beta1.Coin amount = 5 [(gogoproto.nullable) = false];
+  string min_received = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  pledge.common.v1.Deadline deadline = 7 [(gogoproto.nullable) = false];
+}
+
+// MsgSwapResponse is the response to MsgSwap.
+message MsgSwapResponse {
+  uint64 receipt = 1;
+  cosmos.base.v1beta1.Coin received = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgAddLiquidity takes at most max_amounts, in the order of the pool's
+// denoms. The first addition takes exactly them and sets the price.
+message MsgAddLiquidity {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgAddLiquidity";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  uint64 guard_version = 4;
+  repeated string max_amounts = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string min_shares = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgAddLiquidityResponse is the response to MsgAddLiquidity.
+message MsgAddLiquidityResponse {
+  uint64 receipt = 1;
+  string shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated cosmos.base.v1beta1.Coin paid = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgAddOneSided is signed by the new shares' owner.
+message MsgAddOneSided {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgAddOneSided";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  uint64 guard_version = 4;
+  cosmos.base.v1beta1.Coin amount = 5 [(gogoproto.nullable) = false];
+  string min_shares = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgAddOneSidedResponse is the response to MsgAddOneSided.
+message MsgAddOneSidedResponse {
+  uint64 receipt = 1;
+  string shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgExit works under every guard version, because no version changes what a
+// share is entitled to.
+message MsgExit {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgExit";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  string shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_amounts are in the order of the pool's denoms. They can only refuse an
+  // exit and never change its proportion.
+  repeated string min_amounts = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgExitResponse is the response to MsgExit.
+message MsgExitResponse {
+  uint64 receipt = 1;
+  repeated cosmos.base.v1beta1.Coin received = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgExitOneSided is signed by the shares' owner.
+message MsgExitOneSided {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgExitOneSided";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  uint64 guard_version = 4;
+  string shares = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string denom = 6;
+  string min_received = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgExitOneSidedResponse is the response to MsgExitOneSided.
+message MsgExitOneSidedResponse {
+  uint64 receipt = 1;
+  cosmos.base.v1beta1.Coin received = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgClaimFees is signed by the shares' owner.
+message MsgClaimFees {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "poolguard/MsgClaimFees";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+}
+
+// MsgClaimFeesResponse is the response to MsgClaimFees.
+message MsgClaimFeesResponse {
+  uint64 receipt = 1;
+  repeated cosmos.base.v1beta1.Coin received = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgObserve can be sent by anyone. A block's first one counts.
+message MsgObserve {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "poolguard/MsgObserve";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+}
+
+// MsgObserveResponse is the response to MsgObserve.
+message MsgObserveResponse {
+  // signals are the ones the scope accepted.
+  repeated string signals = 1;
+}
+
+// MsgReconcile can be sent by anyone.
+message MsgReconcile {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "poolguard/MsgReconcile";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+}
+
+// MsgReconcileResponse is the response to MsgReconcile.
+message MsgReconcileResponse {
+  bytes commitment = 1;
+  repeated cosmos.base.v1beta1.Coin written_off = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "poolguard/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

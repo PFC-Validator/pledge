@@ -1,0 +1,14 @@
+syntax = "proto3";
+package pledge.liquidity.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/liquidity/v1/liquidity.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidity/types";
+
+// GenesisState is the module's whole state. It holds no funds.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Mandate mandates = 2 [(gogoproto.nullable) = false];
+  repeated Receipt receipts = 3 [(gogoproto.nullable) = false];
+}

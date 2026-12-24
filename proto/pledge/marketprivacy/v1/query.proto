@@ -1,0 +1,151 @@
+syntax = "proto3";
+package pledge.marketprivacy.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/marketprivacy/v1/marketprivacy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketprivacy/types";
+
+// Query is the marketprivacy query service. Every query is also a GET request
+// whose fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/params";
+  }
+  // Profiles says for each way to trade who sees what and when, and what is
+  // not protected.
+  rpc Profiles(QueryProfilesRequest) returns (QueryProfilesResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/profiles";
+  }
+  // Venue answers from committed state, with the round of the current height.
+  rpc Venue(QueryVenueRequest) returns (QueryVenueResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/venue";
+  }
+  // Venues answers from committed state.
+  rpc Venues(QueryVenuesRequest) returns (QueryVenuesResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/venues";
+  }
+  // Round answers from committed state.
+  rpc Round(QueryRoundRequest) returns (QueryRoundResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/round";
+  }
+  // Commitments lists a round's commitments in order. Until the round is over,
+  // a reader can work the set digest out from them.
+  rpc Commitments(QueryCommitmentsRequest) returns (QueryCommitmentsResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/commitments";
+  }
+  // Reveals lists a round's revealed orders by commitment.
+  rpc Reveals(QueryRevealsRequest) returns (QueryRevealsResponse) {
+    option (google.api.http).get = "/pledge/marketprivacy/v1/reveals";
+  }
+}
+
+// Schedule is where a venue's rounds are.
+message Schedule {
+  uint64 round = 1;
+  Phase phase = 2;
+  // reveal_height, settle_height and end_height are the first blocks of the
+  // reveal phase, of the settle phase and of the next round. A sealed order's
+  // deadline is end_height.
+  int64 reveal_height = 3;
+  int64 settle_height = 4;
+  int64 end_height = 5;
+}
+
+// Disclosure says who learns a field from when on.
+message Disclosure {
+  string field = 1;
+  // audience is who can see it.
+  string audience = 2;
+  // from is the first moment.
+  string from = 3;
+}
+
+// Profile is one way to trade and what it discloses.
+message Profile {
+  string name = 1;
+  uint32 version = 2;
+  repeated Disclosure disclosures = 3 [(gogoproto.nullable) = false];
+  // unprotected lists what the profile does not prevent.
+  repeated string unprotected = 4;
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryProfilesRequest is the request of Query/Profiles.
+message QueryProfilesRequest {}
+
+// QueryProfilesResponse is the response of Query/Profiles.
+message QueryProfilesResponse {
+  repeated Profile profiles = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryVenueRequest is the request of Query/Venue.
+message QueryVenueRequest {
+  string market = 1;
+}
+
+// QueryVenueResponse is the response of Query/Venue.
+message QueryVenueResponse {
+  Venue venue = 1 [(gogoproto.nullable) = false];
+  // schedule is empty until the venue was active.
+  Schedule schedule = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryVenuesRequest is the request of Query/Venues.
+message QueryVenuesRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryVenuesResponse is the response of Query/Venues.
+message QueryVenuesResponse {
+  repeated Venue venues = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryRoundRequest is the request of Query/Round.
+message QueryRoundRequest {
+  string market = 1;
+  uint64 number = 2;
+}
+
+// QueryRoundResponse is the response of Query/Round.
+message QueryRoundResponse {
+  Round round = 1 [(gogoproto.nullable) = false];
+  Schedule schedule = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryCommitmentsRequest is the request of Query/Commitments.
+message QueryCommitmentsRequest {
+  string market = 1;
+  uint64 round = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryCommitmentsResponse is the response of Query/Commitments.
+message QueryCommitmentsResponse {
+  repeated Commitment commitments = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryRevealsRequest is the request of Query/Reveals.
+message QueryRevealsRequest {
+  string market = 1;
+  uint64 round = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryRevealsResponse is the response of Query/Reveals.
+message QueryRevealsResponse {
+  repeated Reveal reveals = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

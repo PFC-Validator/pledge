@@ -1,0 +1,159 @@
+syntax = "proto3";
+package pledge.liquidationqueue.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/liquidationqueue/v1/liquidationqueue.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidationqueue/types";
+
+// Msg is the liquidationqueue transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateQueue opens a queue with terms that never change.
+  rpc CreateQueue(MsgCreateQueue) returns (MsgCreateQueueResponse);
+  // PlaceBid funds a bid, which waits before it can be filled.
+  rpc PlaceBid(MsgPlaceBid) returns (MsgPlaceBidResponse);
+  // ActivateBid ends a bid's wait when its time has come. Anyone may, since it
+  // also happens by itself.
+  rpc ActivateBid(MsgActivateBid) returns (MsgActivateBidResponse);
+  // RetractBid returns unspent funds. No price and no pause stands in its way.
+  rpc RetractBid(MsgRetractBid) returns (MsgRetractBidResponse);
+  // RepriceBid moves unspent funds to another slot, where they wait again.
+  rpc RepriceBid(MsgRepriceBid) returns (MsgRepriceBidResponse);
+  // ClaimCollateral pays a bidder what the bid bought. Anyone may send it.
+  rpc ClaimCollateral(MsgClaimCollateral) returns (MsgClaimCollateralResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateQueue is signed by the owner, who also owns the namespaces of the
+// queue and its market.
+message MsgCreateQueue {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "liquidationqueue/MsgCreateQueue";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgCreateQueueResponse is the response to MsgCreateQueue.
+message MsgCreateQueueResponse {
+  string custody = 1;
+}
+
+// MsgPlaceBid is signed by the bidder.
+message MsgPlaceBid {
+  option (cosmos.msg.v1.signer) = "bidder";
+  option (amino.name) = "liquidationqueue/MsgPlaceBid";
+
+  string bidder = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string queue = 3;
+  uint32 slot = 4;
+  cosmos.base.v1beta1.Coin amount = 5 [(gogoproto.nullable) = false];
+}
+
+// MsgPlaceBidResponse is the response to MsgPlaceBid.
+message MsgPlaceBidResponse {
+  uint64 bid = 1;
+  int64 active_unix_time = 2;
+}
+
+// MsgActivateBid can be sent by anyone.
+message MsgActivateBid {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "liquidationqueue/MsgActivateBid";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string queue = 2;
+  uint64 bid = 3;
+}
+
+// MsgActivateBidResponse is the response to MsgActivateBid.
+message MsgActivateBidResponse {}
+
+// MsgRetractBid is signed by the bidder.
+message MsgRetractBid {
+  option (cosmos.msg.v1.signer) = "bidder";
+  option (amino.name) = "liquidationqueue/MsgRetractBid";
+
+  string bidder = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string queue = 3;
+  uint64 bid = 4;
+  // amount is the part to return. Zero means everything unspent.
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRetractBidResponse is the response to MsgRetractBid.
+message MsgRetractBidResponse {
+  string returned = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRepriceBid is signed by the bidder.
+message MsgRepriceBid {
+  option (cosmos.msg.v1.signer) = "bidder";
+  option (amino.name) = "liquidationqueue/MsgRepriceBid";
+
+  string bidder = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string queue = 3;
+  uint64 bid = 4;
+  uint32 slot = 5;
+}
+
+// MsgRepriceBidResponse is the response to MsgRepriceBid.
+message MsgRepriceBidResponse {
+  int64 active_unix_time = 1;
+}
+
+// MsgClaimCollateral always pays the bidder. From a round that is over it also
+// returns the bid's unspent rest.
+message MsgClaimCollateral {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "liquidationqueue/MsgClaimCollateral";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string queue = 2;
+  uint64 bid = 3;
+}
+
+// MsgClaimCollateralResponse is the response to MsgClaimCollateral.
+message MsgClaimCollateralResponse {
+  string collateral = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string returned = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "liquidationqueue/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

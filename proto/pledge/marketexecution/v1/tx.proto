@@ -1,0 +1,154 @@
+syntax = "proto3";
+package pledge.marketexecution.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/marketexecution/v1/marketexecution.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketexecution/types";
+
+// Msg is the marketexecution transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateMarket opens a market with terms that never change.
+  rpc CreateMarket(MsgCreateMarket) returns (MsgCreateMarketResponse);
+  // PauseMarket stops or resumes settlement. Orders can always be cancelled.
+  rpc PauseMarket(MsgPauseMarket) returns (MsgPauseMarketResponse);
+  // SettleBatch matches a market's book and settles the result. Anyone may.
+  rpc SettleBatch(MsgSettleBatch) returns (MsgSettleBatchResponse);
+  // SettleQuote exchanges a maker's quote and a taker's acceptance.
+  rpc SettleQuote(MsgSettleQuote) returns (MsgSettleQuoteResponse);
+  // CancelOrder withdraws an order, also one that has not arrived yet.
+  rpc CancelOrder(MsgCancelOrder) returns (MsgCancelOrderResponse);
+  // ResumeOrder puts a suspended order back at the end of its price.
+  rpc ResumeOrder(MsgResumeOrder) returns (MsgResumeOrderResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateMarket is signed by the owner, who also owns the namespace.
+message MsgCreateMarket {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketexecution/MsgCreateMarket";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string base_denom = 3;
+  string quote_denom = 4;
+  string lot = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string tick = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 min_lots = 7;
+  uint64 batch_blocks = 8;
+}
+
+// MsgCreateMarketResponse is the response to MsgCreateMarket.
+message MsgCreateMarketResponse {}
+
+// MsgPauseMarket is signed by the market's owner.
+message MsgPauseMarket {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketexecution/MsgPauseMarket";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  bool paused = 3;
+}
+
+// MsgPauseMarketResponse is the response to MsgPauseMarket.
+message MsgPauseMarketResponse {}
+
+// MsgSettleBatch names the batch, so that a retry gets the first receipt.
+message MsgSettleBatch {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "marketexecution/MsgSettleBatch";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  // number is one more than the market's last batch.
+  uint64 number = 3;
+  // digest is the hash of the BatchResult the executor expects. Empty accepts
+  // what the rules give.
+  bytes digest = 4;
+}
+
+// MsgSettleBatchResponse is the response to MsgSettleBatch.
+message MsgSettleBatchResponse {
+  // batch has no lots when the call only took orders out of the book.
+  Batch batch = 1 [(gogoproto.nullable) = false];
+  repeated Fill fills = 2 [(gogoproto.nullable) = false];
+  // suspended lists orders this call took out of the book.
+  repeated string suspended = 3;
+  bool existing = 4;
+}
+
+// MsgSettleQuote names two accepted intents.
+message MsgSettleQuote {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "marketexecution/MsgSettleQuote";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string quote_id = 2;
+  string accept_id = 3;
+}
+
+// MsgSettleQuoteResponse is the response to MsgSettleQuote.
+message MsgSettleQuoteResponse {
+  Trade trade = 1 [(gogoproto.nullable) = false];
+  bool existing = 2;
+}
+
+// MsgCancelOrder is signed by the principal.
+message MsgCancelOrder {
+  option (cosmos.msg.v1.signer) = "principal";
+  option (amino.name) = "marketexecution/MsgCancelOrder";
+
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string order_id = 2;
+}
+
+// MsgCancelOrderResponse is the response to MsgCancelOrder.
+message MsgCancelOrderResponse {
+  // released is what was still set aside for the order.
+  string released = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // before_arrival tells that the order was not known.
+  bool before_arrival = 2;
+}
+
+// MsgResumeOrder is signed by the principal.
+message MsgResumeOrder {
+  option (cosmos.msg.v1.signer) = "principal";
+  option (amino.name) = "marketexecution/MsgResumeOrder";
+
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string order_id = 2;
+}
+
+// MsgResumeOrderResponse is the response to MsgResumeOrder.
+message MsgResumeOrderResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "marketexecution/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

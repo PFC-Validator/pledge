@@ -1,0 +1,94 @@
+syntax = "proto3";
+package pledge.marketdata.v1;
+
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/marketdata/v1/marketdata.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketdata/types";
+
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+  // SetAsset adds an asset, or the next version of its description.
+  rpc SetAsset(MsgSetAsset) returns (MsgSetAssetResponse);
+  // SetSource adds the next version of a source.
+  rpc SetSource(MsgSetSource) returns (MsgSetSourceResponse);
+  // RetireSource ends one version for good.
+  rpc RetireSource(MsgRetireSource) returns (MsgRetireSourceResponse);
+  // SetCalendar adds the next version of a calendar.
+  rpc SetCalendar(MsgSetCalendar) returns (MsgSetCalendarResponse);
+  // SetHalt declares a halt, or ends one.
+  rpc SetHalt(MsgSetHalt) returns (MsgSetHaltResponse);
+  // SetPin chooses the source for a pair of denoms, or removes the choice.
+  rpc SetPin(MsgSetPin) returns (MsgSetPinResponse);
+  rpc SetSimulatedPool(MsgSetSimulatedPool) returns (MsgSetSimulatedPoolResponse);
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgSetAsset leaves the asset's id, version and height empty: the chain
+// assigns them.
+message MsgSetAsset {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Asset asset = 2 [(gogoproto.nullable) = false];
+}
+message MsgSetAssetResponse {
+  AssetBinding binding = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgSetSource leaves the source's version, retired and height empty.
+message MsgSetSource {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Source source = 2 [(gogoproto.nullable) = false];
+}
+message MsgSetSourceResponse { uint64 version = 1; }
+
+message MsgRetireSource {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Ref source = 2 [(gogoproto.nullable) = false];
+}
+message MsgRetireSourceResponse {}
+
+// MsgSetCalendar leaves the calendar's version and height empty.
+message MsgSetCalendar {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Calendar calendar = 2 [(gogoproto.nullable) = false];
+}
+message MsgSetCalendarResponse { uint64 version = 1; }
+
+// MsgSetHalt is for the authority of the calendar's latest version, and for
+// governance.
+message MsgSetHalt {
+  option (cosmos.msg.v1.signer) = "signer";
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string calendar = 2;
+  bool halted = 3;
+  string reason = 4;
+}
+message MsgSetHaltResponse { uint64 revision = 1; }
+
+// MsgSetPin with an empty source removes the pin.
+message MsgSetPin {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Pin pin = 2 [(gogoproto.nullable) = false];
+}
+message MsgSetPinResponse {}
+
+message MsgSetSimulatedPool {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  SimulatedPool pool = 2 [(gogoproto.nullable) = false];
+}
+message MsgSetSimulatedPoolResponse {}
+
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+message MsgUpdateParamsResponse {}

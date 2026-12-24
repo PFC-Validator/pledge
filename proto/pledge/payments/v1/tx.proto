@@ -1,0 +1,72 @@
+syntax = "proto3";
+package pledge.payments.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/intents/v1/intents.proto";
+import "pledge/payments/v1/payments.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/payments/types";
+
+// Msg is the payments transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // SettlePayment pays a charge, or returns the receipt of one already paid.
+  rpc SettlePayment(MsgSettlePayment) returns (MsgSettlePaymentResponse);
+  // SetOfferKey names the key a payee signs its charges with.
+  rpc SetOfferKey(MsgSetOfferKey) returns (MsgSetOfferKeyResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgSettlePayment carries the payer's signed intent. Anyone may send it. The
+// signature may be left out when the submitter is the payer or when x/intents
+// already accepted the intent, for example under a mandate.
+message MsgSettlePayment {
+  option (cosmos.msg.v1.signer) = "submitter";
+  option (amino.name) = "payments/MsgSettlePayment";
+
+  string submitter = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  pledge.intents.v1.IntentDoc doc = 2 [(gogoproto.nullable) = false];
+  // public_key is a 33-byte secp256k1 key whose address is the payer.
+  bytes public_key = 3;
+  // signature is 64 bytes, low-s, over the SHA-256 of the intent's signing
+  // bytes.
+  bytes signature = 4;
+}
+
+// MsgSettlePaymentResponse is the response to MsgSettlePayment.
+message MsgSettlePaymentResponse {
+  Payment payment = 1 [(gogoproto.nullable) = false];
+  // existing means the charge was paid before and nothing moved now.
+  bool existing = 2;
+}
+
+// MsgSetOfferKey is signed by the payee. From then on only charges the key
+// signed can be paid.
+message MsgSetOfferKey {
+  option (cosmos.msg.v1.signer) = "payee";
+  option (amino.name) = "payments/MsgSetOfferKey";
+
+  string payee = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // public_key replaces the present one. Empty removes it.
+  bytes public_key = 2;
+}
+
+// MsgSetOfferKeyResponse is the response to MsgSetOfferKey.
+message MsgSetOfferKeyResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "payments/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

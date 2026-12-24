@@ -1,0 +1,138 @@
+syntax = "proto3";
+package pledge.dispatch.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/dispatch/v1/dispatch.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/dispatch/types";
+
+// Query is the dispatch query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/params";
+  }
+  // Runtimes tells which runtimes this binary can reach.
+  rpc Runtimes(QueryRuntimesRequest) returns (QueryRuntimesResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/runtimes";
+  }
+  // Binding answers from committed state.
+  rpc Binding(QueryBindingRequest) returns (QueryBindingResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/binding";
+  }
+  // Bindings answers from committed state.
+  rpc Bindings(QueryBindingsRequest) returns (QueryBindingsResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/bindings";
+  }
+  // Call answers from committed state.
+  rpc Call(QueryCallRequest) returns (QueryCallResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/call";
+  }
+  // Calls answers from committed state.
+  rpc Calls(QueryCallsRequest) returns (QueryCallsResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/calls";
+  }
+  // Caller returns the address a contract sees as the sender of an origin's
+  // calls, to which it can give rights.
+  rpc Caller(QueryCallerRequest) returns (QueryCallerResponse) {
+    option (google.api.http).get = "/pledge/dispatch/v1/caller";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// RuntimeInfo describes a runtime and its adapter.
+message RuntimeInfo {
+  Runtime runtime = 1;
+  bool available = 2;
+  // authentication tells how an origin in this runtime is proved.
+  string authentication = 3;
+  // unavailable tells why the runtime cannot be used.
+  string unavailable = 4;
+  // handlers are the native handlers of this binary.
+  repeated string handlers = 5;
+}
+
+// QueryRuntimesRequest is the request of Query/Runtimes.
+message QueryRuntimesRequest {}
+
+// QueryRuntimesResponse is the response of Query/Runtimes.
+message QueryRuntimesResponse {
+  repeated RuntimeInfo runtimes = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryBindingRequest is the request of Query/Binding.
+message QueryBindingRequest {
+  string id = 1;
+}
+
+// QueryBindingResponse is the response of Query/Binding.
+message QueryBindingResponse {
+  Binding binding = 1 [(gogoproto.nullable) = false];
+  // held tells why an active binding cannot be used now.
+  string held = 2;
+}
+
+// QueryBindingsRequest is the request of Query/Bindings.
+message QueryBindingsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryBindingsResponse is the response of Query/Bindings.
+message QueryBindingsResponse {
+  repeated Binding bindings = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryCallRequest is the request of Query/Call.
+message QueryCallRequest {
+  string id = 1;
+}
+
+// QueryCallResponse is the response of Query/Call.
+message QueryCallResponse {
+  Call call = 1 [(gogoproto.nullable) = false];
+  // awaiting_confirmation means that the destination finished, and that its
+  // reply has been outstanding for stall_blocks or longer. The outcome is
+  // final: do not send the call again.
+  bool awaiting_confirmation = 2;
+  // receipt_hash is what the reply command commits to.
+  bytes receipt_hash = 3;
+}
+
+// QueryCallsRequest is the request of Query/Calls.
+message QueryCallsRequest {
+  // origin is the binding that sent the calls.
+  string origin = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryCallsResponse is the response of Query/Calls.
+message QueryCallsResponse {
+  repeated Call calls = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryCallerRequest is the request of Query/Caller.
+message QueryCallerRequest {
+  Runtime runtime = 1;
+  string address = 2;
+}
+
+// QueryCallerResponse is the response of Query/Caller.
+message QueryCallerResponse {
+  // caller is the sender of this origin's calls.
+  string caller = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // replier is the sender of every reply.
+  string replier = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}

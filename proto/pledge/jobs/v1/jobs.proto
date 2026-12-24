@@ -1,0 +1,289 @@
+syntax = "proto3";
+package pledge.jobs.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/jobs/types";
+
+// Unit is what a clock counts. A position is a block height or a consensus
+// time in seconds, whichever the clock's unit is.
+enum Unit {
+  UNIT_UNSPECIFIED = 0;
+  UNIT_HEIGHT = 1;
+  UNIT_TIME = 2;
+}
+
+// Clock divides positions into epochs of equal length. It is computed from the
+// committed block and never changes. Epoch 1 begins at start.
+message Clock {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Unit unit = 3;
+  int64 start = 4;
+  int64 length = 5;
+  // cutoff_after is how far into an epoch its snapshot is taken. A change at
+  // the cutoff's own position is too late for that epoch.
+  int64 cutoff_after = 6;
+  int64 created_height = 7;
+}
+
+// Ledger keeps the weights of members, such as voting power, with their whole
+// history. The snapshot of an epoch is the ledger as it stood before the
+// clock's cutoff, so it needs no copying and later changes cannot touch it.
+message Ledger {
+  // id is "namespace/name".
+  string id = 1;
+  // owner is the only account that may set weights.
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string clock = 3;
+  int64 created_height = 4;
+}
+
+// MemberWeight is one member's weight.
+message MemberWeight {
+  string member = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string weight = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// WeightEntry is a weight from a position on, until the member's next entry.
+message WeightEntry {
+  string ledger = 1;
+  string member = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 position = 3;
+  string weight = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MissedRule tells what happens to an epoch whose window closed.
+enum MissedRule {
+  MISSED_RULE_UNSPECIFIED = 0;
+  // MISSED_RULE_FALLBACK records the epoch as missed and applies the
+  // handler's fallback. The epoch can never run.
+  MISSED_RULE_FALLBACK = 1;
+  // MISSED_RULE_CATCH_UP still runs the latest max_catch_up epochs, in order.
+  // Older ones are recorded as missed.
+  MISSED_RULE_CATCH_UP = 2;
+}
+
+// JobState is the state of a job.
+enum JobState {
+  JOB_STATE_UNSPECIFIED = 0;
+  JOB_STATE_ACTIVE = 1;
+  // JOB_STATE_ENDED means that every epoch was resolved.
+  JOB_STATE_ENDED = 2;
+  JOB_STATE_CANCELLED = 3;
+}
+
+// Terms are what a job's owner fixed when it was created.
+message Terms {
+  string clock = 1;
+  // handler names the registered code that does the work.
+  string handler = 2;
+  // payload is the handler's own plan. Whoever runs the job cannot add to it.
+  bytes payload = 3;
+  // first_epoch must have a window that is not closed when the job is
+  // created. Zero means the earliest such epoch.
+  uint64 first_epoch = 4;
+  // last_epoch is optional.
+  uint64 last_epoch = 5;
+  // open_after and close_after bound the window of each epoch, counted from
+  // the epoch's start. The window opens at the first and is closed at the
+  // second. It cannot open before the snapshot's cutoff.
+  int64 open_after = 6;
+  int64 close_after = 7;
+  MissedRule missed_rule = 8;
+  uint64 max_catch_up = 9;
+  // max_epochs, max_work and max_gas bound one call. Work is counted in the
+  // handler's own units.
+  uint32 max_epochs = 10;
+  uint64 max_work = 11;
+  uint64 max_gas = 12;
+  // reward is paid once for each epoch whose work is done, to whoever
+  // finished it, in the denom of the reward reservation. Zero pays nothing.
+  string reward = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // finish_open_windows keeps the windows that are open when the job is
+  // cancelled. Without it a cancellation stops everything at once.
+  bool finish_open_windows = 14;
+}
+
+// Job is a schedule of funded work.
+message Job {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // reward_reservation is where the reward comes from: a reservation in a
+  // vault of the owner, for this module's account and handler "jobs.pay".
+  string reward_reservation = 4;
+  JobState state = 5;
+  // next_epoch is the earliest one that is not resolved. Epochs are resolved
+  // in order.
+  uint64 next_epoch = 6;
+  // final_epoch is the last one that will be resolved. Zero means no end.
+  uint64 final_epoch = 7;
+  int64 created_height = 8;
+  int64 cancelled_height = 9;
+}
+
+// ExecutionState is the state of one epoch of a job.
+enum ExecutionState {
+  EXECUTION_STATE_UNSPECIFIED = 0;
+  // EXECUTION_STATE_RUNNING means that part of the work is done. The rest can
+  // be done even after the window closed.
+  EXECUTION_STATE_RUNNING = 1;
+  EXECUTION_STATE_SUCCEEDED = 2;
+  EXECUTION_STATE_MISSED = 3;
+  // EXECUTION_STATE_CANCELLED means that the job was cancelled part way.
+  EXECUTION_STATE_CANCELLED = 4;
+}
+
+// Execution is what became of one epoch. Its operation ID is the job's ID, a
+// slash and the epoch.
+message Execution {
+  string job = 1;
+  uint64 epoch = 2;
+  ExecutionState state = 3;
+  // cursor is where the handler goes on. It is empty once the epoch is
+  // resolved.
+  bytes cursor = 4;
+  // work is what was used so far, in the handler's units.
+  uint64 work = 5;
+  // keeper resolved the epoch, or did the latest part of it.
+  string keeper = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  repeated pledge.common.v1.EffectRef effects = 7 [(gogoproto.nullable) = false];
+  // reward is the payment to the keeper, if there was one.
+  pledge.common.v1.EffectRef reward = 8;
+  int64 height = 9;
+  // reason is the error code of a fallback that could not be applied.
+  string reason = 10;
+}
+
+// Purpose is what a job uses a reservation for.
+enum Purpose {
+  PURPOSE_UNSPECIFIED = 0;
+  PURPOSE_REWARD = 1;
+  // PURPOSE_POOL pays members' shares.
+  PURPOSE_POOL = 2;
+}
+
+// Binding ties a reservation to one job and purpose for ever, so that no other
+// job can spend it.
+message Binding {
+  string reservation = 1;
+  string job = 2;
+  Purpose purpose = 3;
+}
+
+// VotePlan is the payload for handler "jobs.vote", which records the owner's
+// vote in this module. It is a local ballot box: it calls no venue.
+message VotePlan {
+  string ledger = 1;
+  string choice = 2;
+  // fallback_choice is recorded for a missed window.
+  string fallback_choice = 3;
+}
+
+// Vote is a recorded vote. There is one for each epoch, and it never changes.
+message Vote {
+  string job = 1;
+  uint64 epoch = 2;
+  string choice = 3;
+  // weight is the ledger's total at the epoch's cutoff.
+  string weight = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // fallback means that the window was missed.
+  bool fallback = 5;
+  int64 height = 6;
+}
+
+// SharePlan is the payload for handler "jobs.share", which sets an amount
+// aside for each epoch. Members claim their share by their weight in the
+// epoch's snapshot.
+message SharePlan {
+  string ledger = 1;
+  // reservation pays the claims. It is in a vault of the job's owner, for this
+  // module's account and handler "jobs.pay". Its deadline is in the clock's
+  // unit, and no pool is opened that could be claimed after it.
+  string reservation = 2;
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claim_for is how many positions of the clock a pool can be claimed.
+  int64 claim_for = 4;
+}
+
+// Pool is one epoch's amount.
+message Pool {
+  string job = 1;
+  uint64 epoch = 2;
+  string ledger = 3;
+  string reservation = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string total_weight = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string claimed = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claim_by is the position at which claims are too late.
+  int64 claim_by = 8;
+  // closed means that what is left was given back to later epochs.
+  bool closed = 9;
+}
+
+// Claim is one paid share.
+message Claim {
+  string job = 1;
+  uint64 epoch = 2;
+  string member = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  pledge.common.v1.EffectRef effect = 5 [(gogoproto.nullable) = false];
+}
+
+// RunCommand is the body of an x/topics command for handler "jobs.run".
+message RunCommand {
+  string job = 1;
+  uint64 epoch = 2;
+}
+
+// Params bound the module's storage and the work of one call.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_list_length = 2;
+  uint32 max_page_size = 3;
+  uint32 max_payload_bytes = 4;
+  uint32 max_epochs = 5;
+  uint64 max_work = 6;
+  uint64 max_gas = 7;
+}

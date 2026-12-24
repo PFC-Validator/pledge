@@ -1,0 +1,16 @@
+syntax = "proto3";
+package pledge.marketprivacy.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/marketprivacy/v1/marketprivacy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketprivacy/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Venue venues = 2 [(gogoproto.nullable) = false];
+  repeated Round rounds = 3 [(gogoproto.nullable) = false];
+  repeated Commitment commitments = 4 [(gogoproto.nullable) = false];
+  repeated Reveal reveals = 5 [(gogoproto.nullable) = false];
+}

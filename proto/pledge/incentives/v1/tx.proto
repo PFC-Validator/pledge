@@ -1,0 +1,269 @@
+syntax = "proto3";
+package pledge.incentives.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/incentives/v1/incentives.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/incentives/types";
+
+// Msg is the transaction service of the incentive distributor.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateProgram opens a program without a budget.
+  rpc CreateProgram(MsgCreateProgram) returns (MsgCreateProgramResponse);
+  // AddGauge opens a gauge for one LP asset.
+  rpc AddGauge(MsgAddGauge) returns (MsgAddGaugeResponse);
+  // SchedulePlan replaces emissions and weights at a later cutoff.
+  rpc SchedulePlan(MsgSchedulePlan) returns (MsgSchedulePlanResponse);
+  // Fund pays into a program's budget.
+  rpc Fund(MsgFund) returns (MsgFundResponse);
+  // Withdraw returns free budget. What is set aside or owed stays.
+  rpc Withdraw(MsgWithdraw) returns (MsgWithdrawResponse);
+  // SetPaused stops or resumes reservations at the coming cutoffs.
+  rpc SetPaused(MsgSetPaused) returns (MsgSetPausedResponse);
+  // RetireGauge stops a gauge's rewards now and for good.
+  rpc RetireGauge(MsgRetireGauge) returns (MsgRetireGaugeResponse);
+  // RetireProgram stops every reward now and for good.
+  rpc RetireProgram(MsgRetireProgram) returns (MsgRetireProgramResponse);
+  // Stake puts an LP asset into a gauge. There is no lock.
+  rpc Stake(MsgStake) returns (MsgStakeResponse);
+  // Unstake takes it out again, at any time.
+  rpc Unstake(MsgUnstake) returns (MsgUnstakeResponse);
+  // Claim pays the whole units that a position has earned.
+  rpc Claim(MsgClaim) returns (MsgClaimResponse);
+  // Advance processes cutoffs that are due. Anyone may.
+  rpc Advance(MsgAdvance) returns (MsgAdvanceResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateProgram fixes the term. The owner has to own the namespace.
+message MsgCreateProgram {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgCreateProgram";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string admin = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 3;
+  repeated string denoms = 4;
+  string return_to = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 start_height = 6;
+  uint64 epoch_blocks = 7;
+  uint64 epochs = 8;
+  uint64 notice_blocks = 9;
+}
+
+// MsgCreateProgramResponse is the response to MsgCreateProgram.
+message MsgCreateProgramResponse {}
+
+// MsgAddGauge takes effect for stakes at once and for rewards with the next plan
+// that gives it a weight.
+message MsgAddGauge {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgAddGauge";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string program = 2;
+  string lp_denom = 3;
+  uint32 min_bps = 4;
+  uint32 max_bps = 5;
+}
+
+// MsgAddGaugeResponse is the response to MsgAddGauge.
+message MsgAddGaugeResponse {
+  uint64 gauge = 1;
+}
+
+// MsgSchedulePlan replaces a plan that is still waiting. The height is assigned:
+// it is the notice from now.
+message MsgSchedulePlan {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgSchedulePlan";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string program = 2;
+  Plan plan = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgSchedulePlanResponse is the response to MsgSchedulePlan.
+message MsgSchedulePlanResponse {
+  // cutoff is the first one that uses the plan. It is zero when none is left.
+  int64 cutoff = 1;
+}
+
+// MsgFund is signed by the owner, or by governance. The transfer and its record
+// are one operation, so any other transfer never counts.
+message MsgFund {
+  option (cosmos.msg.v1.signer) = "funder";
+  option (amino.name) = "incentives/MsgFund";
+
+  string funder = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string program = 3;
+  repeated cosmos.base.v1beta1.Coin amount = 4 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // community_pool spends from the community pool. Only governance may set it.
+  bool community_pool = 5;
+}
+
+// MsgFundResponse is the response to MsgFund.
+message MsgFundResponse {}
+
+// MsgWithdraw is signed by the owner or governance. The funds go to return_to.
+message MsgWithdraw {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "incentives/MsgWithdraw";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string program = 3;
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgWithdrawResponse is the response to MsgWithdraw.
+message MsgWithdrawResponse {}
+
+// MsgSetPaused is signed by the owner, or by the admin to pause.
+message MsgSetPaused {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "incentives/MsgSetPaused";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string program = 2;
+  bool paused = 3;
+}
+
+// MsgSetPausedResponse is the response to MsgSetPaused.
+message MsgSetPausedResponse {}
+
+// MsgRetireGauge is signed by the owner. Its unearned rewards go back to the
+// budget.
+message MsgRetireGauge {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgRetireGauge";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string program = 2;
+  uint64 gauge = 3;
+}
+
+// MsgRetireGaugeResponse is the response to MsgRetireGauge.
+message MsgRetireGaugeResponse {}
+
+// MsgRetireProgram is signed by the owner.
+message MsgRetireProgram {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgRetireProgram";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string program = 2;
+}
+
+// MsgRetireProgramResponse is the response to MsgRetireProgram.
+message MsgRetireProgramResponse {}
+
+// MsgStake credits what the module received.
+message MsgStake {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgStake";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string program = 3;
+  uint64 gauge = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgStakeResponse is the response to MsgStake.
+message MsgStakeResponse {
+  string staked = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgUnstake keeps the rewards earned so far.
+message MsgUnstake {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgUnstake";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string program = 3;
+  uint64 gauge = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgUnstakeResponse is the response to MsgUnstake.
+message MsgUnstakeResponse {
+  string staked = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgClaim pays the signer. The fraction of a unit that is left stays credited.
+message MsgClaim {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "incentives/MsgClaim";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string program = 3;
+  uint64 gauge = 4;
+  // denom picks one asset. Empty means all of them.
+  string denom = 5;
+}
+
+// MsgClaimResponse is the response to MsgClaim.
+message MsgClaimResponse {
+  repeated cosmos.base.v1beta1.Coin paid = 1 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgAdvance is needed only after more cutoffs than one transaction processes.
+message MsgAdvance {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "incentives/MsgAdvance";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string program = 2;
+}
+
+// MsgAdvanceResponse is the response to MsgAdvance.
+message MsgAdvanceResponse {
+  uint64 epoch = 1;
+  // backlog is how many cutoffs are still due.
+  uint64 backlog = 2;
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "incentives/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

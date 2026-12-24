@@ -1,0 +1,22 @@
+syntax = "proto3";
+package pledge.vaults.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/vaults/v1/vaults.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/vaults/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Pool pools = 2 [(gogoproto.nullable) = false];
+  repeated Shares shares = 3 [(gogoproto.nullable) = false];
+  repeated Request requests = 4 [(gogoproto.nullable) = false];
+  repeated Line lines = 5 [(gogoproto.nullable) = false];
+  repeated Issuer issuers = 6 [(gogoproto.nullable) = false];
+  repeated Minter minters = 7 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 8 [(gogoproto.nullable) = false];
+  // next_pool is where the end of the next block goes on.
+  string next_pool = 9;
+}

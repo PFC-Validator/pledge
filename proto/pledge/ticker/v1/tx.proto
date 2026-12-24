@@ -1,0 +1,88 @@
+syntax = "proto3";
+package pledge.ticker.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/ticker/v1/ticker.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/ticker/types";
+
+// Msg is the ticker transaction service. Governance alone can use it.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterTarget adds a contract to the schedule.
+  rpc RegisterTarget(MsgRegisterTarget) returns (MsgRegisterTargetResponse);
+  // UpdateTarget replaces a target's settings. It is also how a target is
+  // disabled, and enabled again after failures.
+  rpc UpdateTarget(MsgUpdateTarget) returns (MsgUpdateTargetResponse);
+  // RemoveTarget deletes a target.
+  rpc RemoveTarget(MsgRemoveTarget) returns (MsgRemoveTargetResponse);
+  // UpdateParams replaces the parameters.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterTarget registers a contract, which can have one target only.
+message MsgRegisterTarget {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "ticker/MsgRegisterTarget";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string contract = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 interval_blocks = 3;
+  // anchor_height is the first tick. Zero means one interval from now.
+  int64 anchor_height = 4;
+  uint64 gas_limit = 5;
+  uint32 failure_threshold = 6;
+  bool enabled = 7;
+}
+
+// MsgRegisterTargetResponse returns the assigned ID.
+message MsgRegisterTargetResponse {
+  uint64 id = 1;
+}
+
+// MsgUpdateTarget sets every setting of a target. The contract stays.
+message MsgUpdateTarget {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "ticker/MsgUpdateTarget";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 id = 2;
+  uint64 interval_blocks = 3;
+  // anchor_height moves the schedule. Zero keeps the anchor.
+  int64 anchor_height = 4;
+  uint64 gas_limit = 5;
+  uint32 failure_threshold = 6;
+  // enabled also resets the count of consecutive failures.
+  bool enabled = 7;
+}
+
+// MsgUpdateTargetResponse is the response to MsgUpdateTarget.
+message MsgUpdateTargetResponse {}
+
+// MsgRemoveTarget deletes a target.
+message MsgRemoveTarget {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "ticker/MsgRemoveTarget";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 id = 2;
+}
+
+// MsgRemoveTargetResponse is the response to MsgRemoveTarget.
+message MsgRemoveTargetResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "ticker/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

@@ -1,0 +1,21 @@
+syntax = "proto3";
+package pledge.jobs.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/jobs/v1/jobs.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/jobs/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Clock clocks = 2 [(gogoproto.nullable) = false];
+  repeated Ledger ledgers = 3 [(gogoproto.nullable) = false];
+  repeated WeightEntry weights = 4 [(gogoproto.nullable) = false];
+  repeated Job jobs = 5 [(gogoproto.nullable) = false];
+  repeated Execution executions = 6 [(gogoproto.nullable) = false];
+  repeated Binding bindings = 7 [(gogoproto.nullable) = false];
+  repeated Vote votes = 8 [(gogoproto.nullable) = false];
+  repeated Pool pools = 9 [(gogoproto.nullable) = false];
+  repeated Claim claims = 10 [(gogoproto.nullable) = false];
+}

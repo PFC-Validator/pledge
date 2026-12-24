@@ -1,0 +1,116 @@
+syntax = "proto3";
+package pledge.marketdata.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/marketdata/v1/marketdata.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketdata/types";
+
+// Query answers from committed state only, so that a contract gets the same
+// result on every node. Version zero means the latest one everywhere.
+service Query {
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/params";
+  }
+  rpc Asset(QueryAssetRequest) returns (QueryAssetResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/asset/{id}";
+  }
+  // AssetByReference finds an asset by what it is on its chain.
+  rpc AssetByReference(QueryAssetByReferenceRequest) returns (QueryAssetResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/asset_by_reference";
+  }
+  // Assets lists every version of every asset.
+  rpc Assets(QueryAssetsRequest) returns (QueryAssetsResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/assets";
+  }
+  rpc Source(QuerySourceRequest) returns (QuerySourceResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/source";
+  }
+  // Sources lists every version of every source.
+  rpc Sources(QuerySourcesRequest) returns (QuerySourcesResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/sources";
+  }
+  // Observation is the value of a reference or a redemption source now.
+  rpc Observation(QueryObservationRequest) returns (QueryObservationResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/observation";
+  }
+  // Quote is what an executable source gives for an exact size now.
+  rpc Quote(QueryQuoteRequest) returns (QueryQuoteResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/quote";
+  }
+  rpc Calendar(QueryCalendarRequest) returns (QueryCalendarResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/calendar";
+  }
+  rpc Pins(QueryPinsRequest) returns (QueryPinsResponse) {
+    option (google.api.http).get = "/pledge/marketdata/v1/pins";
+  }
+}
+
+message QueryParamsRequest {}
+message QueryParamsResponse { Params params = 1 [(gogoproto.nullable) = false]; }
+
+message QueryAssetRequest {
+  string id = 1;
+  uint64 version = 2;
+}
+message QueryAssetResponse {
+  Asset asset = 1 [(gogoproto.nullable) = false];
+  AssetBinding binding = 2 [(gogoproto.nullable) = false];
+}
+
+message QueryAssetByReferenceRequest {
+  string chain_id = 1;
+  AssetKind kind = 2;
+  string reference = 3;
+}
+
+message QueryAssetsRequest { cosmos.base.query.v1beta1.PageRequest pagination = 1; }
+message QueryAssetsResponse {
+  repeated Asset assets = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+message QuerySourceRequest {
+  string id = 1;
+  uint64 version = 2;
+}
+message QuerySourceResponse { Source source = 1 [(gogoproto.nullable) = false]; }
+
+message QuerySourcesRequest { cosmos.base.query.v1beta1.PageRequest pagination = 1; }
+message QuerySourcesResponse {
+  repeated Source sources = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+message QueryObservationRequest {
+  string id = 1;
+  uint64 version = 2;
+}
+message QueryObservationResponse { Observation observation = 1 [(gogoproto.nullable) = false]; }
+
+message QueryQuoteRequest {
+  string id = 1;
+  uint64 version = 2;
+  bool sell_base = 3;
+  string amount_in = 4;
+}
+message QueryQuoteResponse { Quote quote = 1 [(gogoproto.nullable) = false]; }
+
+message QueryCalendarRequest {
+  string id = 1;
+  uint64 version = 2;
+}
+message QueryCalendarResponse {
+  Calendar calendar = 1 [(gogoproto.nullable) = false];
+  Halt halt = 2;
+  // open tells whether the market is open now by this version and the halt.
+  bool open = 3;
+}
+
+message QueryPinsRequest { cosmos.base.query.v1beta1.PageRequest pagination = 1; }
+message QueryPinsResponse {
+  repeated Pin pins = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

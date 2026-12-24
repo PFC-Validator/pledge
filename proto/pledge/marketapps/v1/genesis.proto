@@ -1,0 +1,16 @@
+syntax = "proto3";
+package pledge.marketapps.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/marketapps/v1/marketapps.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketapps/types";
+
+// GenesisState is the module's whole state. The bindings follow from the
+// versions.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated App apps = 2 [(gogoproto.nullable) = false];
+  repeated Version versions = 3 [(gogoproto.nullable) = false];
+  repeated OpenIntent open_intents = 4 [(gogoproto.nullable) = false];
+}
