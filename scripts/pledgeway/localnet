@@ -29,6 +29,7 @@ dollar, gas = "utestusd", "uluna"
 accounts = {
     "buyer": 0, "funder": 95_000_000_000, "supplier": 0, "servicer": 0,
     "collection": 100_000_000_000, "resolver": 0, "guardian": 0, "recovery": 0, "relay": 0,
+    "pfc": 0,  # receives the servicing fee
 }
 gas_balance = 100_000_000
 
@@ -38,6 +39,8 @@ parser.add_argument("--home", type=Path, default=root / "build/pledgeway-localne
 parser.add_argument("--binary", type=Path, help="use this terrad and build nothing; with start, change to it")
 parser.add_argument("--reset", action="store_true", help="stop and delete the chain already in --home")
 parser.add_argument("--port-offset", type=int, default=0, help="add this to every port, to run beside another node")
+parser.add_argument("--servicing-fee", type=int, default=10, metavar="BPS",
+                    help="PFC's share of what is collected, in basis points; 0 leaves the chain's default of none")
 options = parser.parse_args()
 home = options.home.resolve()
 manifest, pidfile, log = home / "localnet.json", home / "node.pid", home / "node.log"
@@ -101,6 +104,10 @@ def create(binary):
         name="Test dollar", symbol="TESTUSD",
         denom_units=[dict(denom=dollar, exponent=0), dict(denom="testusd", exponent=6)]))
     genesis["app_state"]["gov"]["params"].update(voting_period="10s", expedited_voting_period="5s")
+    # A binary from before the invoice modules has no obligations section.
+    if options.servicing_fee and "obligations" in genesis["app_state"]:
+        genesis["app_state"]["obligations"]["params"].update(
+            servicing_fee_bps=options.servicing_fee, servicing_fee_recipient=addresses["pfc"])
     path.write_text(json.dumps(genesis, indent=1))
     cli("genesis", "gentx", "validator", f"{gas_balance}{gas}", *keyring, "--chain-id", chain)
     cli("genesis", "collect-gentxs")

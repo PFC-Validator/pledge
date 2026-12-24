@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Vote a v2.23 chain up to v2.24 and run the invoice demo on the result.
+"""Vote a v2.23 chain up to v2.24, vote in PFC's servicing fee, and run the
+invoice demo on the result.
 
   check-upgrade OLD_TERRAD NEW_TERRAD
 
@@ -12,6 +13,7 @@ from pathlib import Path
 import subprocess
 import tempfile
 import time
+from urllib.request import urlopen
 
 parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 parser.add_argument("old", type=Path)
@@ -64,6 +66,18 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
     def height():
         return int(json.loads(run(old, "status", "--node", rpc))["sync_info"]["latest_block_height"])
 
+    def vote(binary, number, title, summary, message):
+        proposal = Path(directory) / f"proposal-{number}.json"
+        proposal.write_text(json.dumps(dict(
+            title=title, summary=summary, metadata="", deposit="10000000uluna", expedited=False,
+            messages=[dict(message, authority="terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n")])))
+        send(binary, "gov", "submit-proposal", proposal)
+        send(binary, "gov", "vote", str(number), "yes")
+
+    def obligations_params():
+        with urlopen(node["rest"] + "/pledge/obligations/v1/params", timeout=5) as response:
+            return json.load(response)["params"]
+
     try:
         localnet("up", "--binary", old, "--port-offset", "400")
         node = json.loads((home / "localnet.json").read_text())
@@ -75,14 +89,9 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
         assert not set(modules) & set(versions)
 
         plan = height() + 60
-        proposal = Path(directory) / "proposal.json"
-        proposal.write_text(json.dumps(dict(
-            title="v2.24", summary="Add the invoice modules", metadata="", deposit="10000000uluna", expedited=False,
-            messages=[{"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade",
-                       "authority": "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n",
-                       "plan": dict(name="v2.24", height=str(plan), info="rehearsal")}])))
-        send(old, "gov", "submit-proposal", proposal)
-        send(old, "gov", "vote", "1", "yes")
+        vote(old, 1, "v2.24", "Add the invoice modules",
+             {"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade",
+              "plan": dict(name="v2.24", height=str(plan), info="rehearsal")})
         wait((home / "data/upgrade-info.json").exists)
         localnet("stop")
         localnet("start", "--binary", new)
@@ -95,10 +104,20 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
         assert again["gas_used"] == before["gas_used"], (before["gas_used"], again["gas_used"])
         strip = [[e for e in tx["events"] if e["type"] in ("transfer", "coin_spent", "coin_received")] for tx in (before, again)]
         assert strip[0] == strip[1]
+
+        # The upgrade sets no fee. Governance turns it on, as on the live chain.
+        params = obligations_params()
+        assert params["servicing_fee_bps"] == 0 and params["servicing_fee_recipient"] == ""
+        params.update(servicing_fee_bps=10, servicing_fee_recipient=node["accounts"]["pfc"])
+        vote(new, 2, "Servicing fee", "Pay PFC 0.10% of what is collected on new invoices",
+             {"@type": "/pledge.obligations.v1.MsgUpdateParams", "params": params})
+        wait(lambda: obligations_params() == params)
+
         demo = subprocess.run(["go", "run", "./scripts/pledgeway/demo", "--home", home, "--out", Path(directory) / "evidence.json"],
                               cwd=here.parents[1], capture_output=True, text=True)
         assert demo.returncode == 0, demo.stdout + demo.stderr
         print(f"upgraded at height {plan}; the same payment used {again['gas_used']} gas before and after")
+        print("the servicing fee of 10 basis points was voted in")
         print(demo.stdout.strip().splitlines()[-1])
     finally:
         if home.exists():

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -57,6 +58,8 @@ type demo struct {
 	*node
 	evidence
 	stage string
+	// waterfall says who shares what the buyer pays, in order.
+	waterfall []obligations.Tier
 }
 
 func (d *demo) run(ctx context.Context) error {
@@ -137,7 +140,8 @@ func (d *demo) record(ctx context.Context, title, signer, hash string, msg sdk.M
 		into    *string
 	}{
 		{d.address("funder"), &s.Balances.Funder}, {d.address("supplier"), &s.Balances.Supplier},
-		{d.address("collection"), &s.Balances.Collection}, {d.Network.EscrowAccount, &s.Balances.Escrow},
+		{d.address("collection"), &s.Balances.Collection}, {d.address("pfc"), &s.Balances.PFC},
+		{d.Network.EscrowAccount, &s.Balances.Escrow},
 	} {
 		amount, err := d.balance(at, b.address, d.Denom)
 		if err != nil {
@@ -326,7 +330,31 @@ func (d *demo) attest(ctx context.Context, title, account, document string, s at
 
 func (d *demo) approval() string { return d.Terms["approval"] }
 
+// shares reads PFC's servicing fee from the chain's parameters and gives the
+// funder the rest. Governance may not have set a fee, and then all of it is
+// the funder's.
+func (d *demo) shares(ctx context.Context) error {
+	res, err := obligations.NewQueryClient(d.conn).Params(ctx, &obligations.QueryParamsRequest{})
+	if err != nil {
+		return err
+	}
+	d.waterfall = []obligations.Tier{{Recipient: d.address("funder"), Fixed: math.ZeroInt(), Label: "funder"}}
+	bps, recipient := res.Params.ServicingFeeBps, res.Params.ServicingFeeRecipient
+	d.Terms["servicing_fee_bps"] = strconv.FormatUint(uint64(bps), 10)
+	if bps == 0 {
+		return nil
+	}
+	if recipient != d.address("pfc") {
+		return fmt.Errorf("the servicing fee goes to %s, which is not the pfc account", recipient)
+	}
+	d.waterfall = append([]obligations.Tier{{Recipient: recipient, Bps: bps, Fixed: math.ZeroInt(), Label: "servicing"}}, d.waterfall...)
+	return nil
+}
+
 func (d *demo) approve(ctx context.Context) error {
+	if err := d.shares(ctx); err != nil {
+		return err
+	}
 	_, now, err := d.latest(ctx)
 	if err != nil {
 		return err
@@ -336,12 +364,25 @@ func (d *demo) approve(ctx context.Context) error {
 		BuyerIssuer: buyerBooks, ServicerIssuer: bankFeed, Currency: "USD", Face: face,
 		SettlementDenom: d.Denom, Advance: advance, DueUnixTime: now.Add(60 * 24 * time.Hour).Unix(),
 		TermsHash: pledgeway.Hash([]byte("Assignment of invoice R1, test agreement")), WaterfallVersion: 1,
-		Waterfall: []obligations.Tier{{Recipient: d.address("funder"), Fixed: math.ZeroInt(), Label: "funder"}},
-		SameUnit:  true,
+		Waterfall: d.waterfall, SameUnit: true,
+	}
+	open := func(waterfall []obligations.Tier) *obligations.MsgOpenObligation {
+		t := terms
+		t.Waterfall = waterfall
+		return &obligations.MsgOpenObligation{Signer: d.address("supplier"), Id: invoice, Terms: t}
+	}
+	if len(d.waterfall) > 1 {
+		if err := d.refuse(ctx, "Terms that leave out PFC's servicing fee are refused", "supplier", open(d.waterfall[1:]), "servicing fee"); err != nil {
+			return err
+		}
+		lower := slices.Clone(d.waterfall)
+		lower[0].Bps--
+		if err := d.refuse(ctx, "Terms that lower PFC's servicing fee are refused", "supplier", open(lower), "servicing fee"); err != nil {
+			return err
+		}
 	}
 	var opened obligations.MsgOpenObligationResponse
-	if _, err := d.send(ctx, "The supplier proposes invoice R1 with its terms", "supplier", &obligations.MsgOpenObligation{
-		Signer: d.address("supplier"), Id: invoice, Terms: terms}, &opened); err != nil {
+	if _, err := d.send(ctx, "The supplier proposes invoice R1 with its terms", "supplier", open(d.waterfall), &opened); err != nil {
 		return err
 	}
 	id, err := d.attest(ctx, "The relay delivers the buyer's signed approval", "buyer", "buyer_approval",
@@ -647,47 +688,82 @@ func (d *demo) outstanding(ctx context.Context) (obligations.ObligationState, ma
 	return res.Obligation.State, owed, nil
 }
 
-func (d *demo) remit(ctx context.Context) error {
-	pay := func(operation string, amount math.Int) (string, error) {
-		var res obligations.MsgTransferResponse
-		_, err := d.send(ctx, "The collection account pays the funder "+amount.QuoRaw(1_000_000).String(), "collection", &obligations.MsgTransfer{
-			Payer: d.address("collection"), OperationId: operation, Beneficiary: d.address("funder"), Amount: d.coin(amount),
-			Servicer: d.address("servicer")}, &res)
-		return res.TransferId, err
-	}
-	book := func(operation, transfer string, amount math.Int) *obligations.MsgRecordRemittance {
-		return &obligations.MsgRecordRemittance{Servicer: d.address("servicer"), OperationId: operation, TransferId: transfer,
-			Allocations: []obligations.Allocation{{Obligation: invoice, Amount: amount, SettlementAmount: math.ZeroInt()}}}
-	}
+// remittance is a transfer from the collection account and its booking.
+type remittance struct {
+	transfer string
+	tier     uint32
+	amount   math.Int
+}
 
-	transfer, err := pay("remit-1", first)
+func (d *demo) book(operation string, r remittance) *obligations.MsgRecordRemittance {
+	return &obligations.MsgRecordRemittance{Servicer: d.address("servicer"), OperationId: operation, TransferId: r.transfer,
+		Allocations: []obligations.Allocation{{Obligation: invoice, Tier: r.tier, Amount: r.amount, SettlementAmount: math.ZeroInt()}}}
+}
+
+// payOut shares out the part of the collected money between two running
+// totals. Taking the shares from the totals keeps the fee the same however
+// the money is split into payments. It returns the last remittance, which is
+// the funder's, and the obligations that it closed.
+func (d *demo) payOut(ctx context.Context, name string, from, to math.Int) (last remittance, closed []string, err error) {
+	before, after := obligations.Due(d.waterfall, from), obligations.Due(d.waterfall, to)
+	for i, tier := range d.waterfall {
+		last = remittance{tier: uint32(i), amount: after[i].Sub(before[i])}
+		if last.amount.IsZero() {
+			continue
+		}
+		who := "the funder"
+		if tier.Bps > 0 {
+			who = "PFC its fee,"
+		}
+		operation := name + "-" + tier.Label
+		var sent obligations.MsgTransferResponse
+		if _, err = d.send(ctx, fmt.Sprintf("The collection account pays %s %s", who, inDollars(last.amount)), "collection", &obligations.MsgTransfer{
+			Payer: d.address("collection"), OperationId: "remit-" + operation, Beneficiary: tier.Recipient, Amount: d.coin(last.amount),
+			Servicer: d.address("servicer")}, &sent); err != nil {
+			return
+		}
+		last.transfer = sent.TransferId
+		var booked obligations.MsgRecordRemittanceResponse
+		if _, err = d.send(ctx, "The servicer books that payment", "servicer", d.book("book-"+operation, last), &booked); err != nil {
+			return
+		}
+		closed = booked.Closed
+	}
+	return
+}
+
+// inDollars writes a whole number of dollars.
+func inDollars(amount math.Int) string {
+	s := amount.QuoRaw(1_000_000).String()
+	for i := len(s) - 3; i > 0; i -= 3 {
+		s = s[:i] + "," + s[i:]
+	}
+	return s
+}
+
+func (d *demo) remit(ctx context.Context) error {
+	paid, closed, err := d.payOut(ctx, "1", math.ZeroInt(), first)
 	if err != nil {
 		return err
 	}
-	if _, err := d.send(ctx, "The servicer books the first remittance", "servicer", book("book-1", transfer, first), &obligations.MsgRecordRemittanceResponse{}); err != nil {
-		return err
-	}
+	d.expect("The first payments close nothing", 0, len(closed))
 	state, owed, err := d.outstanding(ctx)
 	if err != nil {
 		return err
 	}
 	d.expect("R1 stays open", obligations.ObligationState_OBLIGATION_STATE_FUNDED, state)
 	d.expect("40,000 is left to distribute", second, owed)
-	if err := d.refuse(ctx, "The same transfer under a new ID is refused", "servicer", book("book-1-again", transfer, second), pledgeway.ErrInsufficient.Error()); err != nil {
+	if err := d.refuse(ctx, "The same transfer under a new ID is refused", "servicer", d.book("book-again", paid), pledgeway.ErrInsufficient.Error()); err != nil {
 		return err
 	}
 	if _, err := d.snapshot(ctx, "first remittance"); err != nil {
 		return err
 	}
 
-	if transfer, err = pay("remit-2", second); err != nil {
+	if _, closed, err = d.payOut(ctx, "2", first, face); err != nil {
 		return err
 	}
-	var closed obligations.MsgRecordRemittanceResponse
-	if _, err := d.send(ctx, "The servicer books the second remittance", "servicer", book("book-2", transfer, second), &closed); err != nil {
-		return err
-	}
-	d.expect("The second remittance closes R1", []string{invoice}, closed.Closed)
+	d.expect("The last payment closes R1", []string{invoice}, closed)
 	if state, owed, err = d.outstanding(ctx); err != nil {
 		return err
 	}
@@ -699,10 +775,17 @@ func (d *demo) remit(ctx context.Context) error {
 		return err
 	}
 	start := d.Balances[0]
+	fee := math.ZeroInt()
+	for i, due := range obligations.Due(d.waterfall, face) {
+		if d.waterfall[i].Bps > 0 {
+			fee = fee.Add(due)
+		}
+	}
+	d.Terms["servicing_fee"] = fee.String()
 	for _, party := range []struct {
 		name   string
 		change math.Int
-	}{{"supplier", advance}, {"funder", face.Sub(advance)}, {"collection", face.Neg()}} {
+	}{{"supplier", advance}, {"funder", face.Sub(advance).Sub(fee)}, {"pfc", fee}, {"collection", face.Neg()}} {
 		old, ok := math.NewIntFromString(start.Accounts[party.name])
 		if !ok {
 			return fmt.Errorf("unreadable balance of %s", party.name)
