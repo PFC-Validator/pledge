@@ -96,8 +96,10 @@ type Feed struct {
 	Shadow bool `protobuf:"varint,15,opt,name=shadow,proto3" json:"shadow,omitempty"`
 	// hidden_move_bps is how far, in hundredths of a percent, the votes that a
 	// block leaves out may at worst have moved the price. If it could be more,
-	// the price does not count in that block. Zero means 50, and the most is
-	// 1000.
+	// the price does not count in that block. Zero means 50. The most is 75: a
+	// perpetual market with a maintenance margin of 500, a full margin of 200, a
+	// basis of 125 and funding of 100 has that much left. A feed for markets with
+	// less needs less.
 	HiddenMoveBps uint32 `protobuf:"varint,16,opt,name=hidden_move_bps,json=hiddenMoveBps,proto3" json:"hidden_move_bps,omitempty"`
 }
 
@@ -343,8 +345,11 @@ func (m *Report) GetObservedAt() int64 {
 
 // Price is one accepted price.
 type Price struct {
-	Feed     string                `protobuf:"bytes,1,opt,name=feed,proto3" json:"feed,omitempty"`
-	Version  uint64                `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	Feed    string `protobuf:"bytes,1,opt,name=feed,proto3" json:"feed,omitempty"`
+	Version uint64 `protobuf:"varint,2,opt,name=version,proto3" json:"version,omitempty"`
+	// value is the median of the reports, weighted by power. When votes are
+	// missing from the block, it is the closest to the last value that the median
+	// of all votes can be.
 	Value    cosmossdk_io_math.Int `protobuf:"bytes,3,opt,name=value,proto3,customtype=cosmossdk.io/math.Int" json:"value"`
 	Decimals uint32                `protobuf:"varint,4,opt,name=decimals,proto3" json:"decimals,omitempty"`
 	Base     string                `protobuf:"bytes,5,opt,name=base,proto3" json:"base,omitempty"`
@@ -353,7 +358,9 @@ type Price struct {
 	// the block that accepted them.
 	SignedHeight  int64 `protobuf:"varint,7,opt,name=signed_height,json=signedHeight,proto3" json:"signed_height,omitempty"`
 	AppliedHeight int64 `protobuf:"varint,8,opt,name=applied_height,json=appliedHeight,proto3" json:"applied_height,omitempty"`
-	// observed_at is the weighted median of the reports' observation times.
+	// observed_at is the weighted median of the reports' observation times. When
+	// votes are missing from the block, it is the oldest that the median of all
+	// votes can be, so the price never looks younger than it is.
 	ObservedAt int64 `protobuf:"varint,9,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
 	// power is the voting power of the valid reports, out of total_power.
 	Power      int64 `protobuf:"varint,10,opt,name=power,proto3" json:"power,omitempty"`

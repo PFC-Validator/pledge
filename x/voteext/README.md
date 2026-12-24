@@ -24,7 +24,7 @@ them, and the block's first step hands each module its slot.
 | Proposal with a changed, moved, repeated or replayed extension | The proposal is refused |
 | Proposal with a payload that validators did not agree on before | The proposal is refused |
 | Proposal without any extensions | Accepted and counted in `Query/Status`. Lists and prices do not count in that block |
-| Proposal without some of them | Accepted. A list does not count in that block if those left out could make it out of date, nor a price if they could have moved it by more than the feed's `hidden_move_bps` |
+| Proposal without some of them | Accepted. A list does not count in that block if those left out could make it out of date, nor a price if they could have moved it by more than the feed's `hidden_move_bps`. A new price is never past the median of all votes, seen from the last price |
 
 A malformed envelope is not refused, because that would refuse the precommit
 too. If a third of the validators ran one broken reader, the chain would stop.
@@ -86,3 +86,9 @@ A live provider needs a new `observe.Reader`.
 
 `voteexttest` runs several validators in one process, over ABCI or as real
 CometBFT nodes.
+
+## Known limit
+
+Validators with less than a third of the power who report false observation
+times can hold a price still for up to three blocks. They cannot move it past
+the median of all votes, and the price goes on when the times agree again.

@@ -48,8 +48,10 @@ message Feed {
   bool shadow = 15;
   // hidden_move_bps is how far, in hundredths of a percent, the votes that a
   // block leaves out may at worst have moved the price. If it could be more,
-  // the price does not count in that block. Zero means 50, and the most is
-  // 1000.
+  // the price does not count in that block. Zero means 50. The most is 75: a
+  // perpetual market with a maintenance margin of 500, a full margin of 200, a
+  // basis of 125 and funding of 100 has that much left. A feed for markets with
+  // less needs less.
   uint32 hidden_move_bps = 16;
 }
 
@@ -76,6 +78,9 @@ message Report {
 message Price {
   string feed = 1;
   uint64 version = 2;
+  // value is the median of the reports, weighted by power. When votes are
+  // missing from the block, it is the closest to the last value that the median
+  // of all votes can be.
   string value = 3 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
@@ -88,7 +93,9 @@ message Price {
   // the block that accepted them.
   int64 signed_height = 7;
   int64 applied_height = 8;
-  // observed_at is the weighted median of the reports' observation times.
+  // observed_at is the weighted median of the reports' observation times. When
+  // votes are missing from the block, it is the oldest that the median of all
+  // votes can be, so the price never looks younger than it is.
   int64 observed_at = 9;
   // power is the voting power of the valid reports, out of total_power.
   int64 power = 10;

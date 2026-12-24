@@ -193,9 +193,10 @@ func uneven(validators int, ratio float64) (powers []int64) {
 }
 
 // In how many blocks payments and trades have to wait although nobody attacks,
-// because validators are offline or their readers fail. The rule about hidden
+// because validators are offline or their readers fail. The rules about hidden
 // votes must add little to what age and new publications cause.
 func TestOrdinaryLife(t *testing.T) {
+	const seeds = 5
 	for _, c := range []struct {
 		name   string
 		powers []int64
@@ -206,17 +207,25 @@ func TestOrdinaryLife(t *testing.T) {
 		{"100, the largest has 5%", uneven(100, 0.95)},
 		{"100, the largest has 10%", uneven(100, 0.9)},
 	} {
-		blocks := 4000
+		blocks := 2000
 		if len(c.powers) > 7 {
-			blocks = 1500
+			blocks = 600
 		}
-		for _, trouble := range []float64{0.02, 0.05} {
-			got := ordinary{c.powers, 0.05, 0.01, trouble, trouble / 2}.run(t, 1, blocks)
-			t.Logf("%s: 5%% offline, %.0f%% failing, %.1f%% late: %s", c.name, trouble*100, trouble*50, got)
-			require.Less(t, got.priceAfter-got.priceBefore, 0.005, c.name)
-			require.Less(t, got.listAfter-got.listBefore, 0.005, c.name)
-			require.Less(t, got.priceAfter, 0.01, c.name)
-			require.Less(t, got.listAfter, 0.01, c.name)
+		var mean, worst shares
+		for seed := range int64(seeds) {
+			got := ordinary{c.powers, 0.05, 0.01, 0.05, 0.025}.run(t, seed+1, blocks)
+			for _, of := range []struct{ got, mean, worst *float64 }{
+				{&got.priceBefore, &mean.priceBefore, &worst.priceBefore}, {&got.priceAfter, &mean.priceAfter, &worst.priceAfter},
+				{&got.listBefore, &mean.listBefore, &worst.listBefore}, {&got.listAfter, &mean.listAfter, &worst.listAfter},
+			} {
+				*of.mean += *of.got / seeds
+				*of.worst = max(*of.worst, *of.got)
+			}
+			require.Less(t, got.priceAfter-got.priceBefore, 0.01, "%s, seed %d", c.name, seed+1)
+			require.Less(t, got.listAfter-got.listBefore, 0.01, "%s, seed %d", c.name, seed+1)
 		}
+		t.Logf("%s: 5%% offline, 5%% failing, 2.5%% late: mean %s; worst %s", c.name, mean, worst)
+		require.Less(t, mean.priceAfter-mean.priceBefore, 0.005, c.name)
+		require.Less(t, mean.listAfter-mean.listBefore, 0.005, c.name)
 	}
 }

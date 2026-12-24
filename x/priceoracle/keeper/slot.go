@@ -65,9 +65,13 @@ type report struct {
 }
 
 // Apply updates each feed that more than two thirds of the voting power
-// reported on. A feed without that keeps its price and its age. When the votes
-// that the block does not show could have made a price that is far from the last
-// one, that one does not count in this block. The next proposer can show them.
+// reported on. A feed without that keeps its price and its age.
+//
+// A proposer can leave votes out, so the block shows a range that the median of
+// all votes is in. The new price is the value in it that is closest to the last
+// one. So it is never past the median of all votes, and hiding votes can delay
+// a move but not make one. When the range is too wide, the price does not count
+// in this block. The next proposer can show the votes.
 func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 	feeds, err := s.k.feeds(ctx)
 	if err != nil {
@@ -96,56 +100,49 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 		for _, r := range reports[i] {
 			power += r.power
 		}
-		if !votes.Quorum(power) {
-			ctx.EventManager().EmitEvent(newEvent("PriceQuorumMissed", f.Id,
-				number("signed_height", votes.Height), number("power", power), number("unseen_power", votes.Unseen), number("total_power", votes.TotalPower)))
-			if votes.Possible(power) {
-				if err := s.k.hold(ctx, f, reports[i], power, votes.Unseen); err != nil {
-					return err
-				}
-			}
-			continue
-		}
-		p := types.Price{
-			Feed: f.Id, Version: f.Version, Decimals: f.Decimals, Base: f.Base, Quote: f.Quote,
-			Value:        weightedMedian(reports[i], power, func(r report) sdkmath.Int { return r.Value }, compareInt),
-			ObservedAt:   weightedMedian(reports[i], power, func(r report) int64 { return r.ObservedAt }, cmp.Compare[int64]),
-			SignedHeight: votes.Height, AppliedHeight: ctx.BlockHeight(),
-			Power: power, TotalPower: votes.TotalPower, Simulated: f.Simulated, Shadow: f.Shadow,
-		}
-		last, ok, err := s.k.lastPrice(ctx, f.Id, ctx.BlockHeight())
+		last, known, err := s.k.lastPrice(ctx, f.Id, ctx.BlockHeight())
 		if err != nil {
 			return err
 		}
-		if ok && last.Version == p.Version && p.ObservedAt < last.ObservedAt {
+		known = known && last.Version == f.Version
+		low, high, bounded := medianRange(reports[i], power, votes.Unseen)
+		if !votes.Quorum(power) {
+			ctx.EventManager().EmitEvent(newEvent("PriceQuorumMissed", f.Id,
+				number("signed_height", votes.Height), number("power", power), number("unseen_power", votes.Unseen), number("total_power", votes.TotalPower)))
+		} else if observed := oldestMedian(reports[i], power, votes.Unseen); known && observed < last.ObservedAt {
 			// Restarted readers may still hold what they read before. The price
 			// in force is newer, and it ages until they catch up.
 			ctx.EventManager().EmitEvent(newEvent("PriceWentBack", f.Id,
-				number("signed_height", votes.Height), number("observed_at", p.ObservedAt), number("last_observed_at", last.ObservedAt)))
+				number("signed_height", votes.Height), number("observed_at", observed), number("last_observed_at", last.ObservedAt)))
+		} else {
+			value := weightedMedian(reports[i], power, func(r report) sdkmath.Int { return r.Value }, compareInt)
+			if known {
+				value = sdkmath.MaxInt(low, sdkmath.MinInt(high, last.Value))
+			}
+			last, known = types.Price{
+				Feed: f.Id, Version: f.Version, Decimals: f.Decimals, Base: f.Base, Quote: f.Quote,
+				Value: value, ObservedAt: observed, SignedHeight: votes.Height, AppliedHeight: ctx.BlockHeight(),
+				Power: power, TotalPower: votes.TotalPower, Simulated: f.Simulated, Shadow: f.Shadow,
+			}, true
+			if err := s.k.record(ctx, last); err != nil {
+				return err
+			}
+			ctx.EventManager().EmitEvent(newEvent("PriceUpdated", f.Id,
+				sdk.NewAttribute("value", last.Value.String()), number("decimals", int64(last.Decimals)), number("feed_version", int64(last.Version)),
+				number("signed_height", last.SignedHeight), number("observed_at", last.ObservedAt),
+				number("power", last.Power), number("total_power", last.TotalPower)))
+		}
+		nothingHidden := votes.TotalPower > 0 && votes.Unseen == 0
+		if nothingHidden || !known || !votes.Possible(power) || bounded && f.Near(last, low) && f.Near(last, high) {
 			continue
 		}
-		if err := s.k.record(ctx, p); err != nil {
+		if err := s.k.Held.Set(ctx, f.Id, ctx.BlockHeight()); err != nil {
 			return err
 		}
-		ctx.EventManager().EmitEvent(newEvent("PriceUpdated", f.Id,
-			sdk.NewAttribute("value", p.Value.String()), number("decimals", int64(p.Decimals)), number("feed_version", int64(p.Version)),
-			number("signed_height", p.SignedHeight), number("observed_at", p.ObservedAt),
-			number("power", p.Power), number("total_power", p.TotalPower)))
+		ctx.EventManager().EmitEvent(newEvent("PriceHeld", f.Id,
+			number("signed_height", votes.Height), number("power", power), number("unseen_power", votes.Unseen), number("total_power", votes.TotalPower)))
 	}
 	return nil
-}
-
-// hold ends the use of a price for this block unless every price that the
-// unseen validators could have made with the reports is near it.
-func (k *Keeper) hold(ctx sdk.Context, f types.Feed, reports []report, power, unseen int64) error {
-	last, ok, err := k.lastPrice(ctx, f.Id, ctx.BlockHeight())
-	if err != nil {
-		return err
-	}
-	if low, high, bounded := medianRange(reports, power, unseen); ok && bounded && f.Near(last, low) && f.Near(last, high) {
-		return nil
-	}
-	return k.Held.Set(ctx, f.Id, ctx.BlockHeight())
 }
 
 // medianRange returns the lowest and the highest median that the reports can
@@ -158,6 +155,13 @@ func medianRange(reports []report, power, unseen int64) (low, high sdkmath.Int, 
 	}
 	value := func(r report) sdkmath.Int { return r.Value }
 	return weightedMedian(reports, power-unseen, value, compareInt), weightedMedian(reports, power+unseen, value, compareInt), true
+}
+
+// oldestMedian returns the oldest median of the observation times that the
+// reports can have after the unseen validators add theirs. A price that looked
+// younger than the median of all votes would keep the next blocks' prices out.
+func oldestMedian(reports []report, power, unseen int64) int64 {
+	return weightedMedian(reports, power-unseen, func(r report) int64 { return r.ObservedAt }, cmp.Compare[int64])
 }
 
 func compareInt(a, b sdkmath.Int) int { return a.BigIntMut().Cmp(b.BigIntMut()) }

@@ -31,8 +31,10 @@ const (
 	// less, a feed whose readers are quick would never have a price.
 	minAheadSeconds = 3
 
+	// maxHiddenMove is what perpetual markets with a maintenance margin of 5%
+	// have left above their full margin, basis and funding.
 	defaultHiddenMove = 50
-	maxHiddenMove     = 1000
+	maxHiddenMove     = 75
 	bps               = 10_000
 
 	ceilPageSize = 1000

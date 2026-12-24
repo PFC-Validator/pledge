@@ -98,8 +98,8 @@ func TestMissingVotesThatDoNotMatter(t *testing.T) {
 		{"one could make it lower", [3]string{"9949", "10000", "10000"}, 0, stale},
 		{"one could make it higher", [3]string{"10000", "10000", "10051"}, 0, stale},
 		{"all moved", [3]string{"10051", "10051", "10051"}, 0, stale},
-		{"a wider limit", [3]string{"9900", "10000", "10100"}, 100, fresh},
-		{"past a wider limit", [3]string{"9899", "10000", "10100"}, 100, stale},
+		{"a wider limit", [3]string{"9925", "10000", "10075"}, 75, fresh},
+		{"past a wider limit", [3]string{"9924", "10000", "10075"}, 75, stale},
 		{"a narrow limit", [3]string{"9998", "10000", "10000"}, 1, stale},
 	} {
 		f := feed("LUNA")
@@ -117,17 +117,7 @@ func TestMissingVotesThatDoNotMatter(t *testing.T) {
 			}
 		}
 		n.Next()
-		n.Tamper = func(_ *voteexttest.Validator, txs [][]byte) [][]byte {
-			n.Tamper = nil
-			committed, err := voteext.DecodeCommitted(txs[0], 5)
-			require.NoError(t, err)
-			for _, v := range n.Validators[len(c.seen):] {
-				committed.Votes[n.LastVotes()[string(v.Address())]] = voteext.CommittedExtension{}
-			}
-			tx, err := voteext.EncodeCommitted(committed)
-			require.NoError(t, err)
-			return append([][]byte{tx}, txs[1:]...)
-		}
+		hide(t, n, n.Validators[len(c.seen):]...)
 		n.Next()
 		p, state := price(t, n, "LUNA")
 		require.Equal(t, "10000", p.Value.String(), c.name)
@@ -135,4 +125,94 @@ func TestMissingVotesThatDoNotMatter(t *testing.T) {
 		require.Zero(t, n.Refused, c.name)
 		n.Replay()
 	}
+}
+
+// hide makes the next proposer leave out the votes of some validators.
+func hide(t *testing.T, n *voteexttest.Network, validators ...*voteexttest.Validator) {
+	n.Tamper = func(_ *voteexttest.Validator, txs [][]byte) [][]byte {
+		n.Tamper = nil
+		committed, err := voteext.DecodeCommitted(txs[0], len(n.Validators))
+		require.NoError(t, err)
+		for _, v := range validators {
+			committed.Votes[n.LastVotes()[string(v.Address())]] = voteext.CommittedExtension{}
+		}
+		tx, err := voteext.EncodeCommitted(committed)
+		require.NoError(t, err)
+		return append([][]byte{tx}, txs[1:]...)
+	}
+}
+
+// With more than two thirds left, hidden votes cannot push the price past the
+// median of all votes, and it does not count when they could have moved it far.
+func TestHiddenVotesWithAQuorum(t *testing.T) {
+	const fresh, stale = types.PriceState_PRICE_STATE_FRESH, types.PriceState_PRICE_STATE_STALE
+	for _, c := range []struct {
+		name   string
+		seen   [7]string
+		hidden []int
+		value  string
+		state  types.PriceState
+	}{
+		{"all votes", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, nil, "9970", fresh},
+		{"the highest hidden", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, []int{5, 6}, "9970", fresh},
+		{"the lowest hidden", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, []int{0, 1}, "9980", fresh},
+		{"no push past the last price", [7]string{"9960", "9960", "9960", "10000", "10000", "10000", "10000"}, []int{5, 6}, "10000", fresh},
+		{"nor above it", [7]string{"10000", "10000", "10000", "10000", "10040", "10040", "10040"}, []int{0, 1}, "10000", fresh},
+		{"the old price after a jump", [7]string{"10000", "10000", "10000", "10200", "10200", "10200", "10200"}, []int{5, 6}, "10000", stale},
+		{"everyone moved", [7]string{"10200", "10200", "10200", "10200", "10200", "10200", "10200"}, []int{5, 6}, "10200", fresh},
+	} {
+		n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
+		for range 2 {
+			for _, v := range n.Validators {
+				see(v, "LUNA", "10000", n.Height+1)
+			}
+			n.Next()
+		}
+		for i, v := range n.Validators {
+			see(v, "LUNA", c.seen[i], n.Height+1)
+		}
+		n.Next()
+		if len(c.hidden) > 0 {
+			var validators []*voteexttest.Validator
+			for _, i := range c.hidden {
+				validators = append(validators, n.Validators[i])
+			}
+			hide(t, n, validators...)
+		}
+		n.Next()
+		p, state := price(t, n, "LUNA")
+		require.Equal(t, c.value, p.Value.String(), c.name)
+		require.Equal(t, c.state, state, c.name)
+		require.Zero(t, n.Refused, c.name)
+		n.Replay()
+	}
+}
+
+// By hiding what is new, a proposer can make the reports look older than the
+// last price. That one does not count then if the hidden votes are far from it.
+func TestHiddenVotesMakeReportsLookOld(t *testing.T) {
+	n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
+	for range 3 {
+		for _, v := range n.Validators {
+			see(v, "LUNA", "10000", n.Height+1)
+		}
+		n.Next()
+	}
+	for i, v := range n.Validators {
+		if i < 3 {
+			see(v, "LUNA", "10000", n.Height-2)
+		} else {
+			see(v, "LUNA", "10200", n.Height+1)
+		}
+	}
+	n.Next()
+	hide(t, n, n.Validators[5:]...)
+	n.Next()
+	p, state := price(t, n, "LUNA")
+	require.Equal(t, "10000", p.Value.String())
+	require.Equal(t, types.PriceState_PRICE_STATE_STALE, state)
+	n.Next()
+	p, state = price(t, n, "LUNA")
+	require.Equal(t, "10200", p.Value.String())
+	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, state)
 }
