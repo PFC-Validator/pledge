@@ -10,6 +10,9 @@ import tempfile
 import time
 from urllib.request import urlopen
 
+from rehearsal_tx import check_transaction
+
+
 def local_address():
     with socket.socket() as sock:
         sock.bind(("127.0.0.1", 0))
@@ -107,15 +110,7 @@ def broadcast(binary, wait, module, *argv, expected_error=None):
             "json",
         )
     )
-    if r["code"]:
-        failure = r["raw_log"]
-    else:
-        tx = wait(lambda: request("tx?hash=0x" + r["txhash"]))
-        failure = tx["tx_result"]["log"] if tx["tx_result"]["code"] else None
-    if expected_error:
-        assert failure and expected_error in failure, (expected_error, failure)
-    elif failure:
-        raise ValueError(failure)
+    check_transaction(r, wait, request, expected_error)
     return r["txhash"]
 
 

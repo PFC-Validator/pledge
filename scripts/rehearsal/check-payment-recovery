@@ -17,9 +17,6 @@ from urllib.request import urlopen
 
 import validator_fixture as v
 
-if not __debug__:
-    raise SystemExit("This rehearsal requires Python assertions.")
-
 args = argparse.ArgumentParser(description=__doc__)
 args.add_argument("binary", type=Path)
 args.add_argument("--legacy-rpc", type=Path, help="CosmJS 0.36.2 tendermint-rpc package directory")

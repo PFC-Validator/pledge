@@ -9,9 +9,13 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import sys
 import tempfile
 import time
 from urllib.request import urlopen
+
+sys.dont_write_bytecode = True
+from rehearsal_tx import check_transaction
 
 args = argparse.ArgumentParser(description=__doc__)
 args.add_argument("--events", type=Path, help="save raw proposal block results for CosmJS replay")
@@ -126,16 +130,8 @@ def broadcast(binary, wait, module, *argv, expected_error=None, signer="v"):
             "json",
         )
     )
-    if r["code"]:
-        failure = r["raw_log"]
-    else:
-        tx = wait(lambda: request("tx?hash=0x" + r["txhash"]))
-        failure = tx["tx_result"]["log"] if tx["tx_result"]["code"] else None
-    if expected_error:
-        assert failure and expected_error in failure, (expected_error, failure)
-    elif failure:
-        raise ValueError(failure)
-    if not failure and module == "gov" and argv[0] == "submit-proposal":
+    tx = check_transaction(r, wait, request, expected_error)
+    if tx is not None and module == "gov" and argv[0] == "submit-proposal":
         urls = [m["@type"] for m in json.loads(argv[1].read_text())["messages"]]
         values = [a["value"] for event in tx["tx_result"]["events"]
                   for a in event["attributes"] if a["key"] == "proposal_messages"]
