@@ -17,6 +17,7 @@ import (
 
 	"github.com/terra-money/core/v2/app/custom_queriers"
 	"github.com/terra-money/core/v2/app/keepers"
+	"github.com/terra-money/core/v2/app/lane"
 	"github.com/terra-money/core/v2/app/recoverylock"
 
 	"cosmossdk.io/client/v2/autocli"
@@ -105,6 +106,9 @@ type TerraApp struct {
 	mm *module.Manager
 	// the configurator
 	configurator module.Configurator
+
+	// liquidations go first in the blocks of this node.
+	liquidations *lane.Lane
 }
 
 // NewTerraApp returns a reference to an initialized Terra.
@@ -226,7 +230,8 @@ func NewTerraApp(
 	// SDK's default handlers do.
 	voteExt := app.Keepers.VoteExtKeeper
 	proposals := baseapp.NewDefaultProposalHandler(app.Mempool(), app.BaseApp)
-	app.SetPrepareProposal(voteExt.PrepareProposalHandler(proposals.PrepareProposalHandler()))
+	app.liquidations = newLane(app, encodingConfig.TxConfig.TxDecoder(), anteHandler, appOpts)
+	app.SetPrepareProposal(voteExt.PrepareProposalHandler(app.liquidations.PrepareProposalHandler(proposals.PrepareProposalHandler())))
 	app.SetProcessProposal(voteExt.ProcessProposalHandler(proposals.ProcessProposalHandler()))
 	app.SetExtendVoteHandler(voteExt.ExtendVoteHandler())
 	app.SetVerifyVoteExtensionHandler(voteExt.VerifyVoteExtensionHandler())
@@ -255,18 +260,6 @@ func NewTerraApp(
 
 	return app
 }
-
-// // Commit implements types.Application.
-// // Subtle: this method shadows the method (*BaseApp).Commit of TerraApp.BaseApp.
-// func (app *TerraApp) Commit() (*abcitypes.ResponseCommit, error) {
-// 	panic("unimplemented")
-// }
-
-// // FinalizeBlock implements types.Application.
-// // Subtle: this method shadows the method (*BaseApp).FinalizeBlock of TerraApp.BaseApp.
-// func (app *TerraApp) FinalizeBlock(*abcitypes.RequestFinalizeBlock) (*abcitypes.ResponseFinalizeBlock, error) {
-// 	panic("unimplemented")
-// }
 
 // // PrepareProposal implements types.Application.
 // // Subtle: this method shadows the method (*BaseApp).PrepareProposal of TerraApp.BaseApp.
