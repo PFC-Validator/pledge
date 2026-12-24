@@ -2,7 +2,6 @@ package main
 
 import (
 	"context"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -108,7 +107,7 @@ func (s *sequencing) collect(ctx context.Context) (progress bool, trouble error)
 				if q, err := s.read(b.Requests[i]); err != nil {
 					log.Printf("the committee certified an invalid request at position %d: %v", b.Checkpoint.First+uint64(i), err)
 				} else {
-					digests[i] = q.Digest
+					digests[i] = q.SignedDigest
 				}
 			}
 			if err := s.store.addBatch(b, digests); err != nil {
@@ -211,7 +210,7 @@ func (s *sequencing) offer(ctx context.Context) error {
 
 // closed reports whether an order needs no position any more.
 func (s *sequencing) closed(ctx context.Context, head clock, u *unplaced) (bool, error) {
-	digest := u.Entry.Digest
+	digest := signedDigest(u.Record)
 	if has, err := s.store.placed(digest); err != nil || has {
 		return has, err
 	}
@@ -225,7 +224,7 @@ func (s *sequencing) closed(ctx context.Context, head clock, u *unplaced) (bool,
 	if err != nil {
 		return false, err
 	}
-	opened, seen, err := s.node.opened(ctx, hex.EncodeToString(digest))
+	opened, seen, err := s.node.opened(ctx, q.DigestHex())
 	if err != nil {
 		return false, err
 	}

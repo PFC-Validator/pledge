@@ -232,7 +232,7 @@ func (r *Replica) Submit(ctx context.Context, q *entry.SubmitRequest) (*entry.Su
 	if err != nil {
 		return nil, status.Error(codes.InvalidArgument, err.Error())
 	}
-	if known, err := r.ledger.known(signed.Digest); err != nil || known {
+	if known, err := r.ledger.known(signed.SignedDigest); err != nil || known {
 		return &entry.SubmitResponse{Known: known}, err
 	}
 	if r.vouch != nil {

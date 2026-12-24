@@ -24,7 +24,9 @@ import (
 var (
 	bucketMeta    = []byte("meta")
 	bucketBatches = []byte("batches")
-	// bucketPlaces has the position of every sequenced digest.
+	// bucketPlaces has the position of every sequenced request, by its signed
+	// digest. By the order's ID anybody could take a principal's place with a
+	// mandate that does not exist.
 	bucketPlaces = []byte("places")
 
 	keyHeight = []byte("height")
@@ -137,11 +139,11 @@ func (l *ledger) check(request []byte) (digest []byte, signer string, err error)
 	if err != nil {
 		return nil, "", err
 	}
-	known, err := l.known(q.Digest)
+	known, err := l.known(q.SignedDigest)
 	if err == nil && known {
 		err = errKnown
 	}
-	return q.Digest, q.Signer, err
+	return q.SignedDigest, q.Signer, err
 }
 
 var (

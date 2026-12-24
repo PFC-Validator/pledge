@@ -18,6 +18,7 @@ import (
 	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
 	"github.com/terra-money/core/v2/cmd/ordersequencer/replicatest"
+	agents "github.com/terra-money/core/v2/x/agents/types"
 	intents "github.com/terra-money/core/v2/x/intents/types"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
@@ -204,4 +205,56 @@ func (g *operated) provesPlace(c feed.Committee, raw []byte) {
 	require.Equal(g, rank{"committee", proof.Position}, audited.rank)
 	proof.Signatures = proof.Signatures[:2]
 	require.Error(g, proof.Verify(c, chainID, venue, sequenced))
+}
+
+// TestCommitteeTellsMandatesApart has orders with one ID and other signers. Each
+// gets its own position, and what became of one closes no other.
+func TestCommitteeTellsMandatesApart(t *testing.T) {
+	c := newChain(t)
+	members := replicatest.New(t, chainID, venue, []string{orderType}, nil)
+	members.Start(0, 1, 2, 3)
+	member, _ := members.Clients(3)
+	registered := writeJSON(t, filepath.Join(t.TempDir(), "committee.json"), members.Registered)
+	g := newOperated(c, "gateway-a", relays, "-committee", registered, "-replicas", members.Network.Members[0].Service+","+members.Network.Members[1].Service, "-promise-blocks", unhurried)
+	mandate := c.lend()
+	doc := decodeRequest(t, c.orders(order{who: alice, side: market.Side_SIDE_BUY, lots: 1, price: 10})[0]).Place.Doc
+	doc.Nonce = agents.NoncePrefix(mandate) + "1"
+	direct, delegated := signOrder(t, alice, doc), underMandate(t, bob, mandate, doc, sign)
+	// Somebody asks a member for alice's place, with a mandate that nobody gave.
+	_, err := member.Submit(t.Context(), &entry.SubmitRequest{Request: underMandate(t, nobody, "m-1", doc, sign)})
+	require.NoError(t, err)
+	g.start()
+	stop := c.run(60 * time.Millisecond)
+	defer func() { stop() }()
+	g.accept(direct)
+	g.accept(delegated)
+	g.until("accepted", direct, delegated)
+	for _, raw := range [][]byte{direct, delegated} {
+		g.provesPlace(members.Registered, raw)
+	}
+	require.Empty(t, provedKinds(g.audit(direct, delegated)))
+
+	// An outcome without a position closes the order that it is about.
+	s, err := openStore(filepath.Join(t.TempDir(), "gateway.db"), entry.Signer{Private: receiptKey(g.name), Gateway: g.name}, chainID, venue, "committee")
+	require.NoError(t, err)
+	defer s.close()
+	q := &sequencing{rules: g.rules(), store: s, node: c.node(), now: time.Now}
+	head, err := q.node.head(t.Context())
+	require.NoError(t, err)
+	closed := func(raw []byte) bool {
+		signed, err := g.rules().Check(raw)
+		require.NoError(t, err)
+		r, _, err := s.admit(raw, signed, limits{backlog: map[entry.Queue]int{entry.Queue_QUEUE_REGULAR: 10}, signer: 10})
+		require.NoError(t, err)
+		is, err := q.closed(t.Context(), head, &unplaced{Record: r, deadline: signed.Deadline})
+		require.NoError(t, err)
+		return is
+	}
+	require.False(t, closed(direct))
+	require.False(t, closed(delegated))
+	signed, err := g.rules().Check(delegated)
+	require.NoError(t, err)
+	require.NoError(t, s.resolve(signed.Queue, []resolved{{signed: &signed, outcome: entry.Outcome{State: entry.State_STATE_ACCEPTED, Height: 5}}}, 0, false))
+	require.False(t, closed(direct))
+	require.True(t, closed(delegated))
 }

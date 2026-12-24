@@ -41,6 +41,8 @@ import (
 	"google.golang.org/grpc/tap"
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
+	agentskeeper "github.com/terra-money/core/v2/x/agents/keeper"
+	agents "github.com/terra-money/core/v2/x/agents/types"
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
 	collateral "github.com/terra-money/core/v2/x/collateral/types"
 	feeskeeper "github.com/terra-money/core/v2/x/fees/keeper"
@@ -102,6 +104,7 @@ type localChain struct {
 	bank    *vaultstest.Bank
 	auth    authkeeper.AccountKeeper
 	policy  *policykeeper.Keeper
+	agents  *agentskeeper.Keeper
 	funds   *collateralkeeper.Keeper
 	intents *intentskeeper.Keeper
 	topics  *topicskeeper.Keeper
@@ -178,7 +181,7 @@ func newChain(t testing.TB) *localChain {
 	c := &localChain{TB: t, random: rand.New(rand.NewSource(1)), index: map[string]*txtypes.GetTxResponse{}, perBlock: 1_000, limits: cmtproto.BlockParams{MaxBytes: 4 << 20, MaxGas: 100_000_000}, time: time.Unix(1_800_000_000, 0)}
 	registry := codectestutil.CodecOptions{}.NewInterfaceRegistry()
 	for _, register := range []func(codectypes.InterfaceRegistry){
-		cryptocodec.RegisterInterfaces, authtypes.RegisterInterfaces, intents.RegisterInterfaces, market.RegisterInterfaces, topics.RegisterInterfaces, collateral.RegisterInterfaces,
+		cryptocodec.RegisterInterfaces, authtypes.RegisterInterfaces, intents.RegisterInterfaces, market.RegisterInterfaces, topics.RegisterInterfaces, collateral.RegisterInterfaces, agents.RegisterInterfaces,
 	} {
 		register(registry)
 	}
@@ -187,12 +190,13 @@ func newChain(t testing.TB) *localChain {
 	c.config = config
 	c.app = baseapp.NewBaseApp("local", log.NewNopLogger(), dbm.NewMemDB(), config.TxDecoder(), baseapp.SetChainID(chainID))
 	c.app.SetInterfaceRegistry(registry)
-	c.keys = storetypes.NewKVStoreKeys(authtypes.StoreKey, "bank", policy.StoreKey, collateral.StoreKey, operationalrisk.StoreKey, intents.StoreKey, topics.StoreKey, fees.StoreKey, market.StoreKey)
+	c.keys = storetypes.NewKVStoreKeys(authtypes.StoreKey, "bank", policy.StoreKey, collateral.StoreKey, operationalrisk.StoreKey, intents.StoreKey, topics.StoreKey, fees.StoreKey, market.StoreKey, agents.StoreKey)
 	at := func(name string) corestore.KVStoreService { return runtime.NewKVStoreService(c.keys[name]) }
 	c.auth = authkeeper.NewAccountKeeper(c.cdc, at(authtypes.StoreKey), authtypes.ProtoBaseAccount, map[string][]string{authtypes.FeeCollectorName: nil}, authcodec.NewBech32Codec("cosmos"), "cosmos", gov)
 	c.bank = vaultstest.NewBank(at("bank"))
 	c.policy = policykeeper.NewKeeper(c.cdc, at(policy.StoreKey), gov)
-	c.funds = collateralkeeper.NewKeeper(c.cdc, at(collateral.StoreKey), c.bank, c.policy,
+	c.agents = agentskeeper.NewKeeper(c.cdc, at(agents.StoreKey), gov)
+	c.funds = collateralkeeper.NewKeeper(c.cdc, at(collateral.StoreKey), c.bank, c.agents.GuardPolicy(c.policy),
 		operationalriskkeeper.NewKeeper(c.cdc, at(operationalrisk.StoreKey), c.policy, gov).For(collateral.ModuleName, 1), gov)
 	c.intents = intentskeeper.NewKeeper(c.cdc, at(intents.StoreKey), c.policy, gov)
 	c.topics = topicskeeper.NewKeeper(c.cdc, at(topics.StoreKey), c.policy, gov)
@@ -201,12 +205,15 @@ func newChain(t testing.TB) *localChain {
 	for name, h := range map[string]expected.IntentHandler{
 		expected.HandlerOrder: c.market.OrderHandler(), expected.HandlerQuote: c.market.QuoteHandler(), expected.HandlerAccept: c.market.AcceptHandler(),
 	} {
-		c.intents.RegisterHandler(name, h)
+		c.intents.RegisterHandler(name, c.agents.Guard(name, h))
 		c.funds.RegisterHandler(name, c.market)
 	}
 	c.topics.RegisterHandler(expected.HandlerSettleBatch, 1, c.market.CommandHandler())
 
+	c.agents.SetIntents(c.intents)
+
 	c.app.MountKVStores(c.keys)
+	agents.RegisterMsgServer(c.app.MsgServiceRouter(), agentskeeper.NewMsgServerImpl(c.agents))
 	intents.RegisterMsgServer(c.app.MsgServiceRouter(), intentskeeper.NewMsgServerImpl(c.intents))
 	market.RegisterMsgServer(c.app.MsgServiceRouter(), marketkeeper.NewMsgServerImpl(c.market))
 	topics.RegisterMsgServer(c.app.MsgServiceRouter(), topicskeeper.NewMsgServerImpl(c.topics))
@@ -256,6 +263,7 @@ func (c *localChain) genesis(ctx sdk.Context) {
 	require.NoError(c, c.funds.InitGenesis(ctx, *collateral.DefaultGenesis()))
 	require.NoError(c, c.intents.InitGenesis(ctx, *intents.DefaultGenesis()))
 	require.NoError(c, c.topics.InitGenesis(ctx, *topics.DefaultGenesis()))
+	require.NoError(c, c.agents.InitGenesis(ctx, *agents.DefaultGenesis()))
 	g := fees.DefaultGenesis()
 	g.Params.NoticeBlocks, g.Params.Guardian = 1, vaultstest.NewAccount("wallet").Addr
 	require.NoError(c, c.fees.InitGenesis(ctx, *g))

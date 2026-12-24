@@ -68,8 +68,10 @@ type Signed struct {
 	Signer  string
 	ID      string
 	Digest  []byte
-	// SignedDigest is the SHA-256 of all that the signature is over. Two orders
-	// that differ in the mandate only have one Digest.
+	// SignedDigest tells apart all requests that differ in what the chain gets
+	// from the client. Two orders that differ in the mandate only have one
+	// Digest. A signature's own bytes count for a cancel only, because they are
+	// part of its transaction's hash.
 	SignedDigest []byte
 	Deadline     pledgeway.Deadline
 	// Sequence is the account sequence that a cancel uses up.
@@ -333,7 +335,7 @@ func (r Rules) cancel(q Request) (Signed, error) {
 	}
 	digest := pledgeway.Hash(q.Cancel.Tx)
 	return Signed{
-		Request: q, Queue: Queue_QUEUE_CANCEL, Kind: KindCancel, Signer: who, ID: hex.EncodeToString(digest), Digest: digest, SignedDigest: pledgeway.Hash(signed),
+		Request: q, Queue: Queue_QUEUE_CANCEL, Kind: KindCancel, Signer: who, ID: hex.EncodeToString(digest), Digest: digest, SignedDigest: digest,
 		Deadline: pledgeway.Deadline{Height: int64(body.TimeoutHeight)}, Sequence: info.Sequence, Order: m.OrderId, key: key.Key,
 	}, nil
 }

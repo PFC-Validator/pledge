@@ -151,7 +151,8 @@ message Receipt {
   Outcome outcome = 14;
   SteppedAside stepped_aside = 15;
   // signed_digest is the SHA-256 of the bytes that the client's signature is
-  // over. The digest above does not say under which mandate an order is.
+  // over, or of a cancel's whole transaction. The digest above does not say
+  // under which mandate an order is.
   bytes signed_digest = 16;
 }
 

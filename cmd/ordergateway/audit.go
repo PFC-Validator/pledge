@@ -16,6 +16,7 @@ import (
 	"time"
 
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
 	"github.com/terra-money/core/v2/cmd/marketreplica/feed"
 	"github.com/terra-money/core/v2/cmd/ordergateway/admission"
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
@@ -503,7 +504,7 @@ func (a auditor) named(ctx context.Context, c *audited, hash string, height int6
 				return nil, nil
 			}
 			if m := contents(raw).messages; len(m) > 0 && !slices.Contains(m, nil) && !a.carries(result{messages: m}, hash, q) {
-				add(q, foundFalse, a.sure(c.saidMs), "transaction %s does not have what was signed", hash)
+				add(q, foundFalse, a.sure(c.saidMs) && !resigned(q, raw), "transaction %s does not have what was signed", hash)
 				return nil, nil
 			}
 		}
@@ -688,6 +689,14 @@ func (a auditor) carries(tx result, hash string, q entry.Signed) bool {
 		}
 	}
 	return false
+}
+
+// resigned reports whether a transaction is the client's cancel with another
+// signature. Only the client can make one, so it says nothing of the gateway.
+func resigned(q entry.Signed, raw []byte) bool {
+	var is, was txtypes.TxRaw
+	return q.Kind == entry.KindCancel && is.Unmarshal(raw) == nil && was.Unmarshal(q.Request.Cancel.Tx) == nil &&
+		bytes.Equal(is.BodyBytes, was.BodyBytes) && bytes.Equal(is.AuthInfoBytes, was.AuthInfoBytes)
 }
 
 // same reports whether a message has the client's intent under the same

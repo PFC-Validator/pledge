@@ -49,12 +49,16 @@ must never be convicted, so only three things are proof:
 
 A receipt counts only for the exact request that it was given for. It has the
 digest of all that the client signed (`signed_digest`), because the ID of an order
-does not say under which mandate it was signed. Each proof compares only what the
+does not say under which mandate it was signed. For a cancel it is the digest of the
+whole transaction with its signature, so a cancel that is signed twice is two
+requests. A client can sign, encode and send a request in as many ways as it likes.
+None of these differences is a proof, also when a gateway names the transaction with
+the client's other signature. Each proof compares only what the
 gateway signed with other things that it signed, or with bytes of a block:
 
 | Proof | Signed by the gateway | Compared with |
 | --- | --- | --- |
-| Altered order | Chain, market, queue, signer, both digests, and the outcome's transaction hash | The transaction's bytes in the block: the signer, and the order with its mandate, the settlement's quote and acceptance, or the whole cancel |
+| Altered order | Chain, market, queue, signer, request ID, both digests, and the outcome's transaction hash or the refused one's | The transaction's bytes in the block: the signer, and the order with its mandate, the trade's quote and acceptance, or the cancel without its signature. A batch's settlement never gives this proof |
 | Conflict | Gateway, chain, market, queue, position, signer, request ID, both digests, and what the receipt says | The same fields of another receipt |
 | Conflict with the log | The receipt's position and the hash of its log entry | The entry at that position, whose hash leads to a signed head |
 | Malformed promise | The promise's heights, its `latest`, and the time of the receipt | Each other, and the time in the block's header |
@@ -153,6 +157,7 @@ None of this can be proved from receipts and the chain.
 - **The auditor's node:** it has to be trusted for state, and for the codespace and log of a failure, which no block hash covers.
 - **Pruned nodes:** old blocks and state are gone after a while, so audit soon or ask an archive node.
 - **Settlements that have not ended after 50 blocks at the front:** the queue goes on whatever the market does, and an order that crosses can then change the batch for good.
+- **An older gateway.db:** the program refuses it. Finish its requests with the program that wrote it, then begin with an empty `-dir` and a new gateway name. Under the old name the new positions would contradict the old receipts.
 - **Two limits for one request:** the first one that the gateway took is the one that counts.
 - **Very small blocks:** the promise needs blocks of at least 1 MB, with gas for at least twice `-base-gas` and `-order-gas`.
 

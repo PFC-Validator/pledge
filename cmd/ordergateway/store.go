@@ -95,7 +95,8 @@ var (
 	// requests were drained.
 	bucketDrained = []byte("drained")
 	bucketBatches = []byte("batches")
-	// bucketPlaces has the batch and position of each sequenced digest.
+	// bucketPlaces has the batch and position of each sequenced request, by its
+	// signed digest.
 	bucketPlaces = []byte("places")
 )
 
@@ -113,6 +114,9 @@ func seqOf(b []byte) uint64 {
 	}
 	return binary.BigEndian.Uint64(b)
 }
+
+// storeFormat changes with the meaning of what the file has.
+const storeFormat = "2"
 
 // openStore opens a gateway's file. ordering names how requests get their
 // order. It cannot change later, because positions would change their meaning.
@@ -138,6 +142,16 @@ func openStore(path string, signer entry.Signer, chainID, market, ordering strin
 			}
 		}
 		meta := tx.Bucket(bucketMeta)
+		// The first files had no format. A gateway that begins a new file under
+		// its old name would give the old positions to other requests.
+		if was := string(meta.Get([]byte("format"))); was != storeFormat {
+			if meta.Get([]byte("gateway")) != nil {
+				return fmt.Errorf("%s was written by another version of this program: its format is %q and not %q. Finish its requests with the program that wrote it, and keep it. Then start this one with an empty -dir and with a new gateway name in -keys", path, was, storeFormat)
+			}
+			if err := meta.Put([]byte("format"), []byte(storeFormat)); err != nil {
+				return err
+			}
+		}
 		for k, v := range map[string]string{"gateway": signer.Gateway, "chain": chainID, "market": market, "ordering": ordering} {
 			if was := meta.Get([]byte(k)); was == nil {
 				if err := meta.Put([]byte(k), []byte(v)); err != nil {
@@ -422,8 +436,8 @@ func (s *store) stamp() int64 {
 	return now
 }
 
-// signedDigest is what outcomes and what stepped aside are found by. By the
-// intent's ID one order would get what became of another mandate's.
+// signedDigest is what outcomes, places and what stepped aside are found by. By
+// the intent's ID one order would get what became of another mandate's.
 func signedDigest(r entry.Record) []byte { return r.Received.Receipt.SignedDigest }
 
 func (s *store) receipt(r entry.Record) entry.Receipt {
@@ -457,7 +471,7 @@ func (s *store) find(key string) (progress, error) {
 		if r.Queued != nil {
 			st.receipts = append(st.receipts, *r.Queued)
 		}
-		if place := tx.Bucket(bucketPlaces).Get(r.Entry.Digest); place != nil {
+		if place := tx.Bucket(bucketPlaces).Get(signedDigest(r)); place != nil {
 			var b feed.Batch
 			if err := b.Unmarshal(tx.Bucket(bucketBatches).Get(place[:8])); err != nil {
 				return err
@@ -986,7 +1000,7 @@ func (s *store) sequenced(after uint64, limit int) (out []item, err error) {
 	return out, err
 }
 
-// placed reports whether a digest has a certified position.
+// placed reports whether a signed digest has a certified position.
 func (s *store) placed(digest []byte) (has bool, err error) {
 	err = s.db.View(func(tx *bolt.Tx) error {
 		has = tx.Bucket(bucketPlaces).Get(digest) != nil

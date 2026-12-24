@@ -907,7 +907,8 @@ type Receipt struct {
 	Outcome      *Outcome      `protobuf:"bytes,14,opt,name=outcome,proto3" json:"outcome,omitempty"`
 	SteppedAside *SteppedAside `protobuf:"bytes,15,opt,name=stepped_aside,json=steppedAside,proto3" json:"stepped_aside,omitempty"`
 	// signed_digest is the SHA-256 of the bytes that the client's signature is
-	// over. The digest above does not say under which mandate an order is.
+	// over, or of a cancel's whole transaction. The digest above does not say
+	// under which mandate an order is.
 	SignedDigest []byte `protobuf:"bytes,16,opt,name=signed_digest,json=signedDigest,proto3" json:"signed_digest,omitempty"`
 }
 
