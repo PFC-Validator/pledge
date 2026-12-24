@@ -22,7 +22,7 @@ func TestCommandsOfTheAddedModules(t *testing.T) {
 		return found
 	}
 	queries := names("query")
-	for _, module := range keepers.PledgewayStoreKeys {
+	for _, module := range keepers.PledgewayModules {
 		require.True(t, queries[module], module)
 	}
 }

@@ -7,6 +7,7 @@ import (
 	attestationtypes "github.com/terra-money/core/v2/x/attestation/types"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
+	marketdatatypes "github.com/terra-money/core/v2/x/marketdata/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
 	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
@@ -16,8 +17,8 @@ import (
 // pledgewayCommands gives the modules of v2.24 their commands. They bring no
 // command code: the services say what the commands take.
 func pledgewayCommands() map[string]*autocliv1.ModuleOptions {
-	options := make(map[string]*autocliv1.ModuleOptions, len(keepers.PledgewayStoreKeys))
-	for _, name := range keepers.PledgewayStoreKeys {
+	options := make(map[string]*autocliv1.ModuleOptions, len(keepers.PledgewayModules))
+	for _, name := range keepers.PledgewayModules {
 		options[name] = &autocliv1.ModuleOptions{
 			Tx:    &autocliv1.ServiceCommandDescriptor{Service: "pledge." + name + ".v1.Msg"},
 			Query: &autocliv1.ServiceCommandDescriptor{Service: "pledge." + name + ".v1.Query"},
@@ -33,6 +34,9 @@ func pledgewayCommands() map[string]*autocliv1.ModuleOptions {
 	}
 	options[attestationtypes.ModuleName].Query.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
 		RpcMethod: "VerifyAt", FlagOptions: map[string]*autocliv1.FlagOptions{"height": {Name: "at-height"}},
+	}}
+	options[marketdatatypes.ModuleName].Query.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
+		RpcMethod: "AssetByReference", FlagOptions: map[string]*autocliv1.FlagOptions{"chain_id": {Name: "asset-chain-id"}},
 	}}
 	options[policytypes.ModuleName].Tx.RpcCommandOptions = []*autocliv1.RpcCommandOptions{{
 		RpcMethod: "PublishFeed", FlagOptions: map[string]*autocliv1.FlagOptions{"sequence": {Name: "feed-sequence"}},

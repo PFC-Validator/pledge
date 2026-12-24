@@ -34,6 +34,7 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
 	authzkeeper "github.com/cosmos/cosmos-sdk/x/authz/keeper"
+	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	crisiskeeper "github.com/cosmos/cosmos-sdk/x/crisis/keeper"
 	crisistypes "github.com/cosmos/cosmos-sdk/x/crisis/types"
@@ -114,10 +115,16 @@ import (
 	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	dispatchkeeper "github.com/terra-money/core/v2/x/dispatch/keeper"
+	feeskeeper "github.com/terra-money/core/v2/x/fees/keeper"
+	feestypes "github.com/terra-money/core/v2/x/fees/types"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
 	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
+	marketappskeeper "github.com/terra-money/core/v2/x/marketapps/keeper"
+	marketdatakeeper "github.com/terra-money/core/v2/x/marketdata/keeper"
+	marketexecutionkeeper "github.com/terra-money/core/v2/x/marketexecution/keeper"
+	marketprivacykeeper "github.com/terra-money/core/v2/x/marketprivacy/keeper"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
 	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
 	paymentskeeper "github.com/terra-money/core/v2/x/payments/keeper"
@@ -126,7 +133,10 @@ import (
 	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
 	"github.com/terra-money/core/v2/x/routes"
 	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
+	tickerkeeper "github.com/terra-money/core/v2/x/ticker/keeper"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
+	vaultskeeper "github.com/terra-money/core/v2/x/vaults/keeper"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 	voteextkeeper "github.com/terra-money/core/v2/x/voteext/keeper"
 
 	terraappconfig "github.com/terra-money/core/v2/app/config"
@@ -145,6 +155,10 @@ var maccPerms = map[string][]string{
 	// The escrow account only holds deposits. It stays blocked, because coins
 	// sent to it directly would belong to no vault.
 	collateraltypes.ModuleName: nil,
+	// Reserved fees. It stays blocked, for the same reason.
+	feestypes.ModuleName: nil,
+	// It mints and burns the denoms of issuers. It stays blocked.
+	vaultstypes.ModuleName: {authtypes.Minter, authtypes.Burner},
 	// Payments of a job pass through its account within one message.
 	jobstypes.ModuleName:                nil,
 	ibcfeetypes.ModuleName:              nil,
@@ -207,6 +221,13 @@ type TerraAppKeepers struct {
 	FeeShareKeeper        feesharekeeper.Keeper
 	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
 	PolicyKeeper          *policykeeper.Keeper
+	MarketAppsKeeper      *marketappskeeper.Keeper
+	MarketPrivacyKeeper   *marketprivacykeeper.Keeper
+	VaultsKeeper          *vaultskeeper.Keeper
+	MarketExecutionKeeper *marketexecutionkeeper.Keeper
+	FeesKeeper            *feeskeeper.Keeper
+	MarketDataKeeper      *marketdatakeeper.Keeper
+	TickerKeeper          *tickerkeeper.Keeper
 	RoutesKeeper          *routeskeeper.Keeper
 	OperationalRiskKeeper *operationalriskkeeper.Keeper
 	VoteExtKeeper         *voteextkeeper.Keeper
@@ -285,6 +306,16 @@ func NewTerraAppKeepers(
 		appCodec,
 		runtime.NewKVStoreService(keys[banktypes.StoreKey]),
 		keepers.AccountKeeper,
+		keepers.ModuleAccountAddrs(),
+		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
+		logger,
+	)
+	// Before any module copies the bank keeper, so that every copy respects the
+	// funds that x/collateral holds in their owners' accounts.
+	keepers.BankKeeper.BaseKeeper = bankkeeper.NewBaseKeeper(
+		appCodec,
+		runtime.NewKVStoreService(keys[banktypes.StoreKey]),
+		collateralkeeper.HoldAccounts(keepers.AccountKeeper, runtime.NewKVStoreService(keys[collateraltypes.StoreKey])),
 		keepers.ModuleAccountAddrs(),
 		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
 		logger,

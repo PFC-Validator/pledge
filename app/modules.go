@@ -90,12 +90,22 @@ import (
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	"github.com/terra-money/core/v2/x/dispatch"
 	dispatchtypes "github.com/terra-money/core/v2/x/dispatch/types"
+	"github.com/terra-money/core/v2/x/fees"
+	feestypes "github.com/terra-money/core/v2/x/fees/types"
 	"github.com/terra-money/core/v2/x/intents"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
 	"github.com/terra-money/core/v2/x/jobs"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
 	"github.com/terra-money/core/v2/x/listoracle"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
+	"github.com/terra-money/core/v2/x/marketapps"
+	marketappstypes "github.com/terra-money/core/v2/x/marketapps/types"
+	"github.com/terra-money/core/v2/x/marketdata"
+	marketdatatypes "github.com/terra-money/core/v2/x/marketdata/types"
+	"github.com/terra-money/core/v2/x/marketexecution"
+	marketexecutiontypes "github.com/terra-money/core/v2/x/marketexecution/types"
+	"github.com/terra-money/core/v2/x/marketprivacy"
+	marketprivacytypes "github.com/terra-money/core/v2/x/marketprivacy/types"
 	"github.com/terra-money/core/v2/x/obligations"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	"github.com/terra-money/core/v2/x/operationalrisk"
@@ -110,8 +120,12 @@ import (
 	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
 	"github.com/terra-money/core/v2/x/routes"
 	routestypes "github.com/terra-money/core/v2/x/routes/types"
+	"github.com/terra-money/core/v2/x/ticker"
+	tickertypes "github.com/terra-money/core/v2/x/ticker/types"
 	"github.com/terra-money/core/v2/x/topics"
 	topicstypes "github.com/terra-money/core/v2/x/topics/types"
+	"github.com/terra-money/core/v2/x/vaults"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 	"github.com/terra-money/core/v2/x/voteext"
 	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 
@@ -157,6 +171,13 @@ var ModuleBasics = module.NewBasicManager(
 	alliance.AppModuleBasic{},
 	feeshare.AppModuleBasic{},
 	liquidstaking.AppModuleBasic{},
+	fees.AppModuleBasic{},
+	marketdata.AppModuleBasic{},
+	ticker.AppModuleBasic{},
+	vaults.AppModuleBasic{},
+	marketexecution.AppModuleBasic{},
+	marketapps.AppModuleBasic{},
+	marketprivacy.AppModuleBasic{},
 	policy.AppModuleBasic{},
 	randomness.AppModuleBasic{},
 	operationalrisk.AppModuleBasic{},
@@ -215,6 +236,13 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		alliance.NewAppModule(app.appCodec, app.Keepers.AllianceKeeper, app.Keepers.StakingKeeper, app.Keepers.AccountKeeper, app.Keepers.BankKeeper, app.interfaceRegistry, app.GetSubspace(alliancetypes.ModuleName)),
 		feeshare.NewAppModule(app.Keepers.FeeShareKeeper, app.Keepers.AccountKeeper),
 		liquidstaking.NewAppModule(app.Keepers.LiquidStakingKeeper),
+		fees.NewAppModule(app.Keepers.FeesKeeper),
+		marketdata.NewAppModule(app.Keepers.MarketDataKeeper),
+		ticker.NewAppModule(app.Keepers.TickerKeeper),
+		vaults.NewAppModule(app.Keepers.VaultsKeeper),
+		marketexecution.NewAppModule(app.Keepers.MarketExecutionKeeper),
+		marketapps.NewAppModule(app.Keepers.MarketAppsKeeper),
+		marketprivacy.NewAppModule(app.Keepers.MarketPrivacyKeeper),
 		policy.NewAppModule(app.Keepers.PolicyKeeper),
 		randomness.NewAppModule(app.Keepers.RandomnessKeeper),
 		operationalrisk.NewAppModule(app.Keepers.OperationalRiskKeeper),
@@ -272,6 +300,9 @@ var initGenesisOrder = []string{
 	alliancetypes.ModuleName,
 	feesharetypes.ModuleName,
 	liquidstakingtypes.ModuleName,
+	feestypes.ModuleName,
+	marketdatatypes.ModuleName,
+	tickertypes.ModuleName,
 	// The oracles read no other module, and x/policy may ask the lists.
 	voteexttypes.ModuleName,
 	priceoracletypes.ModuleName,
@@ -290,6 +321,12 @@ var initGenesisOrder = []string{
 	paymentstypes.ModuleName,
 	jobstypes.ModuleName,
 	dispatchtypes.ModuleName,
+	// Pools check their custody vaults, and orders their intents and
+	// reservations. The two after them check their markets.
+	vaultstypes.ModuleName,
+	marketexecutiontypes.ModuleName,
+	marketprivacytypes.ModuleName,
+	marketappstypes.ModuleName,
 	// It compares its open packets with x/ibc.
 	routestypes.ModuleName,
 	consensusparamtypes.ModuleName,
@@ -344,6 +381,8 @@ var endBlockerOrder = []string{
 	capabilitytypes.ModuleName,
 	crisistypes.ModuleName,
 	govtypes.ModuleName,
+	// Before staking, so that a tick's delegations count in this block.
+	tickertypes.ModuleName,
 	// Liquid staking must run before x/staking. x/staking computes the
 	// block's validator update in its end block, and a slash is sized from
 	// the power in that update. Stake the module moves or undelegates in a
@@ -385,6 +424,8 @@ var endBlockerOrder = []string{
 	attestationtypes.ModuleName,
 	obligationstypes.ModuleName,
 	topicstypes.ModuleName,
+	// It settles exits, when every price and balance of the block is known.
+	vaultstypes.ModuleName,
 	// It compares balances with its books, so it follows everything that
 	// moves money.
 	routestypes.ModuleName,

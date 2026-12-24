@@ -1,6 +1,7 @@
 package keepers
 
 import (
+	"slices"
 	"strings"
 
 	errorsmod "cosmossdk.io/errors"
@@ -18,12 +19,23 @@ import (
 	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	dispatchkeeper "github.com/terra-money/core/v2/x/dispatch/keeper"
 	dispatchtypes "github.com/terra-money/core/v2/x/dispatch/types"
+	feeskeeper "github.com/terra-money/core/v2/x/fees/keeper"
+	feestypes "github.com/terra-money/core/v2/x/fees/types"
 	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
 	intentstypes "github.com/terra-money/core/v2/x/intents/types"
 	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
 	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
+	liquidstakingkeeper "github.com/terra-money/core/v2/x/liquidstaking/keeper"
 	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
+	marketappskeeper "github.com/terra-money/core/v2/x/marketapps/keeper"
+	marketappstypes "github.com/terra-money/core/v2/x/marketapps/types"
+	marketdatakeeper "github.com/terra-money/core/v2/x/marketdata/keeper"
+	marketdatatypes "github.com/terra-money/core/v2/x/marketdata/types"
+	marketexecutionkeeper "github.com/terra-money/core/v2/x/marketexecution/keeper"
+	marketexecutiontypes "github.com/terra-money/core/v2/x/marketexecution/types"
+	marketprivacykeeper "github.com/terra-money/core/v2/x/marketprivacy/keeper"
+	marketprivacytypes "github.com/terra-money/core/v2/x/marketprivacy/types"
 	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
 	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
@@ -40,23 +52,37 @@ import (
 	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
 	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
 	routestypes "github.com/terra-money/core/v2/x/routes/types"
+	tickerkeeper "github.com/terra-money/core/v2/x/ticker/keeper"
+	tickertypes "github.com/terra-money/core/v2/x/ticker/types"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
 	topicstypes "github.com/terra-money/core/v2/x/topics/types"
+	vaultskeeper "github.com/terra-money/core/v2/x/vaults/keeper"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 	voteextkeeper "github.com/terra-money/core/v2/x/voteext/keeper"
 	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 )
 
-// PledgewayStoreKeys are the stores that upgrade v2.24 adds.
-var PledgewayStoreKeys = []string{
-	policytypes.StoreKey, attestationtypes.StoreKey, intentstypes.StoreKey,
-	collateraltypes.StoreKey, obligationstypes.StoreKey, topicstypes.StoreKey,
-	operationalrisktypes.StoreKey, agentstypes.StoreKey,
-	voteexttypes.StoreKey, priceoracletypes.StoreKey, listoracletypes.StoreKey, randomnesstypes.StoreKey,
-	paymentstypes.StoreKey, jobstypes.StoreKey, routestypes.StoreKey, dispatchtypes.StoreKey,
+// PledgewayModules are the modules that upgrade v2.24 adds.
+var PledgewayModules = []string{
+	policytypes.ModuleName, attestationtypes.ModuleName, intentstypes.ModuleName,
+	collateraltypes.ModuleName, obligationstypes.ModuleName, topicstypes.ModuleName,
+	operationalrisktypes.ModuleName, agentstypes.ModuleName,
+	voteexttypes.ModuleName, priceoracletypes.ModuleName, listoracletypes.ModuleName, randomnesstypes.ModuleName,
+	paymentstypes.ModuleName, jobstypes.ModuleName, routestypes.ModuleName, dispatchtypes.ModuleName,
+	feestypes.ModuleName, marketdatatypes.ModuleName, tickertypes.ModuleName, vaultstypes.ModuleName,
+	marketexecutiontypes.ModuleName, marketprivacytypes.ModuleName, marketappstypes.ModuleName,
 }
 
+// PledgewayStoreKeys are the stores of these modules. No store's name may
+// begin another one, so x/fees, next to x/feeshare, has one of its own.
+var PledgewayStoreKeys = func() []string {
+	keys := slices.Clone(PledgewayModules)
+	keys[slices.Index(keys, feestypes.ModuleName)] = feestypes.StoreKey
+	return keys
+}()
+
 // PledgewayAccounts are the module accounts that upgrade v2.24 adds.
-var PledgewayAccounts = []string{collateraltypes.ModuleName, jobstypes.ModuleName}
+var PledgewayAccounts = []string{collateraltypes.ModuleName, jobstypes.ModuleName, feestypes.ModuleName, vaultstypes.ModuleName}
 
 // setPledgewayKeepers builds the modules of v2.24 and connects them. Which
 // handlers exist decides what a transaction does, so the set may depend only
@@ -94,11 +120,34 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 
 	keepers.PriceOracleKeeper = priceoraclekeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[priceoracletypes.StoreKey]), authority)
+	keepers.MarketDataKeeper = marketdatakeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[marketdatatypes.StoreKey]), keepers.PriceOracleKeeper,
+		map[string]marketdatatypes.RateProvider{
+			"liquidstaking": marketdatakeeper.LiquidStakingRate{Query: liquidstakingkeeper.NewQueryServerImpl(keepers.LiquidStakingKeeper)},
+		}, nil, authority)
+	keepers.FeesKeeper = feeskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[feestypes.StoreKey]), bank, feeskeeper.Distribution{Keeper: &keepers.DistrKeeper}, authority)
+	// The wasm keeper is built later. The pointer finds it then.
+	keepers.TickerKeeper = tickerkeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[tickertypes.StoreKey]), &keepers.WasmKeeper, authority)
 	keepers.ListOracleKeeper = listoraclekeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[listoracletypes.StoreKey]), authority)
 	// A feed that is a list source is answered by the validators' list, and
 	// every other feed by its publisher.
 	keepers.PolicyKeeper.SetWalletFeeds(keepers.ListOracleKeeper.WalletFeeds(keepers.PolicyKeeper.WalletFeeds()))
+	keepers.VaultsKeeper = vaultskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[vaultstypes.StoreKey]), bank, vaultskeeper.CollateralCustody(keepers.CollateralKeeper),
+		keepers.MarketDataKeeper, bank, paying, policykeeper.NewMsgServerImpl(keepers.PolicyKeeper), authority)
+	keepers.MarketPrivacyKeeper = marketprivacykeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[marketprivacytypes.StoreKey]), keepers.IntentsKeeper, authority)
+	keepers.MarketExecutionKeeper = marketexecutionkeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[marketexecutiontypes.StoreKey]), bank, keepers.CollateralKeeper,
+		keepers.IntentsKeeper, keepers.MarketPrivacyKeeper.GuardPolicy(paying), keepers.FeesKeeper.TradeFees(), authority)
+	keepers.MarketPrivacyKeeper.SetExecution(marketprivacykeeper.ExecutionOf(keepers.MarketExecutionKeeper))
+	keepers.MarketAppsKeeper = marketappskeeper.NewKeeper(
+		cdc, runtime.NewKVStoreService(keepers.keys[marketappstypes.StoreKey]), keepers.PolicyKeeper,
+		keepers.OperationalRiskKeeper.For(marketappstypes.ModuleName, 1), keepers.IntentsKeeper,
+		marketappskeeper.MarketsOf(keepers.MarketExecutionKeeper), marketappskeeper.WasmContracts(&keepers.WasmKeeper), authority)
 	keepers.VoteExtKeeper = voteextkeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[voteexttypes.StoreKey]), keepers.StakingKeeper)
 	// Every node must have the same slots, because they decide the state.
@@ -125,6 +174,14 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 		guard(expected.HandlerGuarantee, keepers.CollateralKeeper.GuaranteeHandler()))
 	keepers.IntentsKeeper.RegisterHandler(expected.HandlerSettle,
 		guard(expected.HandlerSettle, keepers.PaymentsKeeper.SettleHandler()))
+	for name, h := range map[string]expected.IntentHandler{
+		expected.HandlerOrder:  keepers.MarketPrivacyKeeper.Guard(keepers.MarketAppsKeeper.Guard(expected.HandlerOrder, keepers.MarketExecutionKeeper.OrderHandler())),
+		expected.HandlerQuote:  keepers.MarketAppsKeeper.Guard(expected.HandlerQuote, keepers.MarketExecutionKeeper.QuoteHandler()),
+		expected.HandlerAccept: keepers.MarketAppsKeeper.Guard(expected.HandlerAccept, keepers.MarketExecutionKeeper.AcceptHandler()),
+	} {
+		keepers.IntentsKeeper.RegisterHandler(name, guard(name, h))
+		keepers.CollateralKeeper.RegisterHandler(name, keepers.MarketExecutionKeeper)
+	}
 
 	keepers.CollateralKeeper.RegisterHandler(expected.HandlerFund, keepers.ObligationsKeeper)
 	keepers.CollateralKeeper.RegisterHandler(expected.HandlerGuarantee, keepers.CollateralKeeper)
@@ -132,6 +189,7 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 	keepers.CollateralKeeper.RegisterHandler(expected.HandlerJobPay, keepers.JobsKeeper)
 
 	keepers.TopicsKeeper.RegisterHandler(expected.HandlerIntentFill, 1, keepers.IntentsKeeper.CommandHandler())
+	keepers.TopicsKeeper.RegisterHandler(expected.HandlerSettleBatch, 1, keepers.MarketExecutionKeeper.CommandHandler())
 	keepers.TopicsKeeper.RegisterHandler(expected.HandlerJobRun, 1, keepers.JobsKeeper.CommandHandler())
 	keepers.TopicsKeeper.RegisterHandler(expected.HandlerDrawResult, 1, keepers.RandomnessKeeper.CommandHandler())
 

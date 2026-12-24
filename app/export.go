@@ -19,6 +19,8 @@ import (
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 
 	"github.com/terra-money/core/v2/app/keepers"
+	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 )
 
 // ExportAppStateAndValidators exports the state of the application for a genesis
@@ -66,10 +68,20 @@ func (app *TerraApp) ExportAppStateAndValidators(
 	}, nil
 }
 
-// hasPledgewayState tells whether any of the modules of v2.24 was used.
+// hasPledgewayState tells whether any of the modules of v2.24 was used. The
+// namespace that x/vaults takes for itself in every genesis does not count.
 func (app *TerraApp) hasPledgewayState(state map[string]json.RawMessage) bool {
 	unused := app.DefaultGenesis()
-	for _, name := range keepers.PledgewayStoreKeys {
+	var names, claimed policytypes.GenesisState
+	app.appCodec.MustUnmarshalJSON(state[policytypes.ModuleName], &names)
+	app.appCodec.MustUnmarshalJSON(unused[policytypes.ModuleName], &claimed)
+	for _, n := range names.Namespaces {
+		if n.Name == vaultstypes.ModuleName && n.Owner == vaultstypes.CustodyAddress().String() {
+			claimed.Namespaces = append(claimed.Namespaces, n)
+		}
+	}
+	unused[policytypes.ModuleName] = app.appCodec.MustMarshalJSON(&claimed)
+	for _, name := range keepers.PledgewayModules {
 		if !bytes.Equal(state[name], unused[name]) {
 			return true
 		}

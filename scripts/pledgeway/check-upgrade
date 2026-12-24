@@ -23,8 +23,9 @@ parser.add_argument("new", type=Path)
 options = parser.parse_args()
 old, new = options.old.resolve(), options.new.resolve()
 here = Path(__file__).resolve().parent
-modules = ["agents", "attestation", "collateral", "dispatch", "intents", "jobs", "listoracle", "obligations",
-           "operationalrisk", "payments", "policy", "priceoracle", "randomness", "routes", "topics", "voteext"]
+modules = ["agents", "attestation", "collateral", "dispatch", "fees", "intents", "jobs", "listoracle", "marketapps",
+           "marketdata", "marketexecution", "marketprivacy", "obligations", "operationalrisk", "payments", "policy",
+           "priceoracle", "randomness", "routes", "ticker", "topics", "vaults", "voteext"]
 governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
 
 

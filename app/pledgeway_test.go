@@ -251,14 +251,14 @@ func pledgewayState(t *testing.T, state json.RawMessage) map[string]json.RawMess
 	var all map[string]json.RawMessage
 	require.NoError(t, json.Unmarshal(state, &all))
 	maps.DeleteFunc(all, func(name string, _ json.RawMessage) bool {
-		for _, key := range keepers.PledgewayStoreKeys {
+		for _, key := range keepers.PledgewayModules {
 			if name == key {
 				return false
 			}
 		}
 		return true
 	})
-	require.Len(t, all, len(keepers.PledgewayStoreKeys))
+	require.Len(t, all, len(keepers.PledgewayModules))
 	return all
 }
 
@@ -333,6 +333,10 @@ func TestZeroHeightExportWithoutPledgewayState(t *testing.T) {
 	exported, err := d.ExportAppStateAndValidators(true, nil, nil)
 	require.NoError(t, err)
 	require.Zero(t, exported.Height)
+	next := openDeskApp(t, deskChain)
+	_, err = next.InitChain(&abci.RequestInitChain{ChainId: deskChain, Time: d.now, InitialHeight: 1,
+		ConsensusParams: &exported.ConsensusParams, AppStateBytes: exported.AppState})
+	require.NoError(t, err)
 }
 
 // The test handler does nothing but count, and a live chain is no place for

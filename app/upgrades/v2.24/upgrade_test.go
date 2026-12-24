@@ -49,6 +49,7 @@ import (
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 	"github.com/terra-money/core/v2/x/voteext/observe"
 	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
 )
@@ -174,7 +175,7 @@ func v223(t *testing.T, squatted bool) (*chain, int64) {
 	ctx := sdk.NewContext(cache, tmproto.Header{
 		ChainID: chainID, Height: c.LastBlockHeight() + 1, Time: start}, false, log.NewNopLogger())
 	versions := ctx.KVStore(keys[upgradetypes.StoreKey])
-	for _, name := range keepers.PledgewayStoreKeys {
+	for _, name := range keepers.PledgewayModules {
 		key := append([]byte{upgradetypes.VersionMapByte}, name...)
 		require.True(t, versions.Has(key), name)
 		versions.Delete(key)
@@ -246,9 +247,13 @@ func checkUpgrade(t *testing.T, squatted bool) {
 	require.Equal(t, c.GetModuleManager().GetVersionMap(), versions)
 
 	defaults := c.DefaultGenesis()
-	state, err := c.GetModuleManager().ExportGenesisForModules(ctx, c.GetAppCodec(), keepers.PledgewayStoreKeys)
+	state, err := c.GetModuleManager().ExportGenesisForModules(ctx, c.GetAppCodec(), keepers.PledgewayModules)
 	require.NoError(t, err)
-	for _, name := range keepers.PledgewayStoreKeys {
+	// The one record: x/vaults takes the namespace of its custody vaults.
+	names := policytypes.DefaultGenesis()
+	names.Namespaces = []policytypes.Namespace{{Name: vaultstypes.ModuleName, Owner: vaultstypes.CustodyAddress().String(), CreatedHeight: height}}
+	defaults[policytypes.ModuleName] = c.GetAppCodec().MustMarshalJSON(names)
+	for _, name := range keepers.PledgewayModules {
 		require.JSONEq(t, string(defaults[name]), string(state[name]), name)
 	}
 
