@@ -41,7 +41,7 @@ func randomRun(t *testing.T, seed int64, steps int) {
 	r := rand.New(rand.NewSource(seed))
 	f := newFixture(t)
 	total := func() int64 {
-		return f.has(vault) + f.has(servicer) + f.has(stranger) + f.has(supplier) + f.has(funder) + f.has(treasury)
+		return f.has(vault) + f.has(servicer) + f.has(stranger) + f.has(supplier) + f.has(funder) + f.has(treasury) + f.has(pool)
 	}
 	supply := total()
 
@@ -49,6 +49,7 @@ func randomRun(t *testing.T, seed int64, steps int) {
 		{{Recipient: funder}},
 		{{Recipient: treasury, Bps: 137}, {Recipient: funder, Fixed: sdkmath.NewInt(61)}, {Recipient: supplier, Bps: 3_333}, {Recipient: funder}},
 		{{Recipient: treasury, Bps: 5_000}, {Recipient: funder, Bps: 4_999}, {Recipient: supplier}},
+		{{Recipient: pool, Bps: 10}, {Recipient: funder}},
 	}
 	var ids []string
 	paidOut := map[string]int64{}
@@ -153,7 +154,7 @@ func randomRun(t *testing.T, seed int64, steps int) {
 			}
 		case 8:
 			name = "transfer"
-			msg := &types.MsgTransfer{Payer: servicer, OperationId: f.next("t"), Beneficiary: pick([]string{funder, funder, supplier, treasury}), Amount: sdk.NewInt64Coin(denom, 1+r.Int63n(500))}
+			msg := &types.MsgTransfer{Payer: servicer, OperationId: f.next("t"), Beneficiary: pick([]string{funder, funder, supplier, treasury, pool}), Amount: sdk.NewInt64Coin(denom, 1+r.Int63n(500))}
 			var tid string
 			send := func(ctx sdk.Context) error {
 				res, err := f.msgs.Transfer(ctx, msg)

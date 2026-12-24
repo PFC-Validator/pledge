@@ -121,7 +121,7 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 		cdc, runtime.NewKVStoreService(keepers.keys[collateraltypes.StoreKey]), bank, paying,
 		keepers.OperationalRiskKeeper.For(collateraltypes.ModuleName, 1), authority)
 	keepers.ObligationsKeeper = obligationskeeper.NewKeeper(
-		cdc, runtime.NewKVStoreService(keepers.keys[obligationstypes.StoreKey]), bank, paying,
+		cdc, runtime.NewKVStoreService(keepers.keys[obligationstypes.StoreKey]), bank, &keepers.DistrKeeper, paying,
 		keepers.AttestationKeeper, keepers.CollateralKeeper, authority)
 	keepers.TopicsKeeper = topicskeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[topicstypes.StoreKey]), keepers.PolicyKeeper, authority)

@@ -5,6 +5,11 @@ import (
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	distrkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
+	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	"github.com/stretchr/testify/require"
 
 	obligations "github.com/terra-money/core/v2/x/obligations/types"
@@ -20,7 +25,7 @@ func feeParams(c *Chain, bps uint32, who string) *obligations.MsgUpdateParams {
 	p := res.Params
 	p.ServicingFeeBps, p.ServicingFeeRecipient = bps, ""
 	if who != "" {
-		p.ServicingFeeRecipient = c.Actor(who).String()
+		p.ServicingFeeRecipient = bAddress(c, who)
 	}
 	return &obligations.MsgUpdateParams{Authority: c.Gov(), Params: p}
 }
@@ -28,7 +33,7 @@ func feeParams(c *Chain, bps uint32, who string) *obligations.MsgUpdateParams {
 // withFee puts the fee in front of the funder's share.
 func withFee(c *Chain, bps uint32, who string) func(*obligations.Terms) {
 	return func(t *obligations.Terms) {
-		t.Waterfall = append([]obligations.Tier{{Recipient: c.Actor(who).String(), Bps: bps, Fixed: sdkmath.ZeroInt(), Label: "servicing"}}, t.Waterfall...)
+		t.Waterfall = append([]obligations.Tier{{Recipient: bAddress(c, who), Bps: bps, Fixed: sdkmath.ZeroInt(), Label: "servicing"}}, t.Waterfall...)
 	}
 }
 
@@ -59,18 +64,18 @@ func feeSettle(r *R1, step string, to ...string) (closed bool) {
 	return closed
 }
 
-// PFC gets 100 of 100,000 and the funder 99,900. The obligation stays open
+// The community pool gets 100 of 100,000 and the funder 99,900. The obligation stays open
 // until both have been paid.
 func TestFee_PaidExactlyAndBeforeClosing(t *testing.T) {
 	c := New(t)
 	r := NewR1(c)
-	c.OK(feeParams(c, feeBps, "pfc"))
+	c.OK(feeParams(c, feeBps, bPool))
 	for name, edit := range map[string]func(*obligations.Terms){
 		"no fee":         nil,
-		"a lower fee":    withFee(c, feeBps-1, "pfc"),
-		"a higher fee":   withFee(c, feeBps+1, "pfc"),
+		"a lower fee":    withFee(c, feeBps-1, bPool),
+		"a higher fee":   withFee(c, feeBps+1, bPool),
 		"another's fee":  withFee(c, feeBps, "servicer"),
-		"the fee second": func(t *obligations.Terms) { withFee(c, feeBps, "pfc")(t); withFee(c, 1, "servicer")(t) },
+		"the fee second": func(t *obligations.Terms) { withFee(c, feeBps, bPool)(t); withFee(c, 1, "servicer")(t) },
 	} {
 		_, err := c.Tx(feeOpenMsg(r, "F", edit))
 		require.ErrorContains(t, err, "servicing fee", name)
@@ -78,13 +83,13 @@ func TestFee_PaidExactlyAndBeforeClosing(t *testing.T) {
 	}
 
 	// The buyer signs the terms with the fee in them.
-	open := feeOpenMsg(r, "F", withFee(c, feeBps, "pfc"))
+	open := feeOpenMsg(r, "F", withFee(c, feeBps, bPool))
 	commitment := Must[obligations.MsgOpenObligationResponse](c, open).Commitment
 	without := Commitment(ChainID, open.Id, r.Terms)
 	require.NotEqual(t, without, commitment)
 	require.Error(t, r.tryApprove(open.Id, r.ApprovalStatement(open.Id, open.Terms, without, "approval-without-fee"), r.BuyerKey))
 
-	n := bFunded(r, "G", "supplier2", Face, Advance, withFee(c, feeBps, "pfc"))
+	n := bFunded(r, "G", "supplier2", Face, Advance, withFee(c, feeBps, bPool))
 	before := bSnap(c)
 	bCollect(r, "c1", bReceipt(r, "b1", Face), bAlloc(n.Obligation, Face))
 	bUnmoved(c, before)
@@ -92,20 +97,56 @@ func TestFee_PaidExactlyAndBeforeClosing(t *testing.T) {
 	require.Equal(t, []int64{100, 99_900}, due)
 
 	toFunder := bTransfer(c, "t1", "funder", 99_900)
-	bRefused(c, bRemitMsg(c, "m0", toFunder, bTierAlloc(n.Obligation, 0, 100)), nil, "the funder's money counted as PFC's fee")
-	require.Empty(t, bRemit(c, "m1", toFunder, bTierAlloc(n.Obligation, 1, 99_900)).Closed, "closed before PFC was paid")
+	bRefused(c, bRemitMsg(c, "m0", toFunder, bTierAlloc(n.Obligation, 0, 100)), nil, "the funder's money counted as the fee")
+	require.Empty(t, bRemit(c, "m1", toFunder, bTierAlloc(n.Obligation, 1, 99_900)).Closed, "closed before the fee was paid")
 	for _, who := range []string{"servicer", "resolver"} {
-		bRefused(c, bClose(c, who, n.Obligation), nil, "closed before PFC was paid")
+		bRefused(c, bClose(c, who, n.Obligation), nil, "closed before the fee was paid")
 	}
-	short := bTransfer(c, "t2", "pfc", 99)
+	short := bTransfer(c, "t2", bPool, 99)
 	require.Empty(t, bRemit(c, "m2", short, bTierAlloc(n.Obligation, 0, 99)).Closed)
-	last := bTransfer(c, "t3", "pfc", 1)
+	last := bTransfer(c, "t3", bPool, 1)
 	require.Equal(t, []string{n.Obligation}, bRemit(c, "m3", last, bTierAlloc(n.Obligation, 0, 1)).Closed)
-	bMoved(c, before, map[string]int64{"servicer": -Face, "funder": 99_900, "pfc": 100})
+	bMoved(c, before, map[string]int64{"servicer": -Face, "funder": 99_900, bPool: 100})
 	require.Equal(t, bClosedState, bOb(c, n.Obligation).State)
 
-	extra := bTransfer(c, "t4", "pfc", 1)
+	extra := bTransfer(c, "t4", bPool, 1)
 	bRefused(c, bRemitMsg(c, "m4", extra, bTierAlloc(n.Obligation, 0, 1)), nil, "the fee was paid twice")
+}
+
+// Only an invoice payment reaches the community pool's account, because only
+// that is credited to the pool. The fee is in the pool after an export, and
+// governance can spend it.
+func TestFee_IsTheCommunityPools(t *testing.T) {
+	c := New(t)
+	r := NewR1(c)
+	params, err := c.Obligations().Params(c.Ctx, &obligations.QueryParamsRequest{})
+	require.NoError(t, err)
+	require.Equal(t, bAddress(c, bPool), params.Params.ServicingFeeRecipient)
+	require.Zero(t, params.Params.ServicingFeeBps)
+	c.OK(feeParams(c, feeBps, bPool))
+
+	n := bFunded(r, "F", "supplier2", Face, Advance, withFee(c, feeBps, bPool))
+	bCollect(n, "c1", bReceipt(n, "b1", Face), bAlloc(n.Obligation, Face))
+	before := bSnap(c)
+	require.True(t, feeSettle(n, "s", bPool, "funder"))
+	bMoved(c, before, map[string]int64{"servicer": -Face, bPool: 100, "funder": 99_900})
+
+	coin := sdk.NewCoins(sdk.NewInt64Coin(Denom, 1))
+	bRefused(c, &banktypes.MsgSend{FromAddress: c.Actor("servicer").String(), ToAddress: bAddress(c, bPool), Amount: coin}, nil, "a plain payment")
+	bRefused(c, feeOpenMsg(r, "S", func(t *obligations.Terms) { t.Supplier = bAddress(c, bPool); withFee(c, feeBps, bPool)(t) }), nil, "the pool as the supplier")
+	for _, account := range []string{"gov", "fee_collector", "bonded_tokens_pool", "fees", "incentives"} {
+		m := bTransferMsg(c, "servicer", "to-"+account, bPool, 1)
+		m.Beneficiary = authtypes.NewModuleAddress(account).String()
+		bRefused(c, m, nil, account)
+	}
+
+	c.Restart()
+	require.Equal(t, before.pooled+100, bPooled(c))
+	text, broken := distrkeeper.ModuleAccountInvariant(c.App.Keepers.DistrKeeper)(c.Ctx)
+	require.False(t, broken, text)
+	after := bSnap(c)
+	c.OK(&distrtypes.MsgCommunityPoolSpend{Authority: c.Gov(), Recipient: c.Actor("grantee").String(), Amount: sdk.NewCoins(sdk.NewInt64Coin(Denom, 100))})
+	bMoved(c, after, map[string]int64{bPool: -100, "grantee": 100})
 }
 
 // The fee is a share of all that was collected so far, rounded down, so it
@@ -114,8 +155,8 @@ func TestFee_DoesNotDependOnTheSplit(t *testing.T) {
 	const face, fee = 123_457, 123
 	c := New(t)
 	r := NewR1(c)
-	c.OK(feeParams(c, feeBps, "pfc"))
-	n := bFunded(r, "F", "supplier2", face, 100_000, withFee(c, feeBps, "pfc"))
+	c.OK(feeParams(c, feeBps, bPool))
+	n := bFunded(r, "F", "supplier2", face, 100_000, withFee(c, feeBps, bPool))
 	var small []int64 // on its own, each of these would carry no fee
 	for left := int64(face); left > 0; left -= 9_999 {
 		small = append(small, min(left, 9_999))
@@ -140,11 +181,11 @@ func TestFee_DoesNotDependOnTheSplit(t *testing.T) {
 					require.Equal(t, []int64{total * feeBps / 10_000, total - total*feeBps/10_000}, due)
 					if each || total == face {
 						require.False(t, closed)
-						closed = feeSettle(n, fmt.Sprint(i), "pfc", "funder")
+						closed = feeSettle(n, fmt.Sprint(i), bPool, "funder")
 					}
 				}
 				require.True(t, closed)
-				bMoved(c, before, map[string]int64{"servicer": -face, "pfc": fee, "funder": face - fee})
+				bMoved(c, before, map[string]int64{"servicer": -face, bPool: fee, "funder": face - fee})
 			})
 		}
 	}
@@ -154,14 +195,14 @@ func TestFee_DoesNotDependOnTheSplit(t *testing.T) {
 func TestFee_Rounding(t *testing.T) {
 	c := New(t)
 	r := NewR1(c)
-	c.OK(feeParams(c, feeBps, "pfc"))
+	c.OK(feeParams(c, feeBps, bPool))
 	for face, fee := range map[int64]int64{1: 0, 999: 0, 1_000: 1, 1_001: 1, 1_999: 1, 2_000: 2, 999_999: 999} {
 		name := fmt.Sprintf("F%d", face)
-		n := bFunded(r, name, "supplier2", face, face, withFee(c, feeBps, "pfc"))
+		n := bFunded(r, name, "supplier2", face, face, withFee(c, feeBps, bPool))
 		before := bSnap(c)
 		bCollect(n, "c-"+name, bReceipt(n, "b-"+name, face), bAlloc(n.Obligation, face))
-		require.True(t, feeSettle(n, name, "pfc", "funder"), name)
-		bMoved(c, before, map[string]int64{"servicer": -face, "pfc": fee, "funder": face - fee})
+		require.True(t, feeSettle(n, name, bPool, "funder"), name)
+		bMoved(c, before, map[string]int64{"servicer": -face, bPool: fee, "funder": face - fee})
 	}
 }
 
@@ -175,16 +216,14 @@ func TestFee_ChangeAffectsOnlyNewInvoices(t *testing.T) {
 	stolen.Authority = c.Actor("mallory").String()
 	bRefused(c, stolen, pledgeway.ErrUnauthorized)
 	bRefused(c, feeParams(c, feeBps, ""), nil, "a fee for nobody")
-	escrow := feeParams(c, feeBps, "pfc")
-	escrow.Params.ServicingFeeRecipient = c.Escrow().String()
-	bRefused(c, escrow, nil, "a fee for the escrow account")
+	bRefused(c, feeParams(c, feeBps, bEscrow), nil, "a fee for the escrow account")
 
-	c.OK(feeParams(c, feeBps, "pfc"))
-	first := bFunded(r, "A", "supplier2", Face, Advance, withFee(c, feeBps, "pfc"))
-	c.OK(feeParams(c, 25, "pfc2"))
-	bRefused(c, feeOpenMsg(r, "B", withFee(c, feeBps, "pfc")), nil, "the old fee on a new invoice")
-	bRefused(c, feeOpenMsg(r, "B", withFee(c, feeBps, "pfc2")), nil, "the old share on a new invoice")
-	second := bFunded(r, "B", "supplier2", Face, Advance, withFee(c, 25, "pfc2"))
+	c.OK(feeParams(c, feeBps, bPool))
+	first := bFunded(r, "A", "supplier2", Face, Advance, withFee(c, feeBps, bPool))
+	c.OK(feeParams(c, 25, "treasurer"))
+	bRefused(c, feeOpenMsg(r, "B", withFee(c, feeBps, bPool)), nil, "the old fee on a new invoice")
+	bRefused(c, feeOpenMsg(r, "B", withFee(c, feeBps, "treasurer")), nil, "the old share on a new invoice")
+	second := bFunded(r, "B", "supplier2", Face, Advance, withFee(c, 25, "treasurer"))
 	c.OK(&obligations.MsgOpenObligation{Signer: c.Actor("servicer").String(), Id: first.Obligation, Terms: first.Terms}) // an exact retry
 	c.Restart()
 	c.OK(feeParams(c, 0, ""))
@@ -195,10 +234,10 @@ func TestFee_ChangeAffectsOnlyNewInvoices(t *testing.T) {
 	for _, i := range []struct {
 		r  *R1
 		to []string
-	}{{r, []string{"funder"}}, {first, []string{"pfc", "funder"}}, {second, []string{"pfc2", "funder"}}, {third, []string{"funder"}}} {
+	}{{r, []string{"funder"}}, {first, []string{bPool, "funder"}}, {second, []string{"treasurer", "funder"}}, {third, []string{"funder"}}} {
 		name := pledgeway.HashHex([]byte(i.r.Obligation))[:8]
 		bCollect(i.r, "c-"+name, bReceipt(i.r, "b-"+name, Face), bAlloc(i.r.Obligation, Face))
 		require.True(t, feeSettle(i.r, name, i.to...), i.r.Obligation)
 	}
-	bMoved(c, before, map[string]int64{"servicer": -4 * Face, "pfc": 100, "pfc2": 250, "funder": 4*Face - 350})
+	bMoved(c, before, map[string]int64{"servicer": -4 * Face, bPool: 100, "treasurer": 250, "funder": 4*Face - 350})
 }

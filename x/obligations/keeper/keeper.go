@@ -31,6 +31,7 @@ type (
 type Keeper struct {
 	authority   string
 	bank        expected.Bank
+	pool        types.CommunityPool
 	policy      expected.Policy
 	attestation expected.Attestation
 	collateral  expected.Collateral
@@ -74,10 +75,10 @@ var (
 
 // NewKeeper wires the keeper.
 func NewKeeper(
-	cdc codec.BinaryCodec, store corestore.KVStoreService, bank expected.Bank, policy expected.Policy,
+	cdc codec.BinaryCodec, store corestore.KVStoreService, bank expected.Bank, pool types.CommunityPool, policy expected.Policy,
 	attestation expected.Attestation, collateral expected.Collateral, authority string,
 ) *Keeper {
-	k := &Keeper{authority: authority, bank: bank, policy: policy, attestation: attestation, collateral: collateral}
+	k := &Keeper{authority: authority, bank: bank, pool: pool, policy: policy, attestation: attestation, collateral: collateral}
 	sb := collections.NewSchemaBuilder(store)
 	pair := collections.PairKeyCodec(collections.StringKey, collections.StringKey)
 	numbered := collections.PairKeyCodec(collections.StringKey, collections.Uint64Key)

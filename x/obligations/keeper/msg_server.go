@@ -129,7 +129,7 @@ func (s msgServer) UpdateParams(goCtx context.Context, msg *types.MsgUpdateParam
 		return nil, err
 	}
 	if msg.Params.ServicingFeeBps > 0 {
-		if err := s.k.checkRecipient(msg.Params.ServicingFeeRecipient); err != nil {
+		if err := s.k.checkBeneficiary(msg.Params.ServicingFeeRecipient); err != nil {
 			return nil, err
 		}
 	}

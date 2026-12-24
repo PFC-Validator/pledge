@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Vote a v2.23 chain up to v2.24, vote in PFC's servicing fee, run the invoice
+"""Vote a v2.23 chain up to v2.24, vote in the servicing fee, run the invoice
 demo and turn the oracles on.
 
   check-upgrade OLD_TERRAD NEW_TERRAD
@@ -28,6 +28,7 @@ modules = ["agents", "attestation", "collateral", "dispatch", "fees", "incentive
            "marketprivacy", "marketrisk", "obligations", "operationalrisk", "payments", "perpetuals", "policy",
            "poolguard", "priceoracle", "randomness", "routes", "ticker", "topics", "vaults", "voteext"]
 governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
+treasury = "terra1jv65s3grqf6v6jl3dp4t6c9t9rk99cd8pm7utl"  # the community pool
 
 
 def run(*argv):
@@ -141,9 +142,9 @@ with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
 
         # The upgrade sets no fee. Governance turns it on, as on the live chain.
         params = obligations_params()
-        assert params["servicing_fee_bps"] == 0 and params["servicing_fee_recipient"] == ""
-        params.update(servicing_fee_bps=10, servicing_fee_recipient=node["accounts"]["pfc"])
-        propose(new, "2", "Pay PFC 0.10% of what is collected on new invoices", [
+        assert params["servicing_fee_bps"] == 0 and params["servicing_fee_recipient"] == treasury
+        params.update(servicing_fee_bps=10)
+        propose(new, "2", "Pay the community treasury 0.10% of what is collected on new invoices", [
             {"@type": "/pledge.obligations.v1.MsgUpdateParams", "authority": governance, "params": params}])
         wait(lambda: obligations_params() == params)
 

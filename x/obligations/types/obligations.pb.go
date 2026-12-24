@@ -1488,7 +1488,9 @@ type Params struct {
 	MaxPageSize    uint32 `protobuf:"varint,5,opt,name=max_page_size,json=maxPageSize,proto3" json:"max_page_size,omitempty"`
 	// servicing_fee_bps is the share of cleared funds that a new obligation's
 	// waterfall must pay servicing_fee_recipient first. Zero turns it off.
-	ServicingFeeBps       uint32 `protobuf:"varint,6,opt,name=servicing_fee_bps,json=servicingFeeBps,proto3" json:"servicing_fee_bps,omitempty"`
+	ServicingFeeBps uint32 `protobuf:"varint,6,opt,name=servicing_fee_bps,json=servicingFeeBps,proto3" json:"servicing_fee_bps,omitempty"`
+	// servicing_fee_recipient is the community pool's account by default. What
+	// is paid to that account is credited to the pool.
 	ServicingFeeRecipient string `protobuf:"bytes,7,opt,name=servicing_fee_recipient,json=servicingFeeRecipient,proto3" json:"servicing_fee_recipient,omitempty"`
 }
 

@@ -175,6 +175,9 @@ func TestTermsValidate(t *testing.T) {
 
 func TestServicingFee(t *testing.T) {
 	p := types.DefaultParams()
+	require.NoError(t, p.Validate())
+	require.Equal(t, types.CommunityPoolAddress().String(), p.ServicingFeeRecipient)
+	require.Zero(t, p.ServicingFeeBps)
 	p.ServicingFeeBps, p.ServicingFeeRecipient = 100, account("treasury")
 	require.NoError(t, p.Validate())
 	terms := goodTerms()

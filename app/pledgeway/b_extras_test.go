@@ -26,21 +26,37 @@ const (
 	bWithdraw = "collateral.withdraw"
 	bReserve  = "collateral.reserve"
 	bEscrow   = "escrow"
+	bPool     = "community pool"
 )
 
 var bMoneyModules = []string{"policy", "intents", "collateral", "obligations"}
 
-// bMoney is every holder's balance of both fixture assets, and the supply.
+// bMoney is every holder's balance of both fixture assets, the supply, and what
+// the community pool's ledger holds of Denom.
 type bMoney struct {
+	pooled  int64
 	holders map[string]int64 // "address denom"
 	supply  map[string]int64
 }
 
-func bHolderKey(c *Chain, who, denom string) string {
-	if who == bEscrow {
-		return c.Escrow().String() + " " + denom
+func bAddress(c *Chain, who string) string {
+	switch who {
+	case bEscrow:
+		return c.Escrow().String()
+	case bPool:
+		return obligations.CommunityPoolAddress().String()
 	}
-	return c.Actor(who).String() + " " + denom
+	return c.Actor(who).String()
+}
+
+func bHolderKey(c *Chain, who, denom string) string { return bAddress(c, who) + " " + denom }
+
+// bPooled is what the community pool's ledger holds of Denom.
+func bPooled(c *Chain) int64 {
+	c.t.Helper()
+	p, err := c.App.Keepers.DistrKeeper.FeePool.Get(c.Ctx)
+	require.NoError(c.t, err)
+	return p.CommunityPool.AmountOf(Denom).TruncateInt64()
 }
 
 // bSnap reads the balance of every account that holds a fixture asset, so
@@ -48,7 +64,7 @@ func bHolderKey(c *Chain, who, denom string) string {
 func bSnap(c *Chain) bMoney {
 	c.t.Helper()
 	bank := banktypes.NewQueryClient(c.QueryHelper)
-	m := bMoney{map[string]int64{}, map[string]int64{}}
+	m := bMoney{bPooled(c), map[string]int64{}, map[string]int64{}}
 	for _, denom := range []string{Denom, Denom2} {
 		owners, err := bank.DenomOwners(c.Ctx, &banktypes.QueryDenomOwnersRequest{Denom: denom, Pagination: &query.PageRequest{Limit: 10_000}})
 		require.NoError(c.t, err)
@@ -82,6 +98,7 @@ func bMoved(c *Chain, before bMoney, deltas map[string]int64) {
 	now := bSnap(c)
 	require.Equal(c.t, want, now.holders, "balances")
 	require.Equal(c.t, before.supply, now.supply, "total supply")
+	require.Equal(c.t, before.pooled+deltas[bPool], now.pooled, "the community pool's ledger")
 }
 
 func bUnmoved(c *Chain, before bMoney) { c.t.Helper(); bMoved(c, before, nil) }
@@ -369,7 +386,7 @@ func bCollect(r *R1, op, receipt string, allocs ...obligations.Allocation) int64
 }
 
 func bTransferMsg(c *Chain, from, op, to string, amount int64) *obligations.MsgTransfer {
-	return &obligations.MsgTransfer{Payer: c.Actor(from).String(), OperationId: op, Beneficiary: c.Actor(to).String(), Amount: sdk.NewInt64Coin(Denom, amount)}
+	return &obligations.MsgTransfer{Payer: c.Actor(from).String(), OperationId: op, Beneficiary: bAddress(c, to), Amount: sdk.NewInt64Coin(Denom, amount)}
 }
 
 func bTransfer(c *Chain, op, to string, amount int64) string {

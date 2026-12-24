@@ -7,9 +7,13 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway"
 )
 
-// DefaultParams returns the starting limits, with no servicing fee.
+// DefaultParams returns the starting limits. The servicing fee is off. Once
+// governance sets a rate, it goes to the community pool.
 func DefaultParams() Params {
-	return Params{MaxWaterfallTiers: 8, MaxAllocations: 500, MaxIdLength: 64, MaxNoteLength: 256, MaxPageSize: 100}
+	return Params{
+		MaxWaterfallTiers: 8, MaxAllocations: 500, MaxIdLength: 64, MaxNoteLength: 256, MaxPageSize: 100,
+		ServicingFeeRecipient: CommunityPoolAddress().String(),
+	}
 }
 
 // Ceilings are the highest limits governance can set. Genesis is checked

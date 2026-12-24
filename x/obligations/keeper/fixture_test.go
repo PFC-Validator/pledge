@@ -46,11 +46,14 @@ var (
 	servicer  = account("servicer")
 	resolver  = account("resolver")
 	treasury  = account("treasury")
+	pool      = types.CommunityPoolAddress().String()
 	stranger  = account("stranger")
 	vault     = account("vault")
 	blocked   = account("blocked")
 	authority = account("authority")
 )
+
+const poolLedger = "the community pool"
 
 var errSend = errors.New("the bank refused")
 
@@ -66,6 +69,7 @@ type world struct {
 	hold         bool
 	disabled     bool
 	onSend       func(sdk.Context)
+	redirect     bool
 }
 
 func (w *world) balance(ctx context.Context, who, denom string) sdkmath.Int {
@@ -83,7 +87,9 @@ func (w *world) GetBalance(ctx context.Context, a sdk.AccAddress, d string) sdk.
 	return w.SpendableCoin(ctx, a, d)
 }
 func (w *world) HasSupply(context.Context, string) bool { return true }
-func (w *world) BlockedAddr(a sdk.AccAddress) bool      { return a.String() == blocked }
+func (w *world) BlockedAddr(a sdk.AccAddress) bool {
+	return a.String() == blocked || a.String() == pool
+}
 func (w *world) IsSendEnabledCoins(context.Context, ...sdk.Coin) error {
 	if w.disabled {
 		return errSend
@@ -110,6 +116,23 @@ func (w *world) SendCoins(ctx context.Context, from, to sdk.AccAddress, amount s
 			hook(sdk.UnwrapSDKContext(ctx))
 		}
 		if err := w.balances.Set(ctx, collections.Join(to.String(), c.Denom), w.balance(ctx, to.String(), c.Denom).Add(c.Amount)); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// FundCommunityPool keeps the pool's ledger beside the balance of its account.
+func (w *world) FundCommunityPool(ctx context.Context, amount sdk.Coins, from sdk.AccAddress) error {
+	to := pool
+	if w.redirect {
+		to = stranger
+	}
+	if err := w.SendCoins(ctx, from, sdk.MustAccAddressFromBech32(to), amount); err != nil {
+		return err
+	}
+	for _, c := range amount {
+		if err := w.balances.Set(ctx, collections.Join(poolLedger, c.Denom), w.balance(ctx, poolLedger, c.Denom).Add(c.Amount)); err != nil {
 			return err
 		}
 	}
@@ -221,7 +244,7 @@ func bareFixture(t testing.TB) *fixture {
 	w.reservations = collections.NewMap(sb, collections.NewPrefix(2), "reservations", collections.StringKey, codec.CollValue[collateral.Reservation](cdc))
 	_, err := sb.Build()
 	require.NoError(t, err)
-	k := keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[types.StoreKey]), w, policies{}, w, w, authority)
+	k := keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[types.StoreKey]), w, w, policies{}, w, w, authority)
 	return &fixture{t: t, ctx: ctx, k: k, msgs: keeper.NewMsgServerImpl(k), query: keeper.NewQueryServerImpl(k), w: w}
 }
 

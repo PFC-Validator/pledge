@@ -40,7 +40,7 @@ func (k *Keeper) transfer(ctx sdk.Context, msg *types.MsgTransfer) (string, erro
 	if err := msg.Amount.Validate(); err != nil {
 		return "", errorsmod.Wrap(sdkerrors.ErrInvalidCoins, err.Error())
 	}
-	if err := k.checkRecipient(msg.Beneficiary); err != nil {
+	if err := k.checkBeneficiary(msg.Beneficiary); err != nil {
 		return "", err
 	}
 	if err := k.bank.IsSendEnabledCoins(ctx, msg.Amount); err != nil {
@@ -66,12 +66,29 @@ func (k *Keeper) transfer(ctx sdk.Context, msg *types.MsgTransfer) (string, erro
 	}); err != nil {
 		return "", err
 	}
-	if err := k.bank.SendCoins(ctx, payer, beneficiary, sdk.NewCoins(msg.Amount)); err != nil {
+	if err := k.pay(ctx, payer, beneficiary, msg.Amount); err != nil {
 		return "", err
 	}
 	emit(ctx, types.EventTransferred, id, msg.OperationId, attribute(types.AttributeRecipient, msg.Beneficiary),
 		attribute(types.AttributeAmount, msg.Amount.Amount.String()), attribute(types.AttributeUnit, msg.Amount.Denom))
 	return id, nil
+}
+
+// pay sends an amount to a beneficiary. The community pool keeps a ledger, so
+// it is paid through x/distribution, which credits it. The credit must be
+// backed, and a send restriction can redirect a transfer without an error.
+func (k *Keeper) pay(ctx sdk.Context, payer, beneficiary sdk.AccAddress, amount sdk.Coin) error {
+	if !beneficiary.Equals(types.CommunityPoolAddress()) {
+		return k.bank.SendCoins(ctx, payer, beneficiary, sdk.NewCoins(amount))
+	}
+	before := k.bank.GetBalance(ctx, beneficiary, amount.Denom).Amount
+	if err := k.pool.FundCommunityPool(ctx, sdk.NewCoins(amount), payer); err != nil {
+		return err
+	}
+	if arrived := k.bank.GetBalance(ctx, beneficiary, amount.Denom).Amount.Sub(before); arrived.LT(amount.Amount) {
+		return errorsmod.Wrapf(sdkerrors.ErrLogic, "the community pool received %s instead of %s", arrived, amount)
+	}
+	return nil
 }
 
 // recordRemittance allocates a transfer to waterfall tiers. A tier is only

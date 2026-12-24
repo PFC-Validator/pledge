@@ -2,10 +2,11 @@
 // scripts/pledgeway/localnet runs, and writes what happened to a JSON file.
 //
 // The buyer owes 100,000 test dollars. The funder advances 95,000 to the
-// supplier once the buyer has approved. When the buyer has paid, PFC receives
-// the servicing fee that the chain asks for, 100 at 10 basis points, and the
-// funder the other 99,900. The demo repeats, duplicates and interrupts the
-// work along the way, and checks that each payment still happens exactly once.
+// supplier once the buyer has approved. When the buyer has paid, the community
+// treasury receives the servicing fee that the chain asks for, 100 at 10 basis
+// points, and the funder the other 99,900. The demo repeats, duplicates and
+// interrupts the work along the way, and checks that each payment still
+// happens exactly once.
 //
 //	scripts/pledgeway/localnet up
 //	go run ./scripts/pledgeway/demo --out evidence.json
@@ -76,7 +77,7 @@ type balances struct {
 	Funder     string `json:"funder"`
 	Supplier   string `json:"supplier"`
 	Collection string `json:"collection"`
-	PFC        string `json:"pfc"`
+	Treasury   string `json:"treasury"`
 	Escrow     string `json:"escrow"`
 }
 

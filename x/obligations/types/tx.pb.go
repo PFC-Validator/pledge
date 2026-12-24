@@ -444,7 +444,8 @@ func (m *MsgRecordCollectionResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgRecordCollectionResponse proto.InternalMessageInfo
 
-// MsgTransfer pays a beneficiary.
+// MsgTransfer pays a beneficiary. A payment to the community pool's account is
+// credited to the pool.
 type MsgTransfer struct {
 	Payer       string     `protobuf:"bytes,1,opt,name=payer,proto3" json:"payer,omitempty"`
 	OperationId string     `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`

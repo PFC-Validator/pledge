@@ -105,6 +105,7 @@ func TestOpen(t *testing.T) {
 		"an unfit servicer":     {supplier, r2, func(t *types.Terms) { t.ServicerIssuer = "ns/buyer" }},
 		"another namespace":     {supplier, "other/R2", func(t *types.Terms) { t.BuyerIssuer, t.ServicerIssuer = "other/buyer", "other/bank" }},
 		"a blocked recipient":   {supplier, r2, func(t *types.Terms) { t.Waterfall[0].Recipient = blocked }},
+		"the pool as supplier":  {funder, r2, func(t *types.Terms) { t.Supplier = pool }},
 		"too many tiers": {supplier, r2, func(t *types.Terms) {
 			for range 8 {
 				t.Waterfall = append([]types.Tier{{Recipient: funder, Bps: 1}}, t.Waterfall...)
@@ -463,6 +464,57 @@ func TestTransferRefusals(t *testing.T) {
 	require.Equal(t, int64(10_000_000), f.has(servicer))
 	require.Empty(t, f.check().Transfers)
 	require.NoError(t, send(good))
+}
+
+// The community pool is a ledger. A payment to its account is credited there
+// once, and is undone whole when the credit would not be backed.
+func TestThePoolIsCredited(t *testing.T) {
+	f := newFixture(t)
+	p := types.DefaultParams()
+	require.Equal(t, pool, p.ServicingFeeRecipient)
+	p.ServicingFeeBps = 10
+	_, err := f.msgs.UpdateParams(f.ctx, &types.MsgUpdateParams{Authority: authority, Params: p})
+	require.NoError(t, err)
+	f.funded(r1, func(t *types.Terms) { t.Waterfall = []types.Tier{{Recipient: pool, Bps: 10}, {Recipient: funder}} })
+	require.NoError(t, f.collect(f.receipt(100_000), to(r1, 100_000)))
+
+	holds := func(amount int64) {
+		t.Helper()
+		require.Equal(t, amount, f.has(pool), "the account")
+		require.Equal(t, amount, f.has(poolLedger), "the ledger")
+	}
+	msg := &types.MsgTransfer{Payer: servicer, OperationId: "fee", Beneficiary: pool, Amount: sdk.NewInt64Coin(denom, 100)}
+	var id string
+	send := func(ctx sdk.Context) error {
+		res, err := f.msgs.Transfer(ctx, msg)
+		if err == nil {
+			id = res.TransferId
+		}
+		return err
+	}
+	f.w.redirect = true
+	require.ErrorContains(t, f.tx(send), "the community pool received 0")
+	f.w.redirect, f.w.disabled = false, true
+	require.ErrorIs(t, f.tx(send), errSend)
+	f.w.disabled = false
+	holds(0)
+	require.Equal(t, int64(10_000_000), f.has(servicer))
+	require.NoError(t, f.tx(send))
+	holds(100)
+	require.NoError(t, f.tx(send), "an exact retry pays once")
+	holds(100)
+
+	_, err = f.remit(f.send(treasury, 100), to(r1, 100))
+	require.Error(t, err, "another account's money is not the pool's")
+	_, err = f.remit(id, to(r1, 100))
+	require.NoError(t, err)
+	rest := to(r1, 99_900)
+	rest.Tier = 1
+	closed, err := f.remit(f.send(funder, 99_900), rest)
+	require.NoError(t, err)
+	require.Equal(t, []string{r1}, closed)
+	holds(100)
+	f.check()
 }
 
 func TestRemittanceBelongsToItsTier(t *testing.T) {

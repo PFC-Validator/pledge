@@ -16,6 +16,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	grpctypes "github.com/cosmos/cosmos-sdk/types/grpc"
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	distribution "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	upgradetypes "github.com/cosmos/cosmos-sdk/x/upgrade/types"
 	"github.com/cosmos/gogoproto/proto"
 	"google.golang.org/grpc/metadata"
@@ -40,6 +41,7 @@ const (
 	buyerBooks  = namespace + "/buyer"
 	bankFeed    = namespace + "/servicer"
 	keyID       = "k1"
+	treasury    = "treasury" // the community pool, which no key controls
 
 	payloadSchema = "message FundPayload { string obligation = 1; string vault = 2; string reservation = 3; " +
 		"string supplier = 4; string denom = 5; string amount = 6; string approval = 7; }"
@@ -140,7 +142,7 @@ func (d *demo) record(ctx context.Context, title, signer, hash string, msg sdk.M
 		into    *string
 	}{
 		{d.address("funder"), &s.Balances.Funder}, {d.address("supplier"), &s.Balances.Supplier},
-		{d.address("collection"), &s.Balances.Collection}, {d.address("pfc"), &s.Balances.PFC},
+		{d.address("collection"), &s.Balances.Collection}, {d.address(treasury), &s.Balances.Treasury},
 		{d.Network.EscrowAccount, &s.Balances.Escrow},
 	} {
 		amount, err := d.balance(at, b.address, d.Denom)
@@ -229,6 +231,7 @@ func (d *demo) describe(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	d.Accounts[treasury] = obligations.CommunityPoolAddress().String()
 	d.Network = networkEvidence{
 		ChainID: d.ChainID, Build: d.Build, GenesisSHA256: d.GenesisSHA256, ModuleVersions: map[string]uint64{},
 		Denom: d.Denom, DenomExponent: d.DenomExponent, GasDenom: d.GasDenom, Accounts: d.Accounts,
@@ -330,7 +333,7 @@ func (d *demo) attest(ctx context.Context, title, account, document string, s at
 
 func (d *demo) approval() string { return d.Terms["approval"] }
 
-// shares reads PFC's servicing fee from the chain's parameters and gives the
+// shares reads the servicing fee from the chain's parameters and gives the
 // funder the rest. Governance may not have set a fee, and then all of it is
 // the funder's.
 func (d *demo) shares(ctx context.Context) error {
@@ -344,8 +347,8 @@ func (d *demo) shares(ctx context.Context) error {
 	if bps == 0 {
 		return nil
 	}
-	if recipient != d.address("pfc") {
-		return fmt.Errorf("the servicing fee goes to %s, which is not the pfc account", recipient)
+	if recipient != d.address(treasury) {
+		return fmt.Errorf("the servicing fee goes to %s, which is not the community treasury", recipient)
 	}
 	d.waterfall = append([]obligations.Tier{{Recipient: recipient, Bps: bps, Fixed: math.ZeroInt(), Label: "servicing"}}, d.waterfall...)
 	return nil
@@ -372,12 +375,12 @@ func (d *demo) approve(ctx context.Context) error {
 		return &obligations.MsgOpenObligation{Signer: d.address("supplier"), Id: invoice, Terms: t}
 	}
 	if len(d.waterfall) > 1 {
-		if err := d.refuse(ctx, "Terms that leave out PFC's servicing fee are refused", "supplier", open(d.waterfall[1:]), "servicing fee"); err != nil {
+		if err := d.refuse(ctx, "Terms that leave out the servicing fee are refused", "supplier", open(d.waterfall[1:]), "servicing fee"); err != nil {
 			return err
 		}
 		lower := slices.Clone(d.waterfall)
 		lower[0].Bps--
-		if err := d.refuse(ctx, "Terms that lower PFC's servicing fee are refused", "supplier", open(lower), "servicing fee"); err != nil {
+		if err := d.refuse(ctx, "Terms that lower the servicing fee are refused", "supplier", open(lower), "servicing fee"); err != nil {
 			return err
 		}
 	}
@@ -713,7 +716,7 @@ func (d *demo) payOut(ctx context.Context, name string, from, to math.Int) (last
 		}
 		who := "the funder"
 		if tier.Bps > 0 {
-			who = "PFC its fee,"
+			who = "the community treasury its fee,"
 		}
 		operation := name + "-" + tier.Label
 		var sent obligations.MsgTransferResponse
@@ -785,7 +788,7 @@ func (d *demo) remit(ctx context.Context) error {
 	for _, party := range []struct {
 		name   string
 		change math.Int
-	}{{"supplier", advance}, {"funder", face.Sub(advance).Sub(fee)}, {"pfc", fee}, {"collection", face.Neg()}} {
+	}{{"supplier", advance}, {"funder", face.Sub(advance).Sub(fee)}, {treasury, fee}, {"collection", face.Neg()}} {
 		old, ok := math.NewIntFromString(start.Accounts[party.name])
 		if !ok {
 			return fmt.Errorf("unreadable balance of %s", party.name)
@@ -793,6 +796,11 @@ func (d *demo) remit(ctx context.Context) error {
 		d.expect("Final balance of the "+party.name, old.Add(party.change), s.Accounts[party.name])
 	}
 	d.expect("Final balance of the escrow account", start.Escrow, s.Escrow)
+	pool, err := distribution.NewQueryClient(d.conn).CommunityPool(atHeight(ctx, s.Height), &distribution.QueryCommunityPoolRequest{})
+	if err != nil {
+		return err
+	}
+	d.expect("The community treasury's own ledger shows the fee", math.LegacyNewDecFromInt(fee), pool.Pool.AmountOf(d.Denom))
 	return nil
 }
 

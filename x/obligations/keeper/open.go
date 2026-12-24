@@ -68,12 +68,11 @@ func (k *Keeper) open(ctx sdk.Context, msg *types.MsgOpenObligation) ([]byte, er
 		return nil, err
 	}
 	// A blocked account could never be paid, so the claim could never close.
-	recipients := []string{terms.Supplier}
-	for _, t := range terms.Waterfall {
-		recipients = append(recipients, t.Recipient)
+	if err := k.checkRecipient(terms.Supplier); err != nil {
+		return nil, err
 	}
-	for _, r := range recipients {
-		if err := k.checkRecipient(r); err != nil {
+	for _, t := range terms.Waterfall {
+		if err := k.checkBeneficiary(t.Recipient); err != nil {
 			return nil, err
 		}
 	}
@@ -115,6 +114,15 @@ func (k *Keeper) checkRecipient(address string) error {
 		return errorsmod.Wrapf(sdkerrors.ErrUnauthorized, "%s cannot receive funds", address)
 	}
 	return nil
+}
+
+// checkBeneficiary checks who a transfer pays. The community pool's account is
+// closed to every other payment, but pay credits the pool.
+func (k *Keeper) checkBeneficiary(address string) error {
+	if address == types.CommunityPoolAddress().String() {
+		return nil
+	}
+	return k.checkRecipient(address)
 }
 
 // evidence returns an attestation that may be relied on now, made by issuer

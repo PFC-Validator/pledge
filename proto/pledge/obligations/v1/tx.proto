@@ -101,7 +101,8 @@ message MsgRecordCollectionResponse {
   ];
 }
 
-// MsgTransfer pays a beneficiary.
+// MsgTransfer pays a beneficiary. A payment to the community pool's account is
+// credited to the pool.
 message MsgTransfer {
   option (cosmos.msg.v1.signer) = "payer";
   option (amino.name) = "obligations/MsgTransfer";

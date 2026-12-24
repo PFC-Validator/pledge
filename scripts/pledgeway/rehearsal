@@ -4,7 +4,7 @@
   rehearsal OLD_TERRAD NEW_TERRAD [--markets | --services] [--out FILE]
 
 Seven validators with unequal power start on v2.23 and vote themselves up to
-v2.24. Votes turn on PFC's servicing fee, the price feed, the wallet list and
+v2.24. Votes turn on the servicing fee, the price feed, the wallet list and
 the randomness key. An invoice, checked payments, a delegate's payments, a
 draw and a paid service call follow. Then test gold trades: a sealed round,
 orders through a gateway that is audited, a treasury, a vault, a perpetual, a
@@ -70,9 +70,9 @@ everyone = {3: "All three", 7: "All seven"}[len(powers)]
 threshold = 5
 schema = "pledge.payments.v1.SettlePayload"  # the one that x402-local requires
 million = 1_000_000
-# Test dollars at genesis. The first ten accounts are those of the demo.
+# Test dollars at genesis. The first nine accounts are those of the demo.
 dollars = dict(buyer=0, funder=95_000, supplier=0, servicer=0, collection=100_000, resolver=0, guardian=0, recovery=0,
-               relay=0, pfc=0, payer=1_000, clean=0, listed=0, delegate=0, service=0, facilitator=0)
+               relay=0, payer=1_000, clean=0, listed=0, delegate=0, service=0, facilitator=0)
 # Test gold at genesis, and the accounts that trade. An ounce is worth 100.
 ounces = dict(operator=100, provider=110, borrower=10, bear=20, swapper=3)
 dollars |= dict(operator=10_100, provider=13_000, borrower=0, bidder=1_000, keeper=0, riskdesk=0, settler=0, strategist=0, treasurer=0,
@@ -605,12 +605,13 @@ class Rehearsal:
     def switch_on(self):
         height = str(self.activation)
         consensus = self.first.get("/cosmos/consensus/v1/params")["params"]
+        self.addresses["community pool"] = self.module("distribution")
         fee = self.first.get("/pledge/obligations/v1/params")["params"]
-        check("The upgrade sets no servicing fee", (fee["servicing_fee_bps"], fee["servicing_fee_recipient"]), (0, ""))
-        fee.update(servicing_fee_bps=10, servicing_fee_recipient=self.addresses["pfc"])
+        check("The upgrade sets no servicing fee", (fee["servicing_fee_bps"], fee["servicing_fee_recipient"]), (0, self.addresses["community pool"]))
+        fee.update(servicing_fee_bps=10)
         lists = self.first.get("/pledge/listoracle/v1/params")["params"] | dict(local_network=network)
         self.govern(
-            ("Pay PFC 0.10% of what is collected on new invoices", [
+            ("Pay the community treasury 0.10% of what is collected on new invoices", [
                 {"@type": "/pledge.obligations.v1.MsgUpdateParams", "authority": governance, "params": fee}]),
             ("Turn vote extensions on", [
                 {"@type": "/cosmos.consensus.v1.MsgUpdateParams", "authority": governance, "block": consensus["block"],
@@ -624,7 +625,7 @@ class Rehearsal:
                     id=wallet_list, version="1", parser="fixture-json/1", networks=[network], stale_after_blocks=30, activation_height=height,
                     verdicts=[dict(category="sanctioned", verdict="VERDICT_BLOCK")], simulated=True, max_read_age_seconds=10)}]),
             ("Register the randomness key", [{"@type": "/pledge.randomness.v1.MsgRegisterEpoch", "authority": governance, "epoch": self.epoch}]))
-        check("The servicing fee is 10 basis points to PFC", self.first.get("/pledge/obligations/v1/params")["params"], fee)
+        check("The servicing fee is 10 basis points to the community treasury", self.first.get("/pledge/obligations/v1/params")["params"], fee)
         self.oracles_agree("All seven report the price and the wallet list")
         evidence["oracles"] = dict(activation_height=self.activation, price=self.price(), wallet_list=self.source())
 
@@ -656,8 +657,9 @@ class Rehearsal:
             raise Failed("the invoice demo failed: " + (demo.stdout + demo.stderr)[-2000:])
         print("       " + demo.stdout.strip().splitlines()[-1])
         check("The invoice demo passes all of its checks", found["passed"])
-        self.owed.update(supplier=95_000 * million, funder=99_900 * million, pfc=100 * million, collection=0)
-        for name in ("supplier", "funder", "pfc", "collection"):
+        self.owed.update(supplier=95_000 * million, funder=99_900 * million, collection=0)
+        self.owed["community pool"] = 100 * million
+        for name in ("supplier", "funder", "community pool", "collection"):
             check(f"{name} has {self.owed[name] // million} test dollars", self.balance(name), self.owed[name])
 
         self.caught_up([self.client])
@@ -1912,6 +1914,8 @@ class Rehearsal:
             rest = {escrow: supply[denom] - sum(owed.values())}
             check(f"Every account has the {denom} that it is owed", actual, {n: a for n, a in (owed | rest).items() if a})
             evidence["balances"][denom] = actual
+            pool = {c["denom"]: Decimal(c["amount"]) for c in state["distribution"]["fee_pool"]["community_pool"]}
+            check(f"The community treasury's ledger has its {denom}", pool.get(denom, 0), owed.get("community pool", 0))
 
     def unused(self, state):
         fresh = self.work / "fresh"

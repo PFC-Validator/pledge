@@ -3,10 +3,13 @@
 package types
 
 import (
+	"context"
 	"math/big"
 
 	"cosmossdk.io/collections"
 	sdkmath "cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 )
 
 const (
@@ -57,6 +60,17 @@ var (
 
 // MaxAmount bounds every amount, so that sums and shares cannot overflow.
 var MaxAmount = sdkmath.NewIntFromBigInt(new(big.Int).Lsh(big.NewInt(1), 128))
+
+// CommunityPool is the part of x/distribution that this module uses. It can add
+// to the pool and take nothing out.
+type CommunityPool interface {
+	FundCommunityPool(ctx context.Context, amount sdk.Coins, sender sdk.AccAddress) error
+}
+
+// CommunityPoolAddress is the account of x/distribution, which backs the
+// community pool. In a waterfall, the servicing fee and MsgTransfer it stands
+// for the pool, and what is paid to it is credited to the pool.
+func CommunityPoolAddress() sdk.AccAddress { return authtypes.NewModuleAddress("distribution") }
 
 // Schemas of the attestations the module relies on.
 const (

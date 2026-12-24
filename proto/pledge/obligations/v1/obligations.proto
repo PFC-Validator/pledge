@@ -378,5 +378,7 @@ message Params {
   // servicing_fee_bps is the share of cleared funds that a new obligation's
   // waterfall must pay servicing_fee_recipient first. Zero turns it off.
   uint32 servicing_fee_bps = 6;
+  // servicing_fee_recipient is the community pool's account by default. What
+  // is paid to that account is credited to the pool.
   string servicing_fee_recipient = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
 }
