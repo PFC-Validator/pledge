@@ -97,6 +97,42 @@ func TestARequestIsForOneVenue(t *testing.T) {
 	require.ErrorContains(t, err, "without a mandate")
 }
 
+// TestLatestIsSigned lets nobody but the signer set, change or move the latest
+// block of a request.
+func TestLatestIsSigned(t *testing.T) {
+	var p, other entry.Request
+	require.NoError(t, p.Unmarshal(place(t, alice, order(t, alice, "n-1", nil))))
+	require.NoError(t, other.Unmarshal(place(t, alice, order(t, alice, "n-2", nil))))
+	q, err := rules.Check(encode(t, &p))
+	require.NoError(t, err)
+	require.Zero(t, q.Latest)
+	terms := entry.LatestTerms{Version: entry.LatestVersion, ChainId: chainID, Market: venue, Digest: q.Digest, Height: 50}
+	limit := func(k *secp256k1.PrivKey, terms entry.LatestTerms) *entry.Latest {
+		b, err := terms.SigningBytes()
+		require.NoError(t, err)
+		return &entry.Latest{Height: terms.Height, Signature: sign(t, k, b)}
+	}
+	p.Latest = limit(alice, terms)
+	limited, err := rules.Check(encode(t, &p))
+	require.NoError(t, err)
+	require.EqualValues(t, 50, limited.Latest)
+	require.Equal(t, q.Digest, limited.Digest)
+
+	other.Latest = p.Latest
+	_, err = rules.Check(encode(t, &other))
+	require.ErrorContains(t, err, "the latest block")
+	p.Latest = &entry.Latest{Height: 51, Signature: p.Latest.Signature}
+	_, err = rules.Check(encode(t, &p))
+	require.ErrorContains(t, err, "the latest block")
+	p.Latest = limit(bob, terms)
+	_, err = rules.Check(encode(t, &p))
+	require.ErrorContains(t, err, "the latest block")
+	terms.Height = 0
+	p.Latest = limit(alice, terms)
+	_, err = rules.Check(encode(t, &p))
+	require.Error(t, err)
+}
+
 func TestADelegateSignsTheMandate(t *testing.T) {
 	doc := order(t, alice, "n", nil)
 	signed, err := agents.DelegatedIntent{MandateId: "mandate-1", Doc: doc}.SigningBytes()

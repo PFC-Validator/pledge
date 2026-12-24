@@ -293,6 +293,16 @@ func (l lying) found(o entry.Outcome) []finding {
 	return l.auditOf([]kept{{Request: l.raw, Receipts: [][]byte{l.first, l.says(l.first, o)}}}, logOf("http://"+l.listen))
 }
 
+// open requires a finding, none that is proof, and an excuse that lists it.
+func (l lying) open(found []finding) {
+	l.Helper()
+	require.NotEmpty(l, found)
+	for _, f := range found {
+		require.False(l, f.Proof, "%v", f)
+	}
+	require.NotEmpty(l, l.excuses)
+}
+
 // proved requires a finding that anyone can check.
 func proved(t *testing.T, found []finding) {
 	t.Helper()
@@ -304,7 +314,7 @@ func proved(t *testing.T, found []finding) {
 	t.Fatalf("nothing is proved: %v", found)
 }
 
-func TestSpoiledRequestIsProved(t *testing.T) {
+func TestSpoiledRequestIsFound(t *testing.T) {
 	one := func(c *localChain) []byte {
 		return c.orders(order{who: alice, side: 1, lots: 1, price: 10, until: c.committed() + 40})[0]
 	}
@@ -341,7 +351,7 @@ func TestSpoiledRequestIsProved(t *testing.T) {
 		bad.Doc.Nonce = "x"
 		hash, tx := l.c.commit(relays[2], submit(l), &bad)
 		require.NotZero(t, tx.code)
-		proved(t, l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx)))
+		l.open(l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx)))
 	})
 	t.Run("sent after its deadline", func(t *testing.T) {
 		l := newLying(t, one)
@@ -352,6 +362,7 @@ func TestSpoiledRequestIsProved(t *testing.T) {
 		require.NotZero(t, tx.code)
 		found := l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx))
 		require.Equal(t, []string{foundDropped}, kinds(found))
+		// The promised blocks were empty.
 		proved(t, found)
 	})
 	t.Run("a wrong reason, height or state", func(t *testing.T) {
@@ -360,20 +371,29 @@ func TestSpoiledRequestIsProved(t *testing.T) {
 		require.Zero(t, tx.code)
 		good := outcomeOf(entry.State_STATE_ACCEPTED, hash, tx)
 		require.Empty(t, l.found(good))
-		for _, change := range []func(*entry.Outcome){
-			func(o *entry.Outcome) { o.State = entry.State_STATE_REFUSED },
-			func(o *entry.Outcome) { o.State = entry.State_STATE_EXPIRED },
-			func(o *entry.Outcome) { o.State = entry.State_STATE_SETTLED },
-			func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_REFUSED, "" },
-			func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_EXPIRED, "" },
-			func(o *entry.Outcome) { o.Height++ },
-			func(o *entry.Outcome) { o.TxHash = ""; o.Height++ },
-			func(o *entry.Outcome) { o.Codespace, o.Code = "pledgeway", 6 },
-			func(o *entry.Outcome) { o.RefusedTxHash = hash },
+		l.c.block()
+		for _, lie := range []struct {
+			change func(*entry.Outcome)
+			proof  bool
+		}{
+			{func(o *entry.Outcome) { o.State = entry.State_STATE_REFUSED }, false},
+			// Its deadline, its kind and the block's bytes contradict these.
+			{func(o *entry.Outcome) { o.State = entry.State_STATE_EXPIRED }, true},
+			{func(o *entry.Outcome) { o.State = entry.State_STATE_SETTLED }, true},
+			{func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_EXPIRED, "" }, true},
+			{func(o *entry.Outcome) { o.Height++ }, true},
+			{func(o *entry.Outcome) { o.State, o.TxHash = entry.State_STATE_REFUSED, "" }, false},
+			{func(o *entry.Outcome) { o.TxHash = ""; o.Height++ }, false},
+			{func(o *entry.Outcome) { o.Codespace, o.Code = "pledgeway", 6 }, false},
+			{func(o *entry.Outcome) { o.RefusedTxHash = hash }, false},
 		} {
 			o := good
-			change(&o)
-			proved(t, l.found(o))
+			lie.change(&o)
+			if found := l.found(o); lie.proof {
+				proved(t, found)
+			} else {
+				l.open(found)
+			}
 		}
 	})
 	t.Run("given up too early", func(t *testing.T) {
@@ -385,11 +405,11 @@ func TestSpoiledRequestIsProved(t *testing.T) {
 		require.NotZero(t, tx.code)
 		found := l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx))
 		require.Equal(t, []string{foundGivenUp}, kinds(found))
-		proved(t, found)
+		l.open(found)
 	})
 }
 
-func TestSpoiledCancelIsProved(t *testing.T) {
+func TestSpoiledCancelIsFound(t *testing.T) {
 	l := newLying(t, func(c *localChain) []byte {
 		return c.cancel(alice, pledgeway.HashHex([]byte("an order")), 0, 1_000_000)
 	})
@@ -398,11 +418,11 @@ func TestSpoiledCancelIsProved(t *testing.T) {
 		proved(t, l.found(outcomeOf(state, other, tx)))
 	}
 	require.NotEmpty(t, l.found(entry.Outcome{State: entry.State_STATE_CANCELLED, Height: tx.height}))
-	proved(t, l.found(entry.Outcome{State: entry.State_STATE_REFUSED, Height: tx.height, Reason: "another transaction used the account's sequence"}))
+	l.open(l.found(entry.Outcome{State: entry.State_STATE_REFUSED, Height: tx.height, Reason: "another transaction used the account's sequence"}))
 	proved(t, l.found(entry.Outcome{State: entry.State_STATE_EXPIRED, Height: tx.height}))
 }
 
-func TestSpoiledQuoteSettlementIsProved(t *testing.T) {
+func TestSpoiledQuoteSettlementIsFound(t *testing.T) {
 	var quote, accept []byte
 	rules := entry.Rules{ChainID: chainID, Market: venue, Quotes: []string{quoteType}, Accepts: []string{takeType}, MaxBytes: 1 << 20}
 	l := newLying(t, func(c *localChain) []byte {
@@ -415,14 +435,14 @@ func TestSpoiledQuoteSettlementIsProved(t *testing.T) {
 	hash, tx := l.c.commit(relays[2], &market.MsgSettleQuote{Executor: relays[2].Addr, QuoteId: digestOf(t, rules, accept), AcceptId: digestOf(t, rules, accept)})
 	require.NotZero(t, tx.code)
 	proved(t, l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx)))
-	proved(t, l.found(entry.Outcome{State: entry.State_STATE_SETTLED, Height: tx.height}))
+	l.open(l.found(entry.Outcome{State: entry.State_STATE_SETTLED, Height: tx.height}))
 	// The same pair before the quote is there is refused for now.
 	hash, tx = l.c.commit(relays[2], &market.MsgSettleQuote{Executor: relays[2].Addr, QuoteId: digestOf(t, rules, quote), AcceptId: digestOf(t, rules, accept)})
 	require.NotZero(t, tx.code)
 	require.Equal(t, []string{foundGivenUp}, kinds(l.found(outcomeOf(entry.State_STATE_REFUSED, hash, tx))))
 }
 
-func TestSpoiledSettlementIsProved(t *testing.T) {
+func TestSpoiledSettlementIsFound(t *testing.T) {
 	for name, spoil := range map[string]func(*topics.MsgEnqueue){
 		"digest": func(m *topics.MsgEnqueue) {
 			b, err := (&market.SettleCommand{Market: venue, Number: 1, Digest: pledgeway.Hash([]byte("x"))}).Marshal()
@@ -451,8 +471,8 @@ func TestSpoiledSettlementIsProved(t *testing.T) {
 			o, _ := commandOutcome(*command)
 			o.TxHash = hash
 			found := l.found(o)
-			require.NotEmpty(t, found)
-			proved(t, found)
+			// Every publisher of the topic could have done it.
+			l.open(found)
 			// Without the transaction it could be another publisher's doing.
 			o.TxHash = ""
 			require.Contains(t, kinds(l.found(o)), foundSwapped)

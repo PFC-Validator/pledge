@@ -9,6 +9,7 @@ import (
 	"log"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
@@ -104,11 +105,24 @@ type pace struct {
 	// retry is the first pause before something is tried again. It doubles
 	// up to maxRetry.
 	retry, maxRetry time.Duration
-	// hold is for how many blocks a settlement can keep the queue waiting.
+	// hold is for how many blocks a settlement can keep the queue waiting when
+	// it is not the market that keeps it. maxHold is the limit for all of them.
 	hold int64
+	// room is the most gas of a block, as far as it is known. A transaction
+	// takes half of it at most, or it could be left out of blocks that have
+	// room by what the receipts promise.
+	room *atomic.Int64
 	// promise is within how many blocks a request with nothing ahead of it is
 	// on the chain.
 	promise int64
+}
+
+// most is the gas that a transaction can have.
+func (p pace) most() uint64 {
+	if p.room != nil && p.room.Load() > 0 {
+		return max(min(p.maxGas, uint64(p.room.Load())/2), p.baseGas+p.orderGas)
+	}
+	return p.maxGas
 }
 
 const (
@@ -126,6 +140,8 @@ const (
 type attempt struct {
 	next time.Time
 	wait time.Duration
+	// claimed means that a settlement had its turn before all others. It has one.
+	claimed bool
 }
 
 func (a *attempt) later(now time.Time, p pace) {
@@ -162,14 +178,17 @@ type drain struct {
 	launched int
 	tries    map[string]*attempt
 	served   map[string]time.Time
-	// held is the settlement at the front, for how many blocks it has held the
-	// queue, and the last block that was looked at. Before the height free none
-	// can hold the queue again.
+	// held is the settlement at the front, since when it has held the queue, for
+	// how many blocks nothing but the settlement was the reason, and the last
+	// block that was looked at. Before the height free none can hold the queue
+	// again. claimed is the last block in which those that stepped aside were
+	// compared with the book.
 	held struct {
-		position    uint64
-		spent, last int64
+		position           uint64
+		since, spent, last int64
 	}
-	free int64
+	free, claimed int64
+	restored      bool
 
 	// open has the cancels up to cursor that are not done, in their order. A
 	// restart reads them again.
@@ -230,6 +249,9 @@ func (d *drain) faster() {
 // more than one transaction under way, so the chain cannot see a later request
 // before an earlier one that it would take.
 func (d *drain) step(ctx context.Context) (progress bool, err error) {
+	if err := d.restore(); err != nil {
+		return false, err
+	}
 	if d.size == 0 {
 		d.size = d.pace.batch
 	}
@@ -246,6 +268,9 @@ func (d *drain) step(ctx context.Context) (progress bool, err error) {
 	head, err := d.node.head(ctx)
 	if err != nil {
 		return false, err
+	}
+	if progress, err := d.claim(ctx, head); err != nil || progress {
+		return progress, err
 	}
 	if d.launched >= asideTurn {
 		if progress, err := d.aside(ctx, head); err != nil || progress {
@@ -290,6 +315,9 @@ func (d *drain) front(ctx context.Context, head clock) (progress bool, err error
 		if !open {
 			if len(send) > 0 {
 				break
+			}
+			if err := d.freed(head.height, i.position); err != nil {
+				return false, err
 			}
 			done = append(done, r)
 			continue
@@ -338,13 +366,20 @@ func (d *drain) sift(ctx context.Context, head clock, me account, send []resolve
 			return nil, 0, err
 		}
 		if command(*only.signed) {
+			over, err := d.over(head, only)
+			if err != nil {
+				return nil, 0, err
+			}
 			// It goes on the topic even when it has to wait there, unless the
 			// queue has waited enough for now.
-			if t.ready || !t.known && head.height >= d.free {
+			if !over && (t.ready || !t.known && head.height >= d.free) {
 				return send, t.need, nil
 			}
 			d.note(*only.signed, t.why)
-			holds, err := d.holds(ctx, head, only)
+			holds := false
+			if !over {
+				holds, err = d.holds(ctx, head, only)
+			}
 			switch {
 			case err != nil:
 				return nil, 0, err
@@ -354,7 +389,10 @@ func (d *drain) sift(ctx context.Context, head clock, me account, send []resolve
 				d.until = d.now().Add(d.pace.retry)
 				return nil, 0, nil
 			}
-			return nil, 0, d.store.stepAside(d.queue, only, passing{why: t.why, recorded: t.known})
+			if err := d.freed(head.height, only.position); err != nil {
+				return nil, 0, err
+			}
+			return nil, 0, d.store.stepAside(d.queue, only, passing{why: cmp.Or(t.why, "it did not end in the time that it can keep the queue"), recorded: t.known})
 		}
 		switch {
 		case t.Message >= 0 && t.Message < len(send):
@@ -364,7 +402,7 @@ func (d *drain) sift(ctx context.Context, head clock, me account, send []resolve
 				return nil, 0, err
 			}
 			send = slices.Delete(slices.Clone(send), t.Message, t.Message+1)
-		case t.need > d.pace.maxGas && len(send) > 1:
+		case t.need > d.pace.most() && len(send) > 1:
 			send = send[:len(send)/2]
 		default:
 			return send, t.need, nil
@@ -393,7 +431,7 @@ func (d *drain) rehearse(ctx context.Context, me account, send []resolved) (t tr
 	if err != nil {
 		return t, err
 	}
-	tx, err := d.node.build(envelope{key: d.key, account: me, gas: d.pace.maxGas, messages: messages})
+	tx, err := d.node.build(envelope{key: d.key, account: me, gas: d.pace.most(), messages: messages})
 	if err != nil {
 		return t, err
 	}
@@ -422,36 +460,109 @@ func (d *drain) rehearse(ctx context.Context, me account, send []resolved) (t tr
 
 // holds reports whether a settlement that cannot end yet keeps the queue
 // waiting. The design wants it to end before later requests go, and one that
-// never ends must not stop everybody. While the book agrees with it and only
-// the market's owner or clock keeps it, it holds the queue, because a later
-// order could spoil it. Otherwise it does so for a number of blocks, and after
-// that the queue is free for as many.
+// never ends must not stop everybody. It holds the queue for a few blocks, and
+// up to maxHold while the book agrees with it and only the market's owner or
+// clock keeps it. After that the queue is free for as long as it was held.
 func (d *drain) holds(ctx context.Context, head clock, only resolved) (bool, error) {
-	if !slices.Contains(d.matchers, only.signed.Signer) {
-		return false, nil
-	}
-	if d.held.position != only.position {
-		d.held.position, d.held.spent, d.held.last = only.position, 0, head.height
-	}
 	passed := head.height - d.held.last
 	d.held.last = head.height
+	if !slices.Contains(d.matchers, only.signed.Signer) || head.height < d.free {
+		return false, nil
+	}
 	waits, err := d.node.waits(ctx, only.signed.Request.Settle.Terms, 0)
 	if err != nil || waits {
 		return waits, err
 	}
 	d.held.spent += passed
-	if head.height >= d.free && d.held.spent < d.pace.hold {
-		return true, nil
-	}
-	d.freed(head.height, only.position)
-	return false, nil
+	return d.held.spent < d.pace.hold, nil
 }
 
-func (d *drain) freed(height int64, position uint64) {
-	if d.held.position == position {
-		d.free = max(d.free, height+d.held.spent)
-		d.held.position = 0
+// over counts the blocks since a settlement came to the front, whatever it and
+// the market were like in them. What the state says after each block need not be
+// true inside it, so only this ends in any case. Without a matcher's name on it
+// a settlement has one try.
+func (d *drain) over(head clock, only resolved) (bool, error) {
+	if d.held.position != only.position {
+		d.held.position, d.held.since, d.held.spent, d.held.last = only.position, head.height, 0, head.height
+		if err := d.store.setMarks(d.queue, map[string]uint64{markHeld: only.position, markSince: uint64(head.height)}); err != nil {
+			return false, err
+		}
 	}
+	most := int64(1)
+	if slices.Contains(d.matchers, only.signed.Signer) {
+		most = maxHold
+	}
+	return head.height-d.held.since >= most, nil
+}
+
+// freed ends the time of a settlement at the front. After a hold the queue is
+// free for as long as it took.
+func (d *drain) freed(height int64, position uint64) error {
+	if d.held.position != position {
+		return nil
+	}
+	// What a transaction takes anyway is no hold.
+	if took := height - d.held.since; took > txBlocks {
+		d.free = max(d.free, height+took)
+	}
+	d.held.position = 0
+	return d.store.setMarks(d.queue, map[string]uint64{markHeld: 0, markFree: uint64(d.free)})
+}
+
+// restore goes on with the hold of an earlier run.
+func (d *drain) restore() error {
+	if d.restored {
+		return nil
+	}
+	position, err := d.store.mark(d.queue, markHeld)
+	since, bad := d.store.mark(d.queue, markSince)
+	free, worse := d.store.mark(d.queue, markFree)
+	if err = errors.Join(err, bad, worse); err != nil {
+		return err
+	}
+	d.held.position, d.held.since, d.held.last, d.free = position, int64(since), int64(since), int64(free)
+	d.restored = true
+	return nil
+}
+
+// claim gives a settlement that stepped aside its turn before all others, as
+// soon as the market can take it and the book still gives its result. The queue
+// went on without it, and it lost nothing but the wait. When the chain does not
+// take it then, it is one of those that stepped aside again.
+func (d *drain) claim(ctx context.Context, head clock) (progress bool, err error) {
+	if len(d.matchers) == 0 || head.height <= d.claimed {
+		return false, nil
+	}
+	d.claimed = head.height
+	all, err := d.store.waiting(d.queue)
+	if err != nil {
+		return false, err
+	}
+	for _, a := range all {
+		q, err := d.read(a.Body)
+		if err != nil {
+			return false, fmt.Errorf("position %d changed: %w", a.Position, err)
+		}
+		if !command(q) || !slices.Contains(d.matchers, q.Signer) {
+			continue
+		}
+		agrees, open, err := d.node.batch(ctx, q.Request.Settle.Terms, 0)
+		if err != nil {
+			return false, err
+		}
+		if t := d.tries[string(a.Digest)]; !agrees || !open || t != nil && t.claimed {
+			continue
+		}
+		// This does not count as the turn of the others that stepped aside.
+		launched := d.launched
+		progress, err := d.attend(ctx, head, resolved{position: a.Position, body: a.Body, signed: &q}, a.OnRecord)
+		d.launched = launched
+		if t := d.tries[string(a.Digest)]; progress && t != nil {
+			t.claimed = true
+		}
+		return progress, err
+	}
+	return false, nil
 }
 
 // aside gives a turn to what stepped aside. The chain's first refusal is put on
@@ -490,45 +601,55 @@ func (d *drain) aside(ctx context.Context, head clock) (progress bool, err error
 		return cmp.Compare(a.position, b.position)
 	})
 	for _, r := range due[:min(len(due), asideTries)] {
-		key := string(r.signed.Digest)
-		if d.tries[key] == nil {
-			d.tries[key] = new(attempt)
+		progress, err := d.attend(ctx, head, r, recorded[r.position])
+		if err != nil || progress || !d.tries[string(r.signed.Digest)].next.After(d.now()) {
+			return progress, err
 		}
-		d.served[r.signed.Signer] = d.now()
-		now, open, err := d.look(ctx, head, item{r.position, r.body})
-		if err != nil {
-			return false, err
-		}
-		if !open {
-			delete(d.tries, key)
-			d.note(*r.signed, "")
-			return true, d.store.resolve(d.queue, []resolved{now}, 0, false)
-		}
-		me, err := d.node.account(ctx, addressOf(d.key))
-		if err != nil {
-			return false, err
-		}
-		send := []resolved{r}
-		t, err := d.rehearse(ctx, me, send)
-		if err != nil {
-			return false, err
-		}
-		d.note(*r.signed, t.why)
-		d.tries[key].later(d.now(), d.pace)
-		// What the topic has is on record there. A trial that fails without
-		// blaming the message is about the relay.
-		if !t.silent && (t.Refused != "" && (t.Message < 0 || recorded[r.position]) || t.known && !t.ready) {
-			continue
-		}
-		launched, err := d.launch(ctx, head, me, send, t.need, true)
-		if launched {
-			d.launched = 0
-		} else {
-			d.tries[key].next = time.Time{}
-		}
-		return launched, err
 	}
 	return false, nil
+}
+
+// attend decides one that stepped aside, or sends it when that can change
+// something. Without a transaction left for this block it has its turn again at
+// once.
+func (d *drain) attend(ctx context.Context, head clock, r resolved, recorded bool) (progress bool, err error) {
+	key := string(r.signed.Digest)
+	if d.tries[key] == nil {
+		d.tries[key] = new(attempt)
+	}
+	d.served[r.signed.Signer] = d.now()
+	now, open, err := d.look(ctx, head, item{r.position, r.body})
+	if err != nil {
+		return false, err
+	}
+	if !open {
+		delete(d.tries, key)
+		d.note(*r.signed, "")
+		return true, d.store.resolve(d.queue, []resolved{now}, 0, false)
+	}
+	me, err := d.node.account(ctx, addressOf(d.key))
+	if err != nil {
+		return false, err
+	}
+	send := []resolved{r}
+	t, err := d.rehearse(ctx, me, send)
+	if err != nil {
+		return false, err
+	}
+	d.note(*r.signed, t.why)
+	d.tries[key].later(d.now(), d.pace)
+	// What the topic has is on record there. A trial that fails without
+	// blaming the message is about the relay.
+	if !t.silent && (t.Refused != "" && (t.Message < 0 || recorded) || t.known && !t.ready) {
+		return false, nil
+	}
+	launched, err := d.launch(ctx, head, me, send, t.need, true)
+	if launched {
+		d.launched = 0
+	} else {
+		d.tries[key].next = time.Time{}
+	}
+	return launched, err
 }
 
 // look decides a request without sending anything, or finds it open. Only
@@ -591,7 +712,7 @@ func (d *drain) look(ctx context.Context, head clock, i item) (r resolved, open 
 
 // command reports whether a request is for a settlement through the topic.
 func command(q entry.Signed) bool {
-	return q.Kind == entry.KindSettle && q.Request.Settle.Terms.AcceptId == ""
+	return q.Request.Settle != nil && q.Request.Settle.Terms.AcceptId == ""
 }
 
 func commandOutcome(c topics.Command) (o entry.Outcome, closed bool) {
@@ -677,7 +798,7 @@ func (d *drain) launch(ctx context.Context, head clock, me account, send []resol
 	if !d.budget.take(head.height, false) {
 		return false, nil
 	}
-	gas := min(d.pace.maxGas, max(d.gas, need, d.pace.baseGas+uint64(len(send))*d.pace.orderGas))
+	gas := min(d.pace.most(), max(d.gas, need, d.pace.baseGas+uint64(len(send))*d.pace.orderGas))
 	f := entry.Flight{
 		AccountSequence: me.sequence, TimeoutHeight: max(head.height, me.height) + d.pace.timeout,
 		First: send[0].position, Last: send[len(send)-1].position, Aside: aside,
@@ -762,7 +883,9 @@ func (d *drain) land(ctx context.Context, f *entry.Flight) (bool, error) {
 		if o.TxHash == "" {
 			o.TxHash = hashOf(f.Tx)
 		}
-		d.freed(r.height, f.First)
+		if err := d.freed(r.height, f.First); err != nil {
+			return false, err
+		}
 		sent[0].outcome = o
 	} else {
 		for i := range sent {
@@ -836,12 +959,12 @@ func (d *drain) failed(f *entry.Flight, sent []resolved, r result) error {
 	index := admission.MessageOf(r.log)
 	switch {
 	case r.is(sdkerrors.ErrOutOfGas):
-		if d.gas >= d.pace.maxGas && len(sent) == 1 {
+		if d.gas >= d.pace.most() && len(sent) == 1 {
 			d.gas = 0
 			return d.store.stepAside(d.queue, only, passing{why: "it needs more gas than a transaction can have", landed: true})
 		}
 		d.size = max(1, len(sent)/2)
-		d.gas = min(d.pace.maxGas, max(d.gas, d.pace.baseGas+uint64(len(sent))*d.pace.orderGas)*2)
+		d.gas = min(d.pace.most(), max(d.gas, d.pace.baseGas+uint64(len(sent))*d.pace.orderGas)*2)
 		return d.store.setFlight(d.queue, nil)
 	case index < 0:
 		d.slower()

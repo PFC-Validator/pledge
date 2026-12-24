@@ -9,12 +9,32 @@ import "pledge/marketfeed/v1/marketfeed.proto";
 option go_package = "github.com/terra-money/core/v2/cmd/ordergateway/entry";
 
 // Request is what a client hands to a gateway or to a sequencing replica.
-// Exactly one field is set. Everything that decides about funds is inside what
-// the signer signed.
+// Exactly one of the first three fields is set. Everything that decides about
+// funds is inside what the signer signed.
 message Request {
   Place place = 1;
   Settle settle = 2;
   Cancel cancel = 3;
+  // latest is missing when the signer takes any promise that the gateway makes.
+  Latest latest = 4;
+}
+
+// Latest is the last block in which the signer wants the chain to first have
+// the request. A gateway that cannot promise it has to refuse the request.
+message Latest {
+  int64 height = 1;
+  // signature is over the LatestTerms, with the key that signed the request.
+  bytes signature = 2;
+}
+
+// LatestTerms is signed under "pledge.ordergateway.v1.LatestTerms".
+message LatestTerms {
+  uint32 version = 1;
+  string chain_id = 2;
+  string market = 3;
+  // digest is that of the request, as in a LogEntry.
+  bytes digest = 4;
+  int64 height = 5;
 }
 
 // Place is a signed order, quote or acceptance. The chain checks the same
@@ -139,12 +159,23 @@ message Promise {
   // height is the last block that the gateway had seen.
   int64 height = 1;
   // by_height is the last block in which the request can first appear, taken or
-  // refused. Blocks that are more than half full do not count, nor do those in
-  // which an earlier settlement keeps the queue waiting.
+  // refused. Only blocks that are more than half full come on top.
   int64 by_height = 2;
-  // hold_blocks is for how many blocks one settlement can do that. Blocks in
-  // which the market is paused or waits for its next batch come on top.
+  // hold_blocks is how many of these blocks are there because earlier
+  // settlements can keep the queue waiting. It is zero when none can.
   int64 hold_blocks = 3;
+  // latest repeats the block that the signer set, or is zero.
+  int64 latest = 4;
+  // settlements are those that were waiting in the queue, the oldest first and
+  // at most 32.
+  repeated Waiting settlements = 5 [(gogoproto.nullable) = false];
+}
+
+// Waiting is a settlement of a batch that can keep others waiting.
+message Waiting {
+  string matcher = 1;
+  // digest is that of the request, and the ID of its command on the topic.
+  bytes digest = 2;
 }
 
 // Received means that the request is on the gateway's own disk.

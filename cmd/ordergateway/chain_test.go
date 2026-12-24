@@ -126,9 +126,11 @@ type localChain struct {
 	lost, unanswered float64
 	// lag is how many blocks the index is behind.
 	lag int64
+	// flickers pauses the market inside every block, which no state shows.
+	flickers bool
 	// down refuses every call, and blind only simulations.
 	down, blind bool
-	// limits are the consensus parameters of a block.
+	// limits are the consensus parameters of the next block.
 	limits cmtproto.BlockParams
 }
 
@@ -139,8 +141,18 @@ type paramService struct {
 	c *localChain
 }
 
-func (s paramService) Params(context.Context, *consensustypes.QueryParamsRequest) (*consensustypes.QueryParamsResponse, error) {
-	return &consensustypes.QueryParamsResponse{Params: &cmtproto.ConsensusParams{Block: &s.c.limits}}, nil
+// Params answers with the limits that the state after a block sets for the next
+// one.
+func (s paramService) Params(ctx context.Context, _ *consensustypes.QueryParamsRequest) (*consensustypes.QueryParamsResponse, error) {
+	s.c.mu.Lock()
+	defer s.c.mu.Unlock()
+	limits := s.c.limits
+	for _, b := range s.c.blocks {
+		if b.height == sdk.UnwrapSDKContext(ctx).BlockHeight()+1 {
+			limits = b.limits
+		}
+	}
+	return &consensustypes.QueryParamsResponse{Params: &cmtproto.ConsensusParams{Block: &limits}}, nil
 }
 
 type balanceService struct {
@@ -159,6 +171,7 @@ type made struct {
 	raw    [][]byte
 	txs    []*txtypes.Tx
 	codes  []uint32
+	limits cmtproto.BlockParams
 }
 
 func newChain(t testing.TB) *localChain {
@@ -200,6 +213,7 @@ func newChain(t testing.TB) *localChain {
 	intents.RegisterQueryServer(c.app.GRPCQueryRouter(), intentskeeper.NewQueryServerImpl(c.intents))
 	market.RegisterQueryServer(c.app.GRPCQueryRouter(), marketkeeper.NewQueryServerImpl(c.market))
 	topics.RegisterQueryServer(c.app.GRPCQueryRouter(), topicskeeper.NewQueryServerImpl(c.topics))
+	collateral.RegisterQueryServer(c.app.GRPCQueryRouter(), collateralkeeper.NewQueryServerImpl(c.funds))
 	authtypes.RegisterQueryServer(c.app.GRPCQueryRouter(), authkeeper.NewQueryServer(c.auth))
 	consensustypes.RegisterQueryServer(c.app.GRPCQueryRouter(), &paramService{c: c})
 	banktypes.RegisterQueryServer(c.app.GRPCQueryRouter(), &balanceService{c: c})
@@ -215,9 +229,13 @@ func newChain(t testing.TB) *localChain {
 			f(ctx)
 		}
 		c.setup = nil
+		c.shut(ctx, true)
 		return sdk.BeginBlock{}, nil
 	})
-	c.app.SetEndBlocker(func(ctx sdk.Context) (sdk.EndBlock, error) { return sdk.EndBlock{}, c.topics.EndBlocker(ctx) })
+	c.app.SetEndBlocker(func(ctx sdk.Context) (sdk.EndBlock, error) {
+		c.shut(ctx, false)
+		return sdk.EndBlock{}, c.topics.EndBlocker(ctx)
+	})
 	require.NoError(t, c.app.LoadLatestVersion())
 	_, err = c.app.InitChain(&abci.RequestInitChain{ChainId: chainID, Time: c.time, InitialHeight: 1})
 	require.NoError(t, err)
@@ -225,6 +243,12 @@ func newChain(t testing.TB) *localChain {
 	c.block()
 	c.serve()
 	return c
+}
+
+func (c *localChain) shut(ctx sdk.Context, on bool) {
+	if c.flickers {
+		require.NoError(c, c.market.PauseMarket(ctx, &market.MsgPauseMarket{Owner: desk.Addr, Market: venue, Paused: on}))
+	}
 }
 
 func (c *localChain) genesis(ctx sdk.Context) {
@@ -304,7 +328,7 @@ func (c *localChain) block() {
 		}
 	}
 	c.pool = rest
-	b := made{height: c.height, unix: c.time, raw: txs}
+	b := made{height: c.height, unix: c.time, raw: txs, limits: c.limits}
 	for i, raw := range txs {
 		decoded, err := c.config.TxDecoder()(raw)
 		require.NoError(c, err)

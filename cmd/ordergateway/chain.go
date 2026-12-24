@@ -15,6 +15,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	cryptotypes "github.com/cosmos/cosmos-sdk/crypto/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
@@ -28,6 +29,7 @@ import (
 	"google.golang.org/grpc/status"
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
+	collateral "github.com/terra-money/core/v2/x/collateral/types"
 	intents "github.com/terra-money/core/v2/x/intents/types"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
@@ -43,7 +45,8 @@ type node struct {
 	intents  intents.QueryClient
 	market   market.QueryClient
 	topics   topics.QueryClient
-	// bank and params are for an audit.
+	// funds, bank and params are for an audit.
+	funds  collateral.QueryClient
 	bank   banktypes.QueryClient
 	params consensustypes.QueryClient
 }
@@ -58,7 +61,7 @@ func newNode(conn grpc.ClientConnInterface, chainID string) *node {
 	return &node{
 		chainID: chainID, blocks: cmtservice.NewServiceClient(conn), accounts: authtypes.NewQueryClient(conn), txs: txtypes.NewServiceClient(conn),
 		intents: intents.NewQueryClient(conn), market: market.NewQueryClient(conn), topics: topics.NewQueryClient(conn),
-		bank: banktypes.NewQueryClient(conn), params: consensustypes.NewQueryClient(conn),
+		funds: collateral.NewQueryClient(conn), bank: banktypes.NewQueryClient(conn), params: consensustypes.NewQueryClient(conn),
 	}
 }
 
@@ -102,7 +105,15 @@ type block struct {
 }
 
 func (b *block) has(hash string) bool {
-	return slices.ContainsFunc(b.txs, func(tx []byte) bool { return strings.EqualFold(hash, hashOf(tx)) })
+	return b.raw(hash) != nil
+}
+
+// raw returns a transaction of the block by its hash, or nil.
+func (b *block) raw(hash string) []byte {
+	if i := slices.IndexFunc(b.txs, func(tx []byte) bool { return strings.EqualFold(hash, hashOf(tx)) }); i >= 0 {
+		return b.txs[i]
+	}
+	return nil
 }
 
 func (n *node) block(ctx context.Context, height int64) (*block, error) {
@@ -116,20 +127,54 @@ func (n *node) block(ctx context.Context, height int64) (*block, error) {
 	return &block{clock{height, res.SdkBlock.Header.Time.Unix()}, res.SdkBlock.Data.Txs}, nil
 }
 
-// contents are the messages and the gas limit of a transaction. A message that
-// this program does not know is nil. A block can also have data that is no
-// transaction.
-func contents(tx []byte) (messages []sdk.Msg, gas uint64) {
+// room is the most that a block can have. Zero is no limit.
+type room struct{ bytes, gas int64 }
+
+// room returns the limits that the state after a block sets for the next one.
+// Zero is the latest state.
+func (n *node) room(ctx context.Context, height int64) (room, error) {
+	var header metadata.MD
+	res, err := n.params.Params(at(ctx, height), &consensustypes.QueryParamsRequest{}, grpc.Header(&header))
+	if err != nil {
+		return room{}, err
+	}
+	if res.Params == nil || res.Params.Block == nil {
+		return room{}, errors.New("the node does not say how large a block can be")
+	}
+	if seen, err := heightOf(header); err != nil || height > 0 && seen != height {
+		return room{}, fmt.Errorf("the node answers for height %d and not %d", seen, height)
+	}
+	return room{max(res.Params.Block.MaxBytes, 0), max(res.Params.Block.MaxGas, 0)}, nil
+}
+
+// content is what a transaction says for itself. A message that this program
+// does not know is nil.
+type content struct {
+	messages []sdk.Msg
+	gas      uint64
+	// sender pays for it. It is empty when the transaction does not show a key.
+	sender string
+}
+
+// contents reads a transaction. A block can also have data that is none.
+func contents(tx []byte) (c content) {
 	var raw txtypes.TxRaw
 	var body txtypes.TxBody
 	var auth txtypes.AuthInfo
 	if raw.Unmarshal(tx) != nil || body.Unmarshal(raw.BodyBytes) != nil || auth.Unmarshal(raw.AuthInfoBytes) != nil {
-		return nil, 0
+		return c
 	}
+	c.messages = unpack(body.Messages)
 	if auth.Fee != nil {
-		gas = auth.Fee.GasLimit
+		c.gas, c.sender = auth.Fee.GasLimit, auth.Fee.Payer
 	}
-	return unpack(body.Messages), gas
+	if c.sender == "" && len(auth.SignerInfos) > 0 {
+		var key cryptotypes.PubKey
+		if entry.Codec.InterfaceRegistry().UnpackAny(auth.SignerInfos[0].PublicKey, &key) == nil && key != nil {
+			c.sender = sdk.AccAddress(key.Address()).String()
+		}
+	}
+	return c
 }
 
 func unpack(anys []*codectypes.Any) (out []sdk.Msg) {
@@ -288,6 +333,61 @@ func (n *node) command(ctx context.Context, topic, id string) (*topics.Command, 
 	return nil, height, err
 }
 
+// entered is the block in which a topic got an entry, or zero when the topic no
+// longer has it.
+func (n *node) entered(ctx context.Context, topic string, sequence uint64) (int64, error) {
+	res, err := n.topics.Entries(ctx, &topics.QueryEntriesRequest{Topic: topic, After: sequence - 1, Limit: 1})
+	if err != nil || res.Gap || len(res.Entries) == 0 || res.Entries[0].Sequence != sequence {
+		return 0, err
+	}
+	return res.Entries[0].Height, nil
+}
+
+// takes says why the state after a block would refuse an order without a
+// mandate, or nothing. It reads what others can change: the market, its fee and
+// the reservation. An honest gateway signs a reason for anything else.
+func (n *node) takes(ctx context.Context, o market.OrderPayload, height int64) (why string, err error) {
+	ctx = at(ctx, height)
+	same := func(h metadata.MD) error {
+		if seen, err := heightOf(h); err != nil || seen != height {
+			return fmt.Errorf("the node answers for height %d and not %d", seen, height)
+		}
+		return nil
+	}
+	var one, two, three metadata.MD
+	m, err := n.market.Market(ctx, &market.QueryMarketRequest{Id: o.Market}, grpc.Header(&one))
+	if err == nil {
+		err = same(one)
+	}
+	if err != nil {
+		return "", err
+	}
+	f, err := n.market.Fee(ctx, &market.QueryFeeRequest{Market: o.Market}, grpc.Header(&two))
+	if err == nil {
+		err = same(two)
+	}
+	if err != nil {
+		return "", err
+	}
+	r, err := n.funds.Reservation(ctx, &collateral.QueryReservationRequest{Id: o.Reservation}, grpc.Header(&three))
+	if err == nil {
+		err = same(three)
+	}
+	switch {
+	case err != nil:
+		return "", err
+	case m.Market.Paused:
+		return "the market was paused", nil
+	case o.Lots < m.Market.MinLots:
+		return "the market took larger orders only", nil
+	case o.Fee != f.Fee:
+		return "the market had another fee", nil
+	case !r.Reservation.IsActive():
+		return "the order's funds were not set aside", nil
+	}
+	return "", nil
+}
+
 // trade returns the height at which an acceptance was settled with a quote, or
 // zero.
 func (n *node) trade(ctx context.Context, quote, accept string) (settled, height int64, err error) {
@@ -305,6 +405,33 @@ func (n *node) trade(ctx context.Context, quote, accept string) (settled, height
 	}
 	height, err = heightOf(header)
 	return 0, height, err
+}
+
+// has reports whether the chain had a request after a block, with the answer of
+// exactly that height.
+func (n *node) has(ctx context.Context, topic string, q entry.Signed, height int64) (has bool, err error) {
+	ctx = at(ctx, height)
+	var came, seen int64
+	switch {
+	case q.Kind == entry.KindCancel:
+		var who account
+		who, err = n.account(ctx, q.Signer)
+		has, seen = who.sequence > q.Sequence, who.height
+	case command(q):
+		var c *topics.Command
+		c, seen, err = n.command(ctx, topic, q.DigestHex())
+		has = c != nil
+	case q.Kind == entry.KindSettle:
+		came, seen, err = n.trade(ctx, q.Request.Settle.Terms.QuoteId, q.Request.Settle.Terms.AcceptId)
+		has = came > 0
+	default:
+		came, seen, err = n.opened(ctx, q.DigestHex())
+		has = came > 0
+	}
+	if err == nil && (!has || q.Kind == entry.KindCancel) && seen != height {
+		err = fmt.Errorf("the node answers for height %d and not %d", seen, height)
+	}
+	return has, err
 }
 
 // at asks for the state after a block and not the latest. Zero is the latest.

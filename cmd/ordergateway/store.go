@@ -73,6 +73,11 @@ type store struct {
 	// only, so that it takes no room from others. The disk has the truth, and
 	// this is rebuilt from it.
 	pending map[entry.Queue]weight
+	// waits has the settlements among them that can keep others waiting.
+	waits map[entry.Queue][]entry.Waiting
+	// claims counts the settlements that stepped aside. Each has its turn
+	// before all others once the market takes it.
+	claims  map[entry.Queue]int
 	signers map[string]int
 	aside   map[string]int
 	// unrecorded counts what stepped aside and is not on the chain in any way.
@@ -118,7 +123,7 @@ func openStore(path string, signer entry.Signer, chainID, market, ordering strin
 	}
 	// Concurrent requests share a sync.
 	db.MaxBatchDelay = 2 * time.Millisecond
-	s := &store{db: db, signer: signer, scope: chainID, market: market, now: time.Now, pending: map[entry.Queue]weight{}, signers: map[string]int{}, aside: map[string]int{}, unrecorded: map[entry.Queue]int{}}
+	s := &store{db: db, signer: signer, scope: chainID, market: market, now: time.Now, pending: map[entry.Queue]weight{}, waits: map[entry.Queue][]entry.Waiting{}, signers: map[string]int{}, aside: map[string]int{}, claims: map[entry.Queue]int{}, unrecorded: map[entry.Queue]int{}}
 	err = db.Update(func(tx *bolt.Tx) error {
 		for _, b := range [][]byte{bucketMeta, bucketIndex, bucketOutcomes, bucketDrained, bucketBatches, bucketPlaces} {
 			if _, err := tx.CreateBucketIfNotExists(b); err != nil {
@@ -170,15 +175,16 @@ func (s *store) count() error {
 					return nil
 				}
 				s.signers[signerKey(q, r.Signer)]++
-				if tx.Bucket(bucketAside(q)).Get(r.Entry.Digest) != nil {
-					s.aside[signerKey(q, r.Signer)]++
-					return nil
-				}
 				var body entry.Request
 				if err := body.Unmarshal(r.Request); err != nil {
 					return err
 				}
-				s.pending[q] = s.pending[q].plus(weigh(body), 1)
+				signed := entry.Signed{Request: body, Queue: q, Signer: r.Signer, Digest: r.Entry.Digest}
+				if tx.Bucket(bucketAside(q)).Get(r.Entry.Digest) != nil {
+					s.asideOf(signed, 1)
+					return nil
+				}
+				s.enter(signed)
 				return nil
 			}); err != nil {
 				return err
@@ -246,16 +252,21 @@ func (s *store) admit(raw []byte, q entry.Signed, l limits) (r entry.Record, exi
 		}
 		r = entry.Record{Request: raw, Signer: q.Signer, RequestId: q.ID, Entry: entry.LogEntry{
 			Gateway: s.signer.Gateway, ChainId: s.scope, Market: s.market, Queue: q.Queue, Sequence: n, Digest: q.Digest,
-			UnixMs: s.now().UnixMilli(), Previous: previous,
+			Previous: previous,
 		}}
+		// The receipt is stored with the request, so that a retry gets the
+		// same one even after a change of keys.
+		promise, err := s.promise(q)
+		if err != nil {
+			return err
+		}
+		r.Entry.UnixMs = s.stamp()
 		hash, err := r.Entry.Hash()
 		if err != nil {
 			return err
 		}
-		// The receipt is stored with the request, so that a retry gets the
-		// same one even after a change of keys.
 		receipt := s.receipt(r)
-		receipt.UnixMs, receipt.Received = r.Entry.UnixMs, &entry.Received{Entry: hash, Promise: s.promise(q)}
+		receipt.UnixMs, receipt.Received = r.Entry.UnixMs, &entry.Received{Entry: hash, Promise: promise}
 		if r.Received, err = s.signer.Receipt(receipt); err != nil {
 			return err
 		}
@@ -283,20 +294,58 @@ func (s *store) take(q entry.Signed, l limits) (release func(), full error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	full = s.full(q, l)
-	s.pending[q.Queue] = s.pending[q.Queue].plus(weigh(q.Request), 1)
+	s.enter(q)
 	s.signers[signerKey(q.Queue, q.Signer)]++
 	return func() { s.settled(q, false) }, full
 }
 
-// promise says by when a request that take has counted is on the chain.
-func (s *store) promise(q entry.Signed) *entry.Promise {
-	if s.terms == nil {
-		return nil
+// enter and leave count a request that waits in a queue. The caller has the
+// lock.
+func (s *store) enter(q entry.Signed) {
+	s.pending[q.Queue] = s.pending[q.Queue].plus(weigh(q.Request), 1)
+	if command(q) {
+		s.waits[q.Queue] = append(s.waits[q.Queue], entry.Waiting{Matcher: q.Signer, Digest: q.Digest})
 	}
+}
+
+func (s *store) leave(q entry.Signed) {
+	s.pending[q.Queue] = s.pending[q.Queue].plus(weigh(q.Request), -1)
+	if command(q) {
+		// A repeated request is counted twice for a moment, and its first copy
+		// has the place.
+		has := s.waits[q.Queue]
+		for i := len(has) - 1; i >= 0; i-- {
+			if bytes.Equal(has[i].Digest, q.Digest) {
+				s.waits[q.Queue] = slices.Delete(has, i, i+1)
+				return
+			}
+		}
+	}
+}
+
+// asideOf counts one that stepped aside, or no longer waits there.
+func (s *store) asideOf(q entry.Signed, n int) {
+	who := signerKey(q.Queue, q.Signer)
+	if s.aside[who] += n; s.aside[who] <= 0 {
+		delete(s.aside, who)
+	}
+	if command(q) {
+		s.claims[q.Queue] += n
+	}
+}
+
+// ahead lists the settlements that wait in a queue, but not the request's own.
+func (s *store) ahead(q entry.Queue, digest []byte) []entry.Waiting {
+	return slices.DeleteFunc(slices.Clone(s.waits[q]), func(w entry.Waiting) bool { return bytes.Equal(w.Digest, digest) })
+}
+
+// promise says by when a request that take has counted is on the chain, or why
+// the gateway does not take it.
+func (s *store) promise(q entry.Signed) (*entry.Promise, error) {
 	s.mu.Lock()
-	ahead := s.pending[q.Queue].plus(weigh(q.Request), -1)
+	ahead, waiting := s.pending[q.Queue].plus(weigh(q.Request), -1).plus(weight{requests: 1, alone: 1}, s.claims[q.Queue]), s.ahead(q.Queue, q.Digest)
 	s.mu.Unlock()
-	return s.terms.received(q.Queue, ahead)
+	return s.terms.accept(q, ahead, waiting)
 }
 
 // room says why there is no room for a request, or nothing.
@@ -327,9 +376,9 @@ func (s *store) settled(q entry.Signed, aside bool) {
 	defer s.mu.Unlock()
 	who := signerKey(q.Queue, q.Signer)
 	if aside {
-		less(s.aside, who)
+		s.asideOf(q, -1)
 	} else {
-		s.pending[q.Queue] = s.pending[q.Queue].plus(weigh(q.Request), -1)
+		s.leave(q)
 	}
 	less(s.signers, who)
 }
@@ -364,6 +413,17 @@ func put(b *bolt.Bucket, key []byte, m pledgeway.Marshaler) error {
 		return err
 	}
 	return b.Put(key, v)
+}
+
+// stamp is the time that the gateway signs, in milliseconds. It is never before
+// the last block that the gateway has seen, or a clock that is slow would make
+// its promises start in the future. So it is read after the promise.
+func (s *store) stamp() int64 {
+	now := s.now().UnixMilli()
+	if s.terms != nil {
+		now = max(now, s.terms.clock().unix*1000)
+	}
+	return now
 }
 
 func (s *store) receipt(r entry.Record) entry.Receipt {
@@ -452,7 +512,7 @@ func (s *store) records(q entry.Queue, after uint64, limit int) (out []entry.Rec
 
 // head signs the length of a queue.
 func (s *store) head(q entry.Queue) (entry.SignedHead, error) {
-	h := entry.Head{ChainId: s.scope, Market: s.market, Queue: q, UnixMs: s.now().UnixMilli()}
+	h := entry.Head{ChainId: s.scope, Market: s.market, Queue: q, UnixMs: s.stamp()}
 	if err := s.db.View(func(tx *bolt.Tx) error {
 		k, v := tx.Bucket(bucketLog(q)).Cursor().Last()
 		if k == nil {
@@ -482,10 +542,13 @@ func (s *store) setQueued(q entry.Queue, sequence uint64, at entry.Queued) error
 		}
 		if r.Queued == nil {
 			if s.terms != nil {
-				at.Promise = s.terms.queued(q, uint64(at.Offset)+1-min(uint64(at.Offset)+1, seqOf(tx.Bucket(bucketDrain(q)).Get([]byte(markPosition)))))
+				s.mu.Lock()
+				waiting, claims := s.ahead(q, r.Entry.Digest), uint64(s.claims[q])
+				s.mu.Unlock()
+				at.Promise = s.terms.queued(q, claims+uint64(at.Offset)+1-min(uint64(at.Offset)+1, seqOf(tx.Bucket(bucketDrain(q)).Get([]byte(markPosition)))), waiting)
 			}
 			receipt := s.receipt(r)
-			receipt.UnixMs, receipt.Queued = s.now().UnixMilli(), &at
+			receipt.UnixMs, receipt.Queued = s.stamp(), &at
 			signed, err := s.signer.Receipt(receipt)
 			if err != nil {
 				return err
@@ -509,7 +572,18 @@ func (s *store) mark(q entry.Queue, name string) (n uint64, err error) {
 }
 
 func (s *store) setMark(q entry.Queue, name string, n uint64) error {
-	return s.db.Update(func(tx *bolt.Tx) error { return tx.Bucket(bucketDrain(q)).Put([]byte(name), seqKey(n)) })
+	return s.setMarks(q, map[string]uint64{name: n})
+}
+
+func (s *store) setMarks(q entry.Queue, marks map[string]uint64) error {
+	return s.db.Update(func(tx *bolt.Tx) error {
+		for name, n := range marks {
+			if err := tx.Bucket(bucketDrain(q)).Put([]byte(name), seqKey(n)); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
 }
 
 const (
@@ -517,7 +591,14 @@ const (
 	// What stepped aside is done as far as the queue goes.
 	markPosition = "position"
 	markPaused   = "paused"
-	keyFlight    = "flight"
+	// markHeld is the settlement that keeps the queue waiting, markSince the
+	// block from which on, and markFree the one before which none can do it
+	// again. A restart must not begin a new count, because others were promised
+	// a block.
+	markHeld  = "held"
+	markSince = "since"
+	markFree  = "free"
+	keyFlight = "flight"
 )
 
 // flight returns the transaction that may be on its way.
@@ -624,24 +705,25 @@ func (s *store) stepAside(q entry.Queue, r resolved, p passing) error {
 	defer s.mu.Unlock()
 	s.unrecorded[q] += unrecorded
 	if added && own {
-		s.pending[q] = s.pending[q].plus(weigh(r.signed.Request), -1)
-		s.aside[signerKey(q, r.signed.Signer)]++
+		s.leave(*r.signed)
+		s.asideOf(*r.signed, 1)
 	}
 	return nil
 }
 
 func (s *store) asideReceipt(r entry.Record, why string, recorded bool) (*entry.SignedReceipt, error) {
 	receipt := s.receipt(r)
-	receipt.UnixMs, receipt.SteppedAside = s.now().UnixMilli(), &entry.SteppedAside{Reason: why}
+	receipt.SteppedAside = &entry.SteppedAside{Reason: why}
 	if s.terms != nil {
 		s.mu.Lock()
-		before := s.unrecorded[r.Entry.Queue]
+		before := s.unrecorded[r.Entry.Queue] + s.claims[r.Entry.Queue]
 		s.mu.Unlock()
 		receipt.SteppedAside.Height, receipt.SteppedAside.ByHeight = s.terms.aside(before)
 		if recorded {
 			receipt.SteppedAside.ByHeight = 0
 		}
 	}
+	receipt.UnixMs = s.stamp()
 	signed, err := s.signer.Receipt(receipt)
 	return &signed, err
 }
@@ -735,7 +817,7 @@ func (s *store) resolve(q entry.Queue, done []resolved, position uint64, landed 
 	s.mu.Unlock()
 	for _, f := range free {
 		s.settled(f.signed, f.aside)
-		s.committed.add(time.Duration(s.now().UnixMilli()-f.since) * time.Millisecond)
+		s.committed.add(time.Duration(s.stamp()-f.since) * time.Millisecond)
 	}
 	return nil
 }
@@ -773,7 +855,7 @@ func (s *store) friends(know func(string)) error {
 // resolution stores the outcome of a request of this gateway with its receipt.
 func (s *store) resolution(tx *bolt.Tx, r entry.Record, o entry.Outcome, aside *entry.SignedReceipt) error {
 	receipt := s.receipt(r)
-	receipt.UnixMs, receipt.Outcome = s.now().UnixMilli(), &o
+	receipt.UnixMs, receipt.Outcome = s.stamp(), &o
 	signed, err := s.signer.Receipt(receipt)
 	if err != nil {
 		return err

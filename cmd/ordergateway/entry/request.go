@@ -73,6 +73,10 @@ type Signed struct {
 	Sequence uint64
 	// Order is the order a cancel is about.
 	Order string
+	// Latest is the last block that the signer accepts, or zero.
+	Latest int64
+
+	key []byte
 }
 
 // Key is what a request is found by. A signer uses each key for one request.
@@ -91,15 +95,50 @@ func (r Rules) Check(raw []byte) (Signed, error) {
 	if err := pledgeway.DecodeCanonical(raw, &q); err != nil {
 		return Signed{}, err
 	}
+	var s Signed
+	var err error
 	switch {
 	case q.Place != nil && q.Settle == nil && q.Cancel == nil:
-		return r.place(q)
+		s, err = r.place(q)
 	case q.Settle != nil && q.Place == nil && q.Cancel == nil:
-		return r.settle(q)
+		s, err = r.settle(q)
 	case q.Cancel != nil && q.Place == nil && q.Settle == nil:
-		return r.cancel(q)
+		s, err = r.cancel(q)
+	default:
+		return Signed{}, errors.New("a request has exactly one of place, settle and cancel")
 	}
-	return Signed{}, errors.New("a request has exactly one of place, settle and cancel")
+	if err != nil || q.Latest == nil {
+		return s, err
+	}
+	return r.latest(s)
+}
+
+// LatestVersion is the version of LatestTerms, and LatestDomain is what they
+// are signed under.
+const (
+	LatestVersion = 1
+	LatestDomain  = "pledge.ordergateway.v1.LatestTerms"
+)
+
+// SigningBytes is what a client signs to limit what a gateway can promise.
+func (t LatestTerms) SigningBytes() ([]byte, error) {
+	return pledgeway.SigningBytes(LatestDomain, &t)
+}
+
+func (r Rules) latest(s Signed) (Signed, error) {
+	l := s.Request.Latest
+	if l.Height <= 0 {
+		return Signed{}, errors.New("the latest block needs a height")
+	}
+	signed, err := LatestTerms{Version: LatestVersion, ChainId: r.ChainID, Market: r.Market, Digest: s.Digest, Height: l.Height}.SigningBytes()
+	if err != nil {
+		return Signed{}, err
+	}
+	if _, err := signer(s.key, signed, l.Signature); err != nil {
+		return Signed{}, fmt.Errorf("the latest block: %w", err)
+	}
+	s.Latest = l.Height
+	return s, nil
 }
 
 func (r Rules) scope(chainID, market string) error {
@@ -155,7 +194,7 @@ func (r Rules) place(q Request) (Signed, error) {
 		return Signed{}, fmt.Errorf("%s signed for %s without a mandate", who, p.Doc.Principal)
 	}
 	digest, err := hex.DecodeString(id)
-	return Signed{Request: q, Queue: queue, Kind: KindPlace, Signer: who, ID: p.Doc.Nonce, Digest: digest, Deadline: p.Doc.Deadline}, err
+	return Signed{Request: q, Queue: queue, Kind: KindPlace, Signer: who, ID: p.Doc.Nonce, Digest: digest, Deadline: p.Doc.Deadline, key: p.PublicKey}, err
 }
 
 // terms reads the payload of an intent. A quote and an acceptance name no
@@ -233,7 +272,7 @@ func (r Rules) settle(q Request) (Signed, error) {
 	if !allowed {
 		return Signed{}, fmt.Errorf("%s is not a matcher of this venue", who)
 	}
-	return Signed{Request: q, Queue: queue, Kind: KindSettle, Signer: who, ID: t.Id, Digest: pledgeway.Hash(signed), Deadline: t.Deadline}, nil
+	return Signed{Request: q, Queue: queue, Kind: KindSettle, Signer: who, ID: t.Id, Digest: pledgeway.Hash(signed), Deadline: t.Deadline, key: q.Settle.PublicKey}, nil
 }
 
 func (r Rules) cancel(q Request) (Signed, error) {
@@ -289,7 +328,7 @@ func (r Rules) cancel(q Request) (Signed, error) {
 	digest := pledgeway.Hash(q.Cancel.Tx)
 	return Signed{
 		Request: q, Queue: Queue_QUEUE_CANCEL, Kind: KindCancel, Signer: who, ID: hex.EncodeToString(digest), Digest: digest,
-		Deadline: pledgeway.Deadline{Height: int64(body.TimeoutHeight)}, Sequence: info.Sequence, Order: m.OrderId,
+		Deadline: pledgeway.Deadline{Height: int64(body.TimeoutHeight)}, Sequence: info.Sequence, Order: m.OrderId, key: key.Key,
 	}, nil
 }
 

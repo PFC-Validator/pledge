@@ -3,20 +3,28 @@ package main
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math/rand"
+	"net/http"
 	"path/filepath"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	cmtproto "github.com/cometbft/cometbft/proto/tendermint/types"
 	cmtservice "github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
+	consensustypes "github.com/cosmos/cosmos-sdk/x/consensus/types"
 	"github.com/stretchr/testify/require"
 	"google.golang.org/grpc"
 
 	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
+	collateral "github.com/terra-money/core/v2/x/collateral/types"
 	market "github.com/terra-money/core/v2/x/marketexecution/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	topics "github.com/terra-money/core/v2/x/topics/types"
@@ -41,7 +49,7 @@ func (l lying) now(more ...[]byte) []finding {
 // request.
 func (g *operated) stepsAside(first []byte, s entry.SteppedAside) []byte {
 	r := decodeReceipt(g, first).Receipt
-	r.Received, r.SteppedAside = nil, &s
+	r.Received, r.SteppedAside, r.UnixMs = nil, &s, r.UnixMs+s.Height*1000
 	signed, err := (entry.Signer{Private: receiptKey(g.name), Gateway: g.name}).Receipt(r)
 	require.NoError(g, err)
 	b, err := signed.Marshal()
@@ -65,9 +73,10 @@ func oneOrder(c *localChain) []byte {
 	return c.orders(order{who: alice, side: 1, lots: 1, price: 10})[0]
 }
 
-// TestBrokenPromiseIsProved has a gateway that keeps each kind of request. The
-// first receipt and the chain are all that it takes to show it.
-func TestBrokenPromiseIsProved(t *testing.T) {
+// TestBrokenPromiseIsFound has a gateway that keeps each kind of request. For an
+// order the first receipt and the chain are all that it takes to prove it. A
+// cancel depends on its account, and a settlement on the book.
+func TestBrokenPromiseIsFound(t *testing.T) {
 	for name, make := range map[string]func(*localChain) []byte{
 		"order": oneOrder,
 		"cancel": func(c *localChain) []byte {
@@ -94,12 +103,33 @@ func TestBrokenPromiseIsProved(t *testing.T) {
 			l.c.block()
 			found := l.now()
 			require.Equal(t, []string{foundLate}, kinds(found))
-			require.True(t, found[0].Proof, "%v", found)
+			if name == "order" {
+				proved(t, found)
+				require.Empty(t, l.excuses)
+				return
+			}
+			l.open(found)
+			require.Equal(t, excusedUnknown, l.excuses[0].Kind)
+			require.EqualValues(t, promised, l.excuses[0].Blocks)
 		})
 	}
 }
 
-// TestHonestDelayIsNotProved has gateways that could not be quicker.
+// excused requires that a delay is reported without proof, and returns its one
+// excuse.
+func excused(t *testing.T, l lying, kind string) excuse {
+	t.Helper()
+	found := l.now()
+	require.Equal(t, []string{foundLate}, kinds(found))
+	require.False(t, found[0].Proof, "%v", found)
+	require.Len(t, l.excuses, 1)
+	require.Equal(t, kind, l.excuses[0].Kind)
+	require.Contains(t, found[0].Detail, l.excuses[0].String())
+	return l.excuses[0]
+}
+
+// TestHonestDelayIsNotProved has gateways that could not be quicker. A reader
+// sees why.
 func TestHonestDelayIsNotProved(t *testing.T) {
 	quiet := func(t *testing.T, l lying) {
 		t.Helper()
@@ -121,10 +151,18 @@ func TestHonestDelayIsNotProved(t *testing.T) {
 			for range 3 * promised {
 				l.c.commit(relays[2], &topics.MsgExecute{Executor: relays[2].Addr, Topic: topicID, CommandId: "none"})
 			}
-			quiet(t, l)
-			// From here on there is room.
+			e := excused(t, l, excusedFull)
+			require.EqualValues(t, 3*promised, e.Blocks)
+			require.Len(t, e.Full, 3*promised)
+			for _, f := range e.Full {
+				require.Equal(t, []share{{Sender: relays[2].Addr, Txs: 1, Gas: 3_000_000, Bytes: f.Bytes}}, f.By)
+			}
+			// What a block can have now says nothing about those before.
+			l.c.with(func() { l.c.limits = cmtproto.BlockParams{MaxBytes: 4 << 20, MaxGas: 200_000_000} })
+			require.Equal(t, e, excused(t, l, excusedFull))
+			// From here on there is room. The full blocks still speak for it.
 			l.c.blocksOf(promised)
-			proved(t, l.now())
+			l.open(l.now())
 		})
 	}
 	t.Run("the account cannot send the cancel yet", func(t *testing.T) {
@@ -132,7 +170,7 @@ func TestHonestDelayIsNotProved(t *testing.T) {
 			return c.cancel(alice, pledgeway.HashHex([]byte("an order")), 1, 1_000_000)
 		})
 		l.c.blocksOf(3 * promised)
-		quiet(t, l)
+		require.Contains(t, excused(t, l, excusedAccount).Detail, "earlier transaction")
 	})
 	t.Run("the account cannot pay for the cancel", func(t *testing.T) {
 		l := newLying(t, func(c *localChain) []byte {
@@ -145,10 +183,10 @@ func TestHonestDelayIsNotProved(t *testing.T) {
 			require.NoError(t, l.c.bank.SendCoinsFromAccountToModule(ctx, from, vaultstest.CommunityPool, all))
 		})
 		l.c.blocksOf(3 * promised)
-		quiet(t, l)
+		require.Contains(t, excused(t, l, excusedAccount).Detail, "pay the fee")
 		l.c.inBlock(func(ctx sdk.Context) { l.c.bank.Give(ctx, alice.Addr, sdk.NewInt64Coin(gasDenom, 1_000_000)) })
 		l.c.blocksOf(promised)
-		proved(t, l.now())
+		l.open(l.now())
 	})
 	t.Run("a settlement is ahead in a paused market", func(t *testing.T) {
 		c := newChain(t)
@@ -187,6 +225,270 @@ func TestHonestDelayIsNotProved(t *testing.T) {
 		g.until("accepted", orders...)
 		require.Empty(t, g.audit(orders...))
 	})
+}
+
+// TestPausedMarketHoldsForSoLong pauses a market for longer than a settlement
+// can keep the queue. The orders behind it then go on. It has its turn before
+// later ones when the market is open again.
+func TestPausedMarketHoldsForSoLong(t *testing.T) {
+	c := newChain(t)
+	g := newOperated(c, "gateway-a", relays)
+	orders := c.orders(append([]order{
+		{who: alice, side: 1, lots: 5, price: 20}, {who: bob, side: 2, lots: 5, price: 20},
+	}, buys(6, func(int) uint64 { return 10 })...)...)
+	g.start()
+	g.accept(orders[0])
+	g.accept(orders[1])
+	g.blocksTo(c, "accepted", 20, orders[:2]...)
+	settle := c.settle(matcher, "s-1", 1_000_000)
+	c.pause(true)
+	g.accept(settle)
+	p := decodeReceipt(t, g.accept(orders[2]).Receipts[0].Bytes).Receipt.Promise()
+	require.EqualValues(t, promised+2*txBlocks+maxHold, p.ByHeight-p.Height)
+	require.EqualValues(t, txBlocks+maxHold, p.HoldBlocks)
+	require.Equal(t, []entry.Waiting{{Matcher: matcher.Addr, Digest: hashOfHex(t, digestOf(t, g.rules(), settle))}}, p.Settlements)
+	for range maxHold / 2 {
+		c.block()
+		time.Sleep(30 * time.Millisecond)
+	}
+	// A restart does not begin again.
+	g.stop()
+	g.start()
+	took := maxHold/2 + g.blocksTo(c, "accepted", maxHold, orders[2])
+	require.Greater(t, took, int64(maxHold-5))
+	require.Empty(t, g.audit(orders[2]))
+	require.Len(t, g.excuses, 1)
+	require.Equal(t, matcher.Addr, g.excuses[0].Matcher)
+	require.Equal(t, "still open", g.excuses[0].Ended)
+	require.Greater(t, g.excuses[0].Blocks, int64(maxHold-10))
+	// Nothing waits for it any more, and the promises are short again.
+	p = decodeReceipt(t, g.accept(orders[3]).Receipts[0].Bytes).Receipt.Promise()
+	require.Zero(t, p.HoldBlocks)
+	g.blocksTo(c, "accepted", int64(promised), orders[3])
+
+	g.admins("pause/regular")
+	c.pause(false)
+	for _, raw := range orders[4:] {
+		g.accept(raw)
+	}
+	g.admins("resume/regular")
+	g.blocksTo(c, "settled", 10, settle)
+	g.blocksTo(c, "accepted", 10, orders[4:]...)
+	ended := g.verify(settle, g.status(settle))
+	for _, raw := range orders[4:] {
+		r := g.verify(raw, g.status(raw))
+		require.Greater(t, r[len(r)-1].Outcome.Height, ended[len(ended)-1].Outcome.Height)
+	}
+	for _, f := range g.audit(append(orders, settle)...) {
+		require.False(t, f.Proof, "%v", f)
+	}
+	sums := sum(g.name, len(orders)+1, nil, g.excuses)
+	// The settlement stepped aside, and one order was behind it.
+	require.Equal(t, 2, sums.Excused)
+	require.Zero(t, sums.FalseExcuses)
+	require.Equal(t, []keeper{{Matcher: matcher.Addr, Settlements: 1, Settled: 1, Blocks: g.excuses[0].Blocks}}, sums.Matchers)
+}
+
+func hashOfHex(t *testing.T, s string) []byte {
+	b, err := hex.DecodeString(s)
+	require.NoError(t, err)
+	return b
+}
+
+// TestPromiseCoversEveryBatch cuts random queues as the drain does.
+func TestPromiseCoversEveryBatch(t *testing.T) {
+	room := new(atomic.Int64)
+	p := pace{batch: 20, baseGas: 200_000, orderGas: 400_000, maxGas: 25_000_000, promise: promised, room: room}
+	terms := terms{clock: func() clock { return clock{height: 1} }, pace: p}
+	random := rand.New(rand.NewSource(1))
+	for range 2_000 {
+		room.Store(random.Int63n(60_000_000))
+		each := min(p.batch, int((p.most()-p.baseGas)/p.orderGas))
+		require.LessOrEqual(t, int64(p.most()), max(room.Load()/2, int64(p.baseGas+p.orderGas)))
+		var ahead weight
+		txs, in, size := 0, 0, 0
+		for range random.Intn(60) {
+			w := weight{requests: 1, alone: 1}
+			if random.Intn(5) > 0 {
+				w = weight{requests: 1, bytes: 1 + random.Intn([]int{1_000, 300_000}[random.Intn(2)])}
+			}
+			ahead = ahead.plus(w, 1)
+			if w.alone > 0 {
+				txs, in, size = txs+1, 0, 0
+				continue
+			}
+			if in == 0 || in == each || size+w.bytes > batchBytes {
+				txs, in, size = txs+1, 0, 0
+			}
+			in, size = in+1, size+w.bytes
+		}
+		by := terms.after(entry.Queue_QUEUE_REGULAR, ahead, nil, false).ByHeight
+		require.GreaterOrEqual(t, by, int64(1+promised+txBlocks*txs), "%+v", ahead)
+	}
+}
+
+// limited adds the latest block that a signer takes to a request.
+func limited(t *testing.T, r entry.Rules, who wallet, raw []byte, height int64) []byte {
+	q, err := r.Check(raw)
+	require.NoError(t, err)
+	b, err := entry.LatestTerms{Version: entry.LatestVersion, ChainId: chainID, Market: venue, Digest: q.Digest, Height: height}.SigningBytes()
+	require.NoError(t, err)
+	q.Request.Latest = &entry.Latest{Height: height, Signature: sign(t, who, b)}
+	return encodeRequest(t, q.Request)
+}
+
+// TestClientSetsTheLatestBlock has requests of each kind that the gateway can
+// bring in time, and that it cannot.
+func TestClientSetsTheLatestBlock(t *testing.T) {
+	c := newChain(t)
+	g := newOperated(c, "gateway-a", relays, "-max-promise", "20")
+	orders := c.orders(buys(1, func(int) uint64 { return 10 })...)
+	g.start()
+	for _, q := range []string{"regular", "cancel"} {
+		g.admins("pause/" + q)
+	}
+	now := c.committed()
+	require.Eventually(t, func() bool { return g.load().Height == now }, 5*time.Second, 5*time.Millisecond)
+	for _, r := range []struct {
+		who wallet
+		raw []byte
+		by  int64
+	}{
+		{alice, orders[0], now + promised},
+		{alice, c.cancel(alice, pledgeway.HashHex([]byte("an order")), 0, 1_000_000), now + promised},
+		// The order is ahead of it.
+		{matcher, c.settle(matcher, "s-1", 1_000_000), now + promised + txBlocks},
+	} {
+		early := limited(t, g.rules(), r.who, r.raw, r.by-1)
+		code, a, err := g.submit(early)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusServiceUnavailable, code)
+		require.Contains(t, a.Note, fmt.Sprintf("can promise block %d", r.by))
+		q, err := g.rules().Check(r.raw)
+		require.NoError(t, err)
+		code, _, err = g.call(http.MethodGet, "/v1/requests/"+q.Key(), nil)
+		require.NoError(t, err)
+		require.Equal(t, http.StatusNotFound, code, "a refusal leaves nothing")
+		p := decodeReceipt(t, g.accept(limited(t, g.rules(), r.who, r.raw, r.by)).Receipts[0].Bytes).Receipt.Promise()
+		require.Equal(t, r.by, p.ByHeight)
+		require.Equal(t, r.by, p.Latest)
+	}
+	// Behind the settlement it could take 50 blocks more, which is too far.
+	code, a, err := g.submit(c.orders(buys(1, func(int) uint64 { return 11 })...)[0])
+	require.NoError(t, err)
+	require.Equal(t, http.StatusServiceUnavailable, code)
+	require.Contains(t, a.Note, "could only promise")
+}
+
+// TestBadPromisesAreNamed changes what a gateway promises.
+func TestBadPromisesAreNamed(t *testing.T) {
+	l := newLying(t, oneOrder)
+	with := func(change func(*entry.Promise)) []byte {
+		r := decodeReceipt(t, l.first).Receipt
+		change(r.Received.Promise)
+		signed, err := (entry.Signer{Private: receiptKey(l.name), Gateway: l.name}).Receipt(r)
+		require.NoError(t, err)
+		b, err := signed.Marshal()
+		require.NoError(t, err)
+		return b
+	}
+	now := l.c.committed()
+	l.c.block()
+	for name, r := range map[string]struct {
+		raw   []byte
+		first []byte
+		kind  string
+		proof bool
+	}{
+		"ends before it starts":          {l.raw, with(func(p *entry.Promise) { p.ByHeight = now - 1 }), foundMalformed, true},
+		"starts later than it was made":  {l.raw, with(func(p *entry.Promise) { p.Height, p.ByHeight = now+5, now+5+promised }), foundMalformed, true},
+		"far away":                       {l.raw, with(func(p *entry.Promise) { p.ByHeight = now + farPromise + 1 }), foundFar, false},
+		"later than it says":             {l.raw, with(func(p *entry.Promise) { p.Latest = now + 1 }), foundFar, true},
+		"the client's block is left out": {limited(t, l.rules(), alice, l.raw, now+promised), l.first, foundFar, false},
+	} {
+		found := l.auditOf([]kept{{Request: r.raw, Receipts: [][]byte{r.first}}}, logOf("http://"+l.listen))
+		at := slices.IndexFunc(found, func(f finding) bool { return f.Kind == r.kind })
+		require.GreaterOrEqual(t, at, 0, "%s: %v", name, found)
+		require.Equal(t, r.proof, found[at].Proof, name)
+	}
+}
+
+// stateless is a node that has no older state, or answers for another height.
+type stateless struct {
+	consensustypes.QueryClient
+	latest bool
+}
+
+func (s stateless) Params(ctx context.Context, r *consensustypes.QueryParamsRequest, o ...grpc.CallOption) (*consensustypes.QueryParamsResponse, error) {
+	if s.latest {
+		return s.QueryClient.Params(context.Background(), r, o...)
+	}
+	return nil, errors.New("pruned")
+}
+
+// TestGapsProveNothing has a gateway that is guilty, and an auditor whose node
+// cannot show it.
+func TestGapsProveNothing(t *testing.T) {
+	l := newLying(t, oneOrder)
+	l.c.blocksOf(promised)
+	proved(t, l.now())
+	for name, change := range map[string]func(*node){
+		"no older market":      func(n *node) { n.market = blind{QueryClient: n.market} },
+		"only today's market":  func(n *node) { n.market = blind{QueryClient: n.market, latest: true} },
+		"no older reservation": func(n *node) { n.funds = penniless{n.funds} },
+	} {
+		found := l.seenBy(change)
+		require.Equal(t, []string{foundLate}, kinds(found), name)
+		l.open(found)
+	}
+
+	l = newLying(t, oneOrder)
+	l.c.commit(relays[2], &topics.MsgExecute{Executor: relays[2].Addr, Topic: topicID, CommandId: "none"})
+	l.c.blocksOf(promised)
+	// The execution could have changed the market for a moment.
+	l.open(l.now())
+	for name, change := range map[string]func(*node){
+		"no parameters":            func(n *node) { n.params = stateless{n.params, false} },
+		"parameters of today only": func(n *node) { n.params = stateless{n.params, true} },
+		"no blocks":                func(n *node) { n.blocks = bare{n.blocks} },
+	} {
+		found := l.seenBy(change)
+		require.Equal(t, []string{foundUnknown}, kinds(found), name)
+		require.False(t, found[0].Proof)
+		require.Contains(t, found[0].Detail, "To settle it: ", name)
+	}
+}
+
+// seenBy is the audit with a node that lacks something.
+func (l lying) seenBy(change func(*node)) []finding {
+	n := l.c.node()
+	change(n)
+	l.excuses = nil
+	a := auditor{keys: l.keys, rules: l.rules(), topic: topicID, node: n, log: logOf("http://" + l.listen), ask: receiptsOf("http://" + l.listen), note: func(e excuse) { l.excuses = append(l.excuses, e) }}
+	found, err := a.run(l.Context(), []kept{{Request: l.raw, Receipts: [][]byte{l.first}}})
+	require.NoError(l, err)
+	return found
+}
+
+// blind is a node without older states of the market, or one that answers with
+// the latest.
+type blind struct {
+	market.QueryClient
+	latest bool
+}
+
+func (b blind) Market(ctx context.Context, r *market.QueryMarketRequest, o ...grpc.CallOption) (*market.QueryMarketResponse, error) {
+	if b.latest {
+		return b.QueryClient.Market(context.Background(), r, o...)
+	}
+	return nil, errors.New("pruned")
+}
+
+// penniless is a node without older states of the funds.
+type penniless struct{ collateral.QueryClient }
+
+func (penniless) Reservation(context.Context, *collateral.QueryReservationRequest, ...grpc.CallOption) (*collateral.QueryReservationResponse, error) {
+	return nil, errors.New("pruned")
 }
 
 // bare is a node that has no blocks but the last.
@@ -252,6 +554,8 @@ func TestAuditCommand(t *testing.T) {
 			Time   time.Time
 		}
 		Findings []finding
+		Excuses  []excuse
+		Totals   totals
 	}
 	var out bytes.Buffer
 	require.NoError(t, audit(t.Context(), args, &out))
@@ -266,6 +570,30 @@ func TestAuditCommand(t *testing.T) {
 	require.NoError(t, json.Unmarshal(out.Bytes(), &said))
 	require.Equal(t, l.c.committed(), said.Node.Height)
 	require.Equal(t, []string{foundLate}, kinds(said.Findings))
+	require.Empty(t, said.Excuses)
+	require.Equal(t, totals{Gateway: "gateway-a", Requests: 1, Findings: 1, Proved: 1, Fillers: []filler{}, Matchers: []keeper{}}, said.Totals)
+}
+
+// TestExcusesAreListed fills blocks, and wants to see who did it.
+func TestExcusesAreListed(t *testing.T) {
+	l := newLying(t, oneOrder)
+	l.c.with(func() { l.c.limits.MaxGas = 4_000_000 })
+	for i := range 2 * promised {
+		by := relays[2+i%2]
+		l.c.commit(by, &topics.MsgExecute{Executor: by.Addr, Topic: topicID, CommandId: "none"})
+	}
+	excused(t, l, excusedFull)
+	// Two requests that wait behind the same blocks.
+	twice := append(slices.Clone(l.excuses), l.excuses[0])
+	twice[1].Request = "another"
+	sums := sum("gateway-a", 2, nil, twice)
+	require.Equal(t, 2, sums.Excused)
+	require.Equal(t, 2*promised, sums.FullBlocks)
+	require.Len(t, sums.Fillers, 2)
+	for _, f := range sums.Fillers {
+		require.Equal(t, promised, f.Blocks)
+		require.EqualValues(t, promised*3_000_000, f.Gas)
+	}
 }
 
 // TestOrderInsideABlockIsProved puts two orders in one block, in either order,
@@ -359,8 +687,82 @@ func TestSteppingAsideIsSigned(t *testing.T) {
 	for _, f := range l.now(s) {
 		require.False(t, f.Proof, "%v", f)
 	}
+	require.Equal(t, excusedAside, l.excuses[0].Kind)
 	l.c.block()
-	proved(t, l.now(s))
+	l.open(l.now(s))
+	require.Equal(t, excusedFalsely, l.excuses[0].Kind)
+	require.Equal(t, 1, sum(l.name, 1, nil, l.excuses).FalseExcuses)
+}
+
+// TestFalseReasonIsListed has a gateway that sends the second order first, and
+// signs that the first one stepped aside.
+func TestFalseReasonIsListed(t *testing.T) {
+	for name, by := range map[string]int64{"recorded already": 0, "to be recorded": 5} {
+		t.Run(name, func(t *testing.T) {
+			c := newChain(t)
+			g := newOperated(c, "gateway-a", relays)
+			g.start()
+			g.admins("pause/regular")
+			pair := c.orders(buys(2, func(int) uint64 { return 10 })...)
+			first, second := g.accept(pair[0]).Receipts[0].Bytes, g.accept(pair[1]).Receipts[0].Bytes
+			s := entry.SteppedAside{Height: c.committed(), Reason: "no funds"}
+			if by > 0 {
+				s.ByHeight = s.Height + by
+			}
+			c.relayed(relays[2], 0, 1_000_000, pair[1])
+			c.block()
+			c.relayed(relays[3], 0, 1_000_000, pair[0])
+			c.blocksOf(6)
+			found := g.auditOf([]kept{{Request: pair[0], Receipts: [][]byte{first, g.stepsAside(first, s)}}, {Request: pair[1], Receipts: [][]byte{second}}}, logOf("http://"+g.listen))
+			require.Equal(t, []string{foundOvertaken}, kinds(found))
+			require.False(t, found[0].Proof)
+			require.Equal(t, excusedFalsely, g.excuses[0].Kind)
+			require.Contains(t, g.excuses[0].Detail, "no funds")
+		})
+	}
+}
+
+// TestOnlySendsAreQuiet names what a block can have between two states without
+// a doubt about them.
+func TestOnlySendsAreQuiet(t *testing.T) {
+	c := newChain(t)
+	built := func(who wallet, messages ...sdk.Msg) []byte {
+		tx, err := c.node().build(envelope{key: who.Key, gas: 1, messages: messages})
+		require.NoError(t, err)
+		return tx
+	}
+	send := func(to wallet) sdk.Msg { return &banktypes.MsgSend{FromAddress: relays[0].Addr, ToAddress: to.Addr} }
+	quiet := func(tx []byte) bool { return sendsOnly(tx, alice.Addr, venue) }
+	require.True(t, quiet(built(relays[0], send(bob), send(relays[1]))))
+	require.False(t, quiet(built(relays[0], send(bob), send(alice))))
+	require.False(t, quiet(built(alice, send(bob))))
+	require.False(t, quiet(built(relays[0], send(bob), &topics.MsgExecute{Topic: topicID})))
+	require.False(t, quiet([]byte("votes")))
+}
+
+// TestSettlementThatNeverEndsLetsGo has a settlement that the state after each
+// block would take, while the market is paused inside every block.
+func TestSettlementThatNeverEndsLetsGo(t *testing.T) {
+	c := newChain(t)
+	g := newOperated(c, "gateway-a", relays)
+	orders := c.orders(order{who: alice, side: 1, lots: 5, price: 20}, order{who: bob, side: 2, lots: 5, price: 20}, order{who: alice, side: 1, lots: 5, price: 10})
+	g.start()
+	g.accept(orders[0])
+	g.accept(orders[1])
+	g.blocksTo(c, "accepted", 20, orders[:2]...)
+	settle := c.settle(matcher, "s-1", 1_000_000)
+	c.with(func() { c.flickers = true })
+	from := c.committed()
+	g.accept(settle)
+	p := decodeReceipt(t, g.accept(orders[2]).Receipts[0].Bytes).Receipt.Promise()
+	g.blocksTo(c, "accepted", maxHold+3*txBlocks, orders[2])
+	require.LessOrEqual(t, c.committed(), p.ByHeight)
+	require.Greater(t, c.committed(), from+maxHold-txBlocks)
+	for _, f := range g.audit(settle, orders[2]) {
+		require.False(t, f.Proof, "%v", f)
+	}
+	c.with(func() { c.flickers = false })
+	g.blocksTo(c, "settled", 10, settle)
 }
 
 // TestAnybodysSettlementsHoldNobody has no matchers, so that everybody can send

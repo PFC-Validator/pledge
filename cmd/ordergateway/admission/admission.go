@@ -53,6 +53,14 @@ func MessageOf(log string) int {
 	return -1
 }
 
+// Bare is a failure's log without the part that names the message.
+func Bare(log string) string {
+	if at := failedMessage.FindStringIndex(log); at != nil {
+		log = strings.TrimPrefix(log[at[1]:], ": ")
+	}
+	return log
+}
+
 // Try simulates a transaction. An error means that the node could not say.
 func Try(ctx context.Context, txs txtypes.ServiceClient, tx []byte) (Trial, error) {
 	res, err := txs.Simulate(ctx, &txtypes.SimulateRequest{TxBytes: tx})

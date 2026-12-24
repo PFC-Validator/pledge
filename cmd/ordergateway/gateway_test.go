@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -54,6 +55,8 @@ type operated struct {
 	keys          entry.KeySet
 	args          []string
 	stop          func()
+	// excuses are those of the last audit.
+	excuses []excuse
 }
 
 func writeJSON(t testing.TB, path string, v any) string {
@@ -84,6 +87,9 @@ func newOperated(c *localChain, name string, relays []wallet, more ...string) *o
 		"-orders", orderType, "-quotes", quoteType, "-accepts", takeType, "-matchers", matcher.Addr,
 		"-poll", "20ms", "-resend", "150ms", "-index-wait", "1s", "-retry", "50ms", "-max-retry", "400ms",
 	}, more...)
+	if slices.Contains(more, unhurried) {
+		g.args = append(g.args, "-max-promise", "100000")
+	}
 	return g
 }
 
@@ -239,6 +245,7 @@ type load struct {
 	Receipt  map[string]float64 `json:"receipt_ms"`
 	Commit   map[string]float64 `json:"commit_ms"`
 	PerOwner int                `json:"signer_limit"`
+	Height   int64              `json:"height,string"`
 }
 
 func (g *operated) load() (l load) {
@@ -274,7 +281,8 @@ func (g *operated) auditOf(cases []kept, log func(context.Context, entry.Queue, 
 	conn, err := dial(o.node, transport(false))
 	require.NoError(g, err)
 	defer conn.Close()
-	a := auditor{keys: g.keys, rules: o.rules, topic: o.topic, node: newNode(conn, chainID), log: log, ask: receiptsOf("http://" + g.listen)}
+	a := auditor{keys: g.keys, rules: o.rules, topic: o.topic, node: newNode(conn, chainID), log: log, ask: receiptsOf("http://" + g.listen), far: o.far, note: func(e excuse) { g.excuses = append(g.excuses, e) }}
+	g.excuses = nil
 	if o.committee != "" {
 		a.committee, err = loadCommittee(o.committee)
 		require.NoError(g, err)
@@ -670,6 +678,8 @@ func (c *localChain) pick(n int) (out int) {
 // signed stays as it was.
 func TestReceiptKeyRotation(t *testing.T) {
 	c := newChain(t)
+	// Receipts are not dated before the last block, and keys have dates.
+	c.with(func() { c.time = time.Now().Add(-time.Hour) })
 	g := newOperated(c, "gateway-a", relays, "-promise-blocks", unhurried)
 	orders := c.orders(buys(3, func(int) uint64 { return 10 })...)
 	g.start()

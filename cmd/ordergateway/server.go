@@ -208,6 +208,7 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	_, existing, err := s.store.admit(raw, q, s.limits)
 	var full errFull
+	var late errPromise
 	switch {
 	case errors.Is(err, errConflict):
 		refuse(w, http.StatusConflict, err)
@@ -215,6 +216,10 @@ func (s *server) submit(w http.ResponseWriter, r *http.Request) {
 	case errors.As(err, &full):
 		w.Header().Set("Retry-After", "5")
 		refuse(w, http.StatusTooManyRequests, err)
+		return
+	case errors.As(err, &late):
+		w.Header().Set("Retry-After", "5")
+		refuse(w, http.StatusServiceUnavailable, err)
 		return
 	case err != nil:
 		internal(w, err)
@@ -379,7 +384,7 @@ func (s *server) queues(w http.ResponseWriter, _ *http.Request) {
 		}
 		r := report{Queue: queueNames[q], Depth: s.store.depth(q), Limit: s.limits.backlog[q], Aside: s.store.asides(q), Paused: paused != 0, Position: strconv.FormatUint(position, 10)}
 		if first != nil {
-			r.OldestSeconds = (s.store.now().UnixMilli() - first.Entry.UnixMs) / 1000
+			r.OldestSeconds = (s.store.stamp() - first.Entry.UnixMs) / 1000
 		}
 		out.Queues = append(out.Queues, r)
 	}

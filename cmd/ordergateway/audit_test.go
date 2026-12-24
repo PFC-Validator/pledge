@@ -83,6 +83,7 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		require.True(t, found[0].Proof)
 	})
 	t.Run("a log without the request", func(t *testing.T) {
+		headed := time.UnixMilli(decodeReceipt(t, cases()[3].Receipts[0]).Receipt.UnixMs)
 		// It drops the second request and closes the gap, with good hashes.
 		rewritten := func(ctx context.Context, q entry.Queue, after uint64) (entry.SignedHead, []entry.LogEntry, error) {
 			_, entries, err := honest(ctx, q, 0)
@@ -94,13 +95,20 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 				previous, err = entries[i].Hash()
 				require.NoError(t, err)
 			}
-			head, err := liar.Head(entry.Head{ChainId: chainID, Market: venue, Queue: q, Sequence: uint64(len(entries)), Entry: previous})
+			head, err := liar.Head(entry.Head{ChainId: chainID, Market: venue, Queue: q, Sequence: uint64(len(entries)), Entry: previous, UnixMs: headed.UnixMilli()})
 			require.NoError(t, err)
 			return head, entries, nil
 		}
 		found := g.auditOf(cases(), rewritten)
 		require.Equal(t, []string{foundRewritten, foundRewritten, foundRewritten}, kinds(found))
 		require.True(t, found[0].Proof)
+		require.True(t, found[1].Proof)
+		// The head can have been read before the receipt was on the disk.
+		require.False(t, found[2].Proof)
+		// A head from before the receipt can be somebody's old copy.
+		headed = time.Unix(1, 0)
+		found = g.auditOf(cases(), rewritten)
+		require.Equal(t, []string{foundRewritten, foundRewritten, foundUnknown}, kinds(found))
 	})
 	t.Run("a made-up expiry", func(t *testing.T) {
 		k := cases()
@@ -108,7 +116,8 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 			r.Outcome = &entry.Outcome{State: entry.State_STATE_EXPIRED, Height: c.committed()}
 		})
 		// The deadline is ahead, and the chain has the order.
-		require.Equal(t, []string{foundFalse, foundFalse}, kinds(g.auditOf(k, honest)))
+		// The gateway itself still shows the first outcome.
+		require.Equal(t, []string{foundConflict, foundFalse, foundFalse}, kinds(g.auditOf(k, honest)))
 	})
 	t.Run("a refusal that is another transaction's", func(t *testing.T) {
 		bad := c.relayed(relays[2], 0, 1_000_000, signedTwin(t, orders[1]))
@@ -120,7 +129,7 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		require.Contains(t, kinds(g.auditOf(k, honest)), foundFalse)
 		k = cases()
 		k[2].Receipts[1] = resign(k[2], 1, func(r *entry.Receipt) { r.Outcome.TxHash = pledgeway.HashHex([]byte("none")) })
-		require.Equal(t, []string{foundFalse}, kinds(g.auditOf(k, honest)))
+		require.Equal(t, []string{foundConflict, foundFalse}, kinds(g.auditOf(k, honest)))
 	})
 	t.Run("a failure that the relay caused", func(t *testing.T) {
 		starved := c.orders(order{who: alice, side: 1, lots: 1, price: 10})
@@ -146,6 +155,8 @@ func TestDishonestGatewayIsCaught(t *testing.T) {
 		// It takes an order, never sends it, and blames something.
 		held := c.orders(order{who: bob, side: 1, lots: 1, price: 10, until: c.committed() + 12})
 		g.admins("pause/regular")
+		// Its promise starts when the reservation is there.
+		require.Eventually(t, func() bool { return g.load().Height == c.committed() }, 5*time.Second, 5*time.Millisecond)
 		a := g.accept(held[0])
 		for range 13 {
 			c.block()

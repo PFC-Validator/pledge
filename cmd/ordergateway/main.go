@@ -21,6 +21,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 
@@ -65,6 +66,8 @@ type options struct {
 	blocks int64
 	ahead  time.Duration
 	poll   time.Duration
+	// far is the most blocks ahead that a receipt promises.
+	far int64
 }
 
 type list struct{ to *[]string }
@@ -91,7 +94,7 @@ func parse(args []string) (*options, error) {
 	f.Var(list{&o.rules.Orders}, "orders", "intent types of the market's orders, separated by commas")
 	f.Var(list{&o.rules.Quotes}, "quotes", "intent types of quotes")
 	f.Var(list{&o.rules.Accepts}, "accepts", "intent types of acceptances")
-	f.Var(list{&o.rules.Matchers}, "matchers", "addresses that may ask for settlements. When empty everyone may, and no settlement keeps the queue waiting until it ends")
+	f.Var(list{&o.rules.Matchers}, "matchers", "addresses that may ask for settlements. When empty everyone may, and no settlement keeps the queue waiting, so later orders can spoil it")
 	f.IntVar(&o.rules.MaxBytes, "max-bytes", 32<<10, "largest request")
 	f.StringVar(&o.topic, "topic", "", "topic that takes settlement commands, and that /v1/stream follows")
 	regular := f.Int("max-regular", 10_000, "most unresolved requests of the regular queue")
@@ -111,8 +114,9 @@ func parse(args []string) (*options, error) {
 	f.DurationVar(&o.pace.resend, "resend", 3*time.Second, "how often to offer what is not committed yet")
 	f.DurationVar(&o.pace.index, "index-wait", time.Minute, "how long to wait for the node's transaction index")
 	f.Int64Var(&o.pace.promise, "promise-blocks", 10, "within how many blocks a request with nothing ahead of it is on the chain. Every receipt promises it, and a broken promise is evidence against the gateway")
+	f.Int64Var(&o.far, "max-promise", farPromise, "most blocks ahead that a receipt promises. The gateway refuses what it could only promise later")
 	f.IntVar(&o.pace.window, "cancel-window", 100, "most cancels that are looked at in a round, shared among their signers")
-	f.Int64Var(&o.pace.hold, "hold-blocks", 20, "most blocks for which a settlement that cannot end yet keeps the queue waiting. Those in which the market is paused or its batch is not due come on top")
+	f.Int64Var(&o.pace.hold, "hold-blocks", 20, "most blocks for which a settlement that cannot end yet keeps the queue waiting. Those in which the market is paused or its batch is not due do not count, but after 50 blocks it steps aside whatever the reason")
 	f.DurationVar(&o.pace.retry, "retry", time.Second, "first pause after the chain did not take something")
 	f.DurationVar(&o.pace.maxRetry, "max-retry", 10*time.Second, "longest pause. It has to be well below -promise-blocks")
 	f.DurationVar(&o.poll, "poll", 500*time.Millisecond, "how often to look at the node when nothing happens")
@@ -139,6 +143,8 @@ func parse(args []string) (*options, error) {
 		return nil, errors.New("-cancel-reserve must be at least 1 and less than -txs-per-block")
 	case o.pace.batch < 1 || o.pace.window < 1 || o.pace.timeout < 1 || o.pace.hold < 1 || o.pace.promise < 1 || o.pace.orderGas < 1 || o.blocks < 1 || o.ahead <= 0 || o.pace.maxGas < o.pace.baseGas+o.pace.orderGas || o.poll <= 0:
 		return nil, errors.New("the pace needs positive numbers, and gas for at least one order")
+	case o.far < o.pace.promise || o.far > 100_000:
+		return nil, errors.New("-max-promise must be at least -promise-blocks and at most 100000")
 	}
 	return o, nil
 }
@@ -241,7 +247,10 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 	if err != nil {
 		return nil, fmt.Errorf("-gas-price: %w", err)
 	}
-	o.pace.gasPrice = price
+	o.pace.gasPrice, o.pace.room = price, new(atomic.Int64)
+	if len(o.rules.Matchers) == 0 {
+		log.Print("-matchers is empty: anyone may ask for settlements, and none keeps its place in the queue, so later orders can spoil it")
+	}
 	secrets, err := hexLines(o.relayKeys, 2)
 	if err != nil {
 		return nil, err
@@ -321,14 +330,24 @@ func newGateway(ctx context.Context, o *options, signer entry.Signer, keys entry
 		ordered: map[entry.Queue]bool{
 			entry.Queue_QUEUE_REGULAR: o.brokers != "" || o.committee != "", entry.Queue_QUEUE_CANCEL: o.brokers != "", entry.Queue_QUEUE_TRADE: o.brokers != "",
 		},
+		holds: len(o.rules.Matchers) > 0, far: o.far,
 	}
 	g.loops = append(g.loops, func(ctx context.Context) {
 		loop(ctx, "node", o.poll, func(ctx context.Context) (bool, error) {
+			before := g.server.clock()
 			head, err := chain.head(ctx)
-			if err == nil {
-				g.server.setClock(head)
+			if err != nil {
+				return false, err
 			}
-			return false, err
+			g.server.setClock(head)
+			if head.height > before.height {
+				most, err := chain.room(ctx, 0)
+				if err != nil {
+					return false, err
+				}
+				o.pace.room.Store(most.gas)
+			}
+			return false, nil
 		})
 	})
 	return g, nil
