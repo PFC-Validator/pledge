@@ -4,6 +4,8 @@ import (
 	"errors"
 	"testing"
 
+	"cosmossdk.io/collections"
+	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	queuetypes "github.com/terra-money/core/v2/x/liquidationqueue/types"
@@ -94,6 +96,71 @@ func TestPausedMarketIsIsolated(t *testing.T) {
 	c := config("acme/q2")
 	_, err = f.msg.ProposeConfig(f.ctx, &types.MsgProposeConfig{Owner: owner, Market: mkt, Config: c})
 	f.ErrorIs(err, pledgeway.ErrNotAllowed)
+}
+
+// A budget that other failing loans have used up, or that is smaller than one
+// sale, delays no liquidation. The state of the scope still stops all of them.
+func TestABudgetDelaysNoLiquidation(t *testing.T) {
+	f := setup(t)
+	f.throughput = 1_000
+	f.open(mkt2, "acme/q2", silver, 0)
+	f.prices.Set(f.ctx, silver, usd, 100, 0)
+	f.loan(bob, mkt2, 1_000, 60_000)
+	f.loan(alice, mkt2, 5_000, 300_000)
+	f.bid("acme/q2", 0, 1_000_000)
+	f.advance(delay)
+	f.prices.Set(f.ctx, silver, usd, 60, 0)
+
+	r, err := f.liquidate(bob, mkt2)
+	f.NoError(err)
+	f.Equal(n(1_000), r.Seized)
+	used, err := f.risk.K.Usages.Get(f.ctx, collections.Join(scopeOf(mkt2), "throughput"))
+	f.NoError(err)
+	f.Equal(n(1_000), used.Taken(), "the budget still records what is sold")
+
+	live := f.ctx
+	f.ctx, _ = live.CacheContext()
+	f.risk.Trip(t, f.ctx, scopeOf(mkt2), risktypes.State_STATE_RESTRICTED)
+	_, err = f.liquidate(alice, mkt2)
+	f.ErrorIs(err, pledgeway.ErrHeld)
+	f.Equal([]int64{5_000, 300_000, 0}, f.position(alice, mkt2))
+
+	f.ctx = live
+	r, err = f.liquidate(alice, mkt2)
+	f.NoError(err)
+	f.Equal(n(5_000), r.Seized)
+	f.sound()
+}
+
+// The budget records all that is sold, whether it fits or not, so a trigger on
+// it sees the largest sales. It trips new loans here and leaves sales alone.
+func TestTheBudgetRecordsEverySaleInFull(t *testing.T) {
+	for _, budget := range []int64{1, 1_000, 5_999, 6_000, 1_000_000} {
+		f := setup(t)
+		f.throughput, f.breaker = budget, 5_500
+		f.open(mkt2, "acme/q2", silver, 0)
+		f.prices.Set(f.ctx, silver, usd, 100, 0)
+		f.loan(bob, mkt2, 1_000, 60_000)
+		f.loan(alice, mkt2, 5_000, 300_000)
+		f.bid("acme/q2", 0, 1_000_000)
+		f.advance(delay)
+		f.prices.Set(f.ctx, silver, usd, 60, 0)
+		state := func() risktypes.State {
+			d, err := f.risk.K.Check(f.ctx, risktypes.Request{Scope: scopeOf(mkt2), Action: types.ActionWithdrawMargin, Operation: "x"})
+			f.NoError(err)
+			return d.State
+		}
+		for i, who := range []string{bob, alice} {
+			f.Equal(risktypes.State_STATE_NORMAL, state())
+			_, err := f.liquidate(who, mkt2)
+			f.NoError(err)
+			used, err := f.risk.K.Usages.Get(f.ctx, collections.Join(scopeOf(mkt2), "throughput"))
+			f.NoError(err)
+			f.Equal([]sdkmath.Int{n(1_000), n(6_000)}[i], used.Taken(), "a budget of %d", budget)
+		}
+		f.Equal(risktypes.State_STATE_RESTRICTED, state(), "a budget of %d", budget)
+		f.sound()
+	}
 }
 
 func TestNoLoanWithoutAScope(t *testing.T) {

@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"fmt"
+	"strconv"
 	"testing"
 
 	"cosmossdk.io/collections"
@@ -531,4 +532,106 @@ func TestKeeperTripDuringRecovery(t *testing.T) {
 	_, err = f.trip(stranger, gapTrip, 0)
 	f.ErrorIs(err, pledgeway.ErrState)
 	f.Equal(id, f.scope().PendingRecovery)
+}
+
+// A record is an ordinary charge that neither the state nor the capacity
+// refuses.
+func TestRecordTakesMoreThanTheCapacity(t *testing.T) {
+	f := newFixture(t)
+	v := vaultVersion()
+	v.Budgets[0].MaxPerOperation = sdkmath.NewInt(5_000)
+	v.Triggers = []types.Trigger{budgetTrigger(12_000, 0)}
+	f.register(v)
+	window := int(v.Budgets[0].Window + v.Budgets[0].BucketWidth)
+	_, _, err := f.app.ReserveRisk(f.ctx, async("remote", "leg", 3_000))
+	f.NoError(err)
+	f.held(f.settle(f.app, request(pay, "big", 30_000), false), "risk_operation_limit:"+outflow, "risk_capacity:"+outflow)
+
+	consumed := f.events("RiskBudgetConsumed")
+	op, replayed, err := f.app.Record(f.ctx, request(pay, "big", 30_000))
+	f.NoError(err)
+	f.False(replayed)
+	f.Equal(types.OperationState_OPERATION_STATE_CONSUMED, op.State)
+	f.Equal(int64(30_000), op.Charges[0].Amount.Int64())
+	f.Equal(consumed+1, f.events("RiskBudgetConsumed"))
+	_, replayed, err = f.app.Record(f.ctx, request(pay, "big", 30_000))
+	f.NoError(err)
+	f.True(replayed)
+	_, _, err = f.app.Record(f.ctx, request(pay, "big", 30_001))
+	f.True(pledgeway.IsTerminal(err), "%v", err)
+
+	taken := func(used, reserved int64) {
+		t.Helper()
+		b := f.budget()
+		f.Equal([]int64{used, reserved, 0}, []int64{b.Used.Int64(), b.Reserved.Int64(), b.Remaining.Int64()})
+	}
+	taken(30_000, 3_000)
+	f.held(f.settle(f.app, request(pay, "small", 1), false), "risk_trigger:drained", "risk_capacity:"+outflow)
+	f.restart()
+	f.advance(1)
+	incidents := f.incidents()
+	f.Len(incidents, 1)
+	f.Equal(int64(33_000), incidents[0].Measured.Int64())
+
+	// The scope is tripped now, and a record still counts.
+	_, _, err = f.app.Record(f.ctx, request(pay, "tripped", 7))
+	f.NoError(err)
+	taken(30_007, 3_000)
+	f.restart()
+	_, _, err = f.app.CommitRisk(f.ctx, settlement("remote", 0))
+	f.NoError(err)
+	taken(33_007, 0)
+
+	// A tighter version keeps all of it, and time returns all of it.
+	v.Budgets[0].Capacity, v.Budgets[0].MaxBoundaryBurst = sdkmath.NewInt(9_000), sdkmath.NewInt(9_000)
+	f.True(f.update(v).Active)
+	taken(33_007, 0)
+	f.restart()
+	f.reconcile("books", 0)
+	id := f.request(normal, "books")
+	f.approve(id, rec1, rec2)
+	f.advance(10)
+	f.ErrorContains(f.finalize(id), "drained", "the records still count")
+	f.advance(window - 10)
+	f.NoError(f.finalize(id))
+	f.Equal(int64(9_000), f.budget().Remaining.Int64())
+	f.NoError(f.settle(f.app, request(pay, "after", 5_000), false))
+}
+
+// Records have no capacity that bounds their sum, and every state that they
+// lead to can be exported and imported.
+func TestRecordsAddUpBeyondTheGreatestAmount(t *testing.T) {
+	f := newFixture(t)
+	v := vaultVersion()
+	v.Triggers = []types.Trigger{budgetTrigger(8_000, 0)}
+	f.register(v)
+	most := sdkmath.NewIntFromUint64(1 << 63).MulRaw(1 << 62).MulRaw(8)
+	req := request(pay, "", 1)
+	for i := range int64(5) {
+		req.Operation, req.Amounts = strconv.FormatInt(i, 10), []types.Amount{{Measure: usd, Amount: most}}
+		_, _, err := f.app.Record(f.ctx, req)
+		f.NoError(err)
+	}
+	f.Equal(most.MulRaw(5), f.budget().Used)
+	f.restart()
+	f.advance(1)
+	f.Equal(most.MulRaw(5), f.incidents()[0].Measured)
+	f.restart()
+}
+
+func TestRecordIsForTheHandlerOnly(t *testing.T) {
+	f := newFixture(t)
+	op, _, err := f.app.Record(f.ctx, request(pay, "x", 1))
+	f.NoError(err)
+	f.Empty(op.Operation, "nobody registered the scope")
+	f.register(vaultVersion())
+	_, _, err = f.k.For("other", 1).Record(f.ctx, request(pay, "x", 1))
+	f.ErrorIs(err, pledgeway.ErrUnauthorized)
+	_, _, err = f.app.Record(f.ctx, request("vault.unknown", "x", 1))
+	f.ErrorIs(err, pledgeway.ErrNotAllowed)
+	req := request(pay, "x", 1)
+	req.Amounts[0].Measure = "uother"
+	_, _, err = f.app.Record(f.ctx, req)
+	f.ErrorIs(err, pledgeway.ErrNotAllowed)
+	f.True(f.budget().Used.IsZero())
 }

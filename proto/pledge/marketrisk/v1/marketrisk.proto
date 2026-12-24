@@ -425,8 +425,8 @@ message Params {
   uint32 max_reference_length = 3;
   uint64 max_notice_blocks = 4;
   // Liquidations are not counted: a number of them would let small loans keep a
-  // large one waiting. Each pays for its own bounded work with gas. A market can
-  // limit itself by value, with a budget in x/operationalrisk.
+  // large one waiting. Each pays for its own bounded work with gas. A budget in
+  // x/operationalrisk records and can trip on them, but never stops one.
   reserved 5;
   // max_block_markets bounds the markets looked at when a block begins.
   uint32 max_block_markets = 6;

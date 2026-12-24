@@ -389,8 +389,7 @@ message MsgLiquidate {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
-  // max_collateral bounds what is sold, or is zero. It lets a sale fit into
-  // what is left of the market's throughput.
+  // max_collateral bounds what is sold, or is zero.
   string max_collateral = 6 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",

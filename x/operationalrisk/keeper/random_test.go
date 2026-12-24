@@ -16,7 +16,8 @@ type use struct{ height, amount int64 }
 
 // Whatever the order of effects, outcomes, retries, updates and restarts, no
 // interval as long as the window ever has more than the capacity, counting
-// what is still reserved.
+// what is still reserved. Only records go beyond it, and they count for all
+// that comes after them.
 func TestRandomWindowNeverExceedsCapacity(t *testing.T) {
 	for seed := range int64(30) {
 		r := rand.New(rand.NewSource(seed))
@@ -50,18 +51,21 @@ func TestRandomWindowNeverExceedsCapacity(t *testing.T) {
 		}
 		for i := range 150 {
 			name, amount := fmt.Sprintf("op-%d", i), int64(r.Intn(400)+1)
-			switch r.Intn(9) {
+			before := within() + reserved()
+			switch r.Intn(10) {
 			case 0, 1:
 				req := request([]string{pay, draw}[r.Intn(2)], name, amount)
 				fail := r.Intn(4) == 0
 				err := f.settle(f.app, req, fail)
 				if err == nil {
+					f.LessOrEqual(before+amount, capacity)
 					spent, done = append(spent, use{f.ctx.BlockHeight(), amount}), append(done, req)
 				} else if !fail {
 					f.ErrorIs(err, pledgeway.ErrHeld)
 				}
 			case 2:
 				if _, _, err := f.app.ReserveRisk(f.ctx, async(name, "leg-"+name, amount)); err == nil {
+					f.LessOrEqual(before+amount, capacity)
 					open[name], names = amount, append(names, name)
 				}
 			case 3, 4:
@@ -108,6 +112,12 @@ func TestRandomWindowNeverExceedsCapacity(t *testing.T) {
 				if r.Intn(5) == 0 {
 					f.restart()
 				}
+			case 9:
+				amount *= int64(r.Intn(6) + 1)
+				req := request(pay, name, amount)
+				_, _, err := f.app.Record(f.ctx, req)
+				f.NoError(err)
+				spent, done = append(spent, use{f.ctx.BlockHeight(), amount}), append(done, req)
 			}
 			total := within() + reserved()
 			b := f.budget()
@@ -115,7 +125,7 @@ func TestRandomWindowNeverExceedsCapacity(t *testing.T) {
 			f.GreaterOrEqual(b.Used.Int64(), within(), "seed %d step %d", seed, i)
 			f.Equal(sdkmath.MaxInt(b.Budget.Capacity.Sub(b.Used).Sub(b.Reserved), sdkmath.ZeroInt()), b.Remaining)
 			if total > capacity {
-				// Only reservations can be left over a lowered capacity.
+				// Records, and what a lowered capacity no longer covers.
 				f.True(b.Remaining.IsZero())
 			}
 			f.Equal(uint64(len(names)), f.scope().OpenReservations)

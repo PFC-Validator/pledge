@@ -3,6 +3,10 @@
 package keeper
 
 import (
+	"errors"
+	"slices"
+	"strings"
+
 	"cosmossdk.io/collections"
 	corestore "cosmossdk.io/core/store"
 	errorsmod "cosmossdk.io/errors"
@@ -165,15 +169,41 @@ func scope(id string) string { return operationalrisk.ScopeID(operationalrisk.Ty
 // operation makes a signer's operation ID unique on the chain.
 func operation(signer, id string) string { return types.ModuleName + "/" + signer + "/" + id }
 
-// gate checks an action against the market's scope and charges its budgets.
-// What adds risk needs a scope to exist.
-func (k *Keeper) gate(ctx sdk.Context, m types.Market, action, operation string, addsRisk bool, amounts ...sdk.Coin) error {
+func request(m types.Market, action, operation string, amounts ...sdk.Coin) operationalrisk.Request {
 	req := operationalrisk.Request{Scope: scope(m.Id), Action: action, Operation: operation}
 	for _, a := range amounts {
 		req.Amounts = append(req.Amounts, operationalrisk.Amount{Measure: a.Denom, Amount: a.Amount})
 	}
-	_, err := market.Consume(ctx, k.risk, addsRisk, req)
+	return req
+}
+
+// gate checks an action against the market's scope and charges its budgets.
+// What adds risk needs a scope to exist.
+func (k *Keeper) gate(ctx sdk.Context, m types.Market, action, operation string, addsRisk bool, amounts ...sdk.Coin) error {
+	_, err := market.Consume(ctx, k.risk, addsRisk, request(m, action, operation, amounts...))
 	return err
+}
+
+// gateSale lets the market's scope stop a liquidation by its state, but not
+// because a budget is used up. The budget still records all of the sale, so that
+// a trigger on it sees the large ones too.
+func (k *Keeper) gateSale(ctx sdk.Context, m types.Market, operation string, sold sdk.Coin) error {
+	err := market.Atomic(ctx, func(ctx sdk.Context) error {
+		return k.gate(ctx, m, types.ActionLiquidate, operation, false, sold)
+	})
+	if !errors.Is(err, pledgeway.ErrHeld) || len(withoutBudgets(pledgeway.Reasons(err))) > 0 {
+		return err
+	}
+	_, _, err = k.risk.Record(ctx, request(m, types.ActionLiquidate, operation, sold))
+	return err
+}
+
+// withoutBudgets leaves out the reasons that are about capacity.
+func withoutBudgets(reasons []string) []string {
+	return slices.DeleteFunc(slices.Clone(reasons), func(r string) bool {
+		code, _, _ := strings.Cut(r, ":")
+		return code == operationalrisk.ReasonCapacity || code == operationalrisk.ReasonOperationLimit
+	})
 }
 
 // active refuses what a market that is ending does not allow.

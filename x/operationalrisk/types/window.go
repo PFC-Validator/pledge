@@ -54,8 +54,8 @@ func (u BudgetUsage) Used() sdkmath.Int {
 // Taken is what is not available: used or reserved.
 func (u BudgetUsage) Taken() sdkmath.Int { return u.Used().Add(u.Reserved) }
 
-// Remaining is what a capacity leaves. A lowered one can be below what is
-// already taken.
+// Remaining is what a capacity leaves. More than it can be taken, after it was
+// lowered or when a module recorded what could not wait.
 func (u BudgetUsage) Remaining(capacity sdkmath.Int) sdkmath.Int {
 	return sdkmath.MaxInt(capacity.Sub(u.Taken()), sdkmath.ZeroInt())
 }

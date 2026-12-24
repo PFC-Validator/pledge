@@ -47,7 +47,6 @@ message Bounds {
   // min_reserves are the floors that no trade may break, in the order of the
   // pool's denoms.
   repeated string min_reserves = 1 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
@@ -105,7 +104,6 @@ message Pool {
   string custody = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   // reserves are what the curve trades with.
   repeated string reserves = 8 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
@@ -116,13 +114,11 @@ message Pool {
   ];
   // fees are owed to the owners of shares, and not part of the reserves.
   repeated string fees = 10 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
   // fee_index is the fees earned by each share, times 2^96.
   repeated string fee_index = 11 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
@@ -164,7 +160,6 @@ message Pool {
   int64 observed_height = 21;
   // losses are reserves that were found missing from custody and written off.
   repeated string losses = 22 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
@@ -183,12 +178,10 @@ message Share {
   // fee_index is up to where the owner's fees are counted, and owed is what
   // was counted and not yet paid.
   repeated string fee_index = 4 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
   repeated string owed = 5 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];

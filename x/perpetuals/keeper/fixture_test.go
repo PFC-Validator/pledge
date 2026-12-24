@@ -119,6 +119,7 @@ func config() types.Config {
 		InitialMarginBps: 1_000, MaintenanceMarginBps: 500, FullMarginBps: 200, CloseFactorBps: 2_500, LiquidationBandBps: 100, LiquidationFeeBps: 100,
 		LiquidatorShareBps: 5_000, FillBandBps: 1_000, MaxOpenLots: 1_000_000, MaxPositionLots: 500_000, MinInsurance: n(1_000), MaxPriceAgeSeconds: 60,
 		MaxBasisBps: 125, FundingPeriodSeconds: 3_600, FundingGraceSeconds: 600, FundingShareBps: 10_000, MaxFundingBps: 100, PremiumMaxAgeSeconds: 1_800, MinPremiumLots: 1, MinVolumeBps: 1_000,
+		MinPositionLots: 1, LiquidationCost: n(1),
 	}
 }
 
@@ -142,13 +143,18 @@ func (f *fixture) create(id, index string, c types.Config) *types.MsgCreateMarke
 	f.t.Helper()
 	res, err := f.msg.CreateMarket(f.ctx, &types.MsgCreateMarket{Owner: owner, Id: id, Terms: terms(index), Config: c})
 	f.NoError(err)
-	v := scopeVersion()
+	f.scope(id, scopeVersion())
+	return res
+}
+
+// scope registers a market's restrictions.
+func (f *fixture) scope(id string, v risktypes.ScopeVersion) {
+	f.t.Helper()
 	h := riskkeeper.NativeHandler(types.ModuleName, 1)
 	v.Scope, v.Handler, v.EventVersion = scopeOf(id), h, risktypes.EventVersion
 	v.Recovery = risktypes.RecoveryRule{Guardian: markettest.Guardian, Requester: owner, Reconciler: h.Address, Authority: []string{riskAuth, settleAuth}, Threshold: 2, DelayBlocks: 2, ExpiryBlocks: 50}
-	_, err = f.risk.Msg.RegisterScope(f.ctx, &risktypes.MsgRegisterScope{Owner: owner, NamespaceOwner: owner, Appointment: risktypes.Appointment_APPOINTMENT_GOVERNANCE, Version: v})
+	_, err := f.risk.Msg.RegisterScope(f.ctx, &risktypes.MsgRegisterScope{Owner: owner, NamespaceOwner: owner, Appointment: risktypes.Appointment_APPOINTMENT_GOVERNANCE, Version: v})
 	f.NoError(err)
-	return res
 }
 
 func (f *fixture) activate(id string, commitment []byte) error {

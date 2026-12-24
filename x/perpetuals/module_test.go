@@ -21,9 +21,9 @@ func TestModuleBasics(t *testing.T) {
 	signer := sdk.AccAddress(make([]byte, 20))
 	a, one := signer.String(), sdkmath.OneInt()
 	for _, msg := range []sdk.Msg{
-		&types.MsgCreateMarket{Owner: a, Terms: types.Terms{Lot: one, Tick: one}, Config: types.Config{MinInsurance: one}},
+		&types.MsgCreateMarket{Owner: a, Terms: types.Terms{Lot: one, Tick: one}, Config: types.Config{MinInsurance: one, LiquidationCost: one}},
 		&types.MsgActivateMarket{Authority: a},
-		&types.MsgProposeConfig{Owner: a, Config: types.Config{MinInsurance: one}},
+		&types.MsgProposeConfig{Owner: a, Config: types.Config{MinInsurance: one, LiquidationCost: one}},
 		&types.MsgApproveConfig{RiskAuthority: a},
 		&types.MsgCancelConfig{Signer: a},
 		&types.MsgFundInsurance{Payer: a, Amount: one},

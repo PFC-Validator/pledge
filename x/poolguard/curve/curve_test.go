@@ -42,8 +42,14 @@ func TestInvariantIsExactAndMatchesTheFormula(t *testing.T) {
 		c, v := random(r)
 		down, up, err := c.Invariant(v)
 		require.NoError(t, err)
-		require.True(t, c.Holds(down, v) && !c.Holds(up, v), n)
-		require.Equal(t, int64(1), new(big.Int).Sub(up, down).Int64())
+		require.True(t, c.Holds(down, v) && !c.Holds(new(big.Int).Add(down, one), v), n)
+		// The two are the same just when the statement is an equation.
+		x, y := c.scaled(v)
+		if c.compare(down, x, y) == 0 {
+			require.Equal(t, down, up)
+		} else {
+			require.Equal(t, int64(1), new(big.Int).Sub(up, down).Int64())
+		}
 		if c.Amp.Sign() > 0 {
 			// The formula loses digits when the reserves are balanced, so the
 			// residual is compared with that of a slightly different invariant.
@@ -113,4 +119,105 @@ func TestConcentrationAndFees(t *testing.T) {
 	require.InDelta(t, 10_000, far, 1)
 	_, _, err = c.Invariant([2]*big.Int{i(0), i(5)})
 	require.ErrorIs(t, err, ErrEmpty)
+}
+
+// fine multiplies reserves by a power of ten, which makes an invariant that
+// much more precise.
+func fine(v [2]*big.Int) [2]*big.Int { return [2]*big.Int{mul(v[0], pow10(24)), mul(v[1], pow10(24))} }
+
+// A trade never leaves less than the exact invariant. It pays the exact amount
+// when that is a whole number, and else the next one below, except that a
+// concentrated curve may leave one unit more.
+func TestExactTradesAreExactAndNoneTakesFromThePool(t *testing.T) {
+	r := rand.New(rand.NewSource(4))
+	exact, spare, concentrated := 0, 0, 0
+	for n := range 4_000 {
+		c, was := random(r)
+		in, out := n%2, 1-n%2
+		den := i(1 + r.Int63n(1_000_000))
+		num := new(big.Int).Set(den)
+		if n%3 == 0 {
+			num.Sub(den, i(r.Int63n(den.Int64())))
+		}
+		now := was
+		if num.Cmp(den) == 0 {
+			now[in] = add(was[in], i(1+r.Int63n(1_000_000_000)))
+		}
+		got, err := c.Keep(was, now, out, num, den)
+		require.NoError(t, err)
+		now[out] = got
+		kept, err := c.Keeps(was, now, den, num)
+		require.NoError(t, err)
+		require.True(t, kept, n)
+
+		if c.Amp.Sign() == 0 {
+			// now·den² is at least was·num², and one unit less is not enough.
+			target := mul(was[0], was[1], num, num)
+			require.True(t, mul(now[0], now[1], den, den).Cmp(target) >= 0, n)
+			require.True(t, mul(now[in], sub(got, one), den, den).Cmp(target) < 0, n)
+			continue
+		}
+		concentrated++
+		down, up, err := c.Invariant(fine(was))
+		require.NoError(t, err)
+		enough := Up(mul(up, num), den)
+		require.True(t, c.Holds(new(big.Int).Quo(mul(down, num), den), fine(now)), "%d: the trade takes from the pool", n)
+		now[out] = sub(got, one)
+		if c.Holds(enough, fine(now)) {
+			spare++
+			now[out] = sub(now[out], one)
+			require.False(t, c.Holds(enough, fine(now)), n)
+		}
+	}
+	require.Less(t, spare*100, concentrated, "a unit too much is left only by chance")
+
+	// Trades whose exact result is a whole number, most with an invariant that
+	// is not one.
+	for range 4_000 {
+		a, b, k := 1+r.Int63n(1_000_000), 1+r.Int63n(1_000_000), 2+r.Int63n(1_000)
+		was := [2]*big.Int{i(a), i(b * k)}
+		if _, up, err := ConstantProduct().Invariant(was); err == nil && ConstantProduct().Holds(up, was) {
+			exact++
+		}
+		got, err := ConstantProduct().Keep(was, [2]*big.Int{i(a * k), nil}, 1, one, one)
+		require.NoError(t, err)
+		require.Equal(t, i(b), got, "%d of %d for %d times the other reserve", a, b*k, k)
+		// A part of the shares takes the square of it out of one reserve, and
+		// puts it back for as many shares.
+		was = [2]*big.Int{i(a * k * k), i(b)}
+		got, err = ConstantProduct().Keep(was, was, 0, one, i(k))
+		require.NoError(t, err)
+		require.Equal(t, i(a), got)
+		shares, err := ConstantProduct().Grow([2]*big.Int{got, was[1]}, was, i(b))
+		require.NoError(t, err)
+		require.Equal(t, i(b*k), shares)
+
+		// Reserves that change places on a concentrated curve.
+		c := pcl(100+r.Int63n(50_000), int64(math.Pow(10, 11+r.Float64()*5)), 1_000_000)
+		low := i(1_000_000 + r.Int63n(1_000_000_000))
+		high := add(low, i(1+r.Int63n(1_000_000_000)))
+		got, err = c.Keep([2]*big.Int{low, high}, [2]*big.Int{high, nil}, 1, one, one)
+		require.NoError(t, err)
+		require.Equal(t, low, got)
+	}
+	require.Less(t, exact, 2_000)
+}
+
+func TestSharesNeverGainFromNewOnes(t *testing.T) {
+	r := rand.New(rand.NewSource(5))
+	for n := range 2_000 {
+		c, was := random(r)
+		now, in, shares := was, n%2, i(1_000+r.Int63n(1_000_000_000_000))
+		now[in] = add(was[in], i(1+r.Int63n(1_000_000_000)))
+		got, err := c.Grow(was, now, shares)
+		require.NoError(t, err)
+		kept, err := c.Keeps(was, now, shares, got)
+		require.NoError(t, err)
+		require.True(t, kept, n)
+		if c.Amp.Sign() == 0 {
+			kept, err = c.Keeps(was, now, shares, add(got, one))
+			require.NoError(t, err)
+			require.False(t, kept, n)
+		}
+	}
 }

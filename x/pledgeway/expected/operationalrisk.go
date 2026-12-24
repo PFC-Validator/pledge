@@ -23,6 +23,13 @@ type OperationalRisk interface {
 	// error or drop the cached context, and the charge is gone too. When
 	// replayed is true the effect has already happened: do not repeat it.
 	AuthorizeAndConsume(ctx sdk.Context, req operationalrisk.Request) (op operationalrisk.Operation, replayed bool, err error)
+	// Record charges the whole of an effect that has to happen whatever the
+	// scope says. Neither its state nor a lack of capacity refuses it, and what
+	// is used can then be more than the capacity. Budget triggers count it like
+	// any other charge. A malformed request, an unknown action or measure, and a
+	// caller that is not the scope's handler are still errors. No message does
+	// this. Whether the state allows the effect is for the caller to ask.
+	Record(ctx sdk.Context, req operationalrisk.Request) (op operationalrisk.Operation, replayed bool, err error)
 	// ReserveRisk checks an effect whose outcome comes later and holds its
 	// capacity. Call it before anything irreversible is submitted. When
 	// replayed is true, look the original submission up and do not send again.

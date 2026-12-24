@@ -55,6 +55,10 @@ type fixture struct {
 	msg    types.MsgServer
 	qry    types.QueryServer
 	ops    int
+	// throughput is what the scope of the next market budgets for liquidations.
+	throughput int64
+	// breaker, when not zero, restricts that market once so much is sold.
+	breaker int64
 }
 
 // bare wires the real market, queue and operational risk modules.
@@ -62,7 +66,7 @@ func bare(t *testing.T) *fixture {
 	ctx, keys := markettest.Stores(types.StoreKey, queuetypes.StoreKey, risktypes.StoreKey, "bank")
 	f := &fixture{
 		Assertions: require.New(t), t: t, ctx: ctx, bank: markettest.NewBank(keys["bank"]), prices: markettest.NewPrices(),
-		policy: markettest.NewPolicy(map[string]string{"acme": owner}),
+		policy: markettest.NewPolicy(map[string]string{"acme": owner}), throughput: 1_000_000,
 	}
 	f.risk = markettest.NewRisk(ctx, keys[risktypes.StoreKey], f.policy)
 	f.q = queuekeeper.NewKeeper(markettest.Codec(), runtime.NewKVStoreService(keys[queuetypes.StoreKey]), f.bank, f.policy, gov)
@@ -91,13 +95,15 @@ func scopeOf(id string) string { return risktypes.ScopeID(risktypes.TypeMarket, 
 
 func scopeVersion(collateral string, throughput int64) risktypes.ScopeVersion {
 	normal, restricted, exit := risktypes.State_STATE_NORMAL, risktypes.State_STATE_RESTRICTED, risktypes.State_STATE_EXIT_ONLY
+	sold := markettest.Rolling("throughput", collateral, throughput, 5)
+	sold.MaxPerOperation = sold.Capacity
 	return risktypes.ScopeVersion{
 		Actions: []risktypes.Action{
 			markettest.Permit(types.ActionBorrow, normal, "loans"), markettest.Permit(types.ActionWithdrawMargin, normal),
 			markettest.Permit(types.ActionLiquidate, normal, "throughput"), markettest.Permit(types.ActionExit, exit), markettest.Permit(types.ActionRedeem, restricted),
 			markettest.Permit(types.ActionSettle, exit), markettest.Permit(risktypes.ActionReceive, risktypes.State_STATE_HALTED), markettest.Permit(risktypes.ActionRecord, risktypes.State_STATE_HALTED),
 		},
-		Budgets: []risktypes.Budget{markettest.Rolling("loans", usd, 50_000_000, 5), markettest.Rolling("throughput", collateral, throughput, 5)},
+		Budgets: []risktypes.Budget{markettest.Rolling("loans", usd, 50_000_000, 5), sold},
 		Signals: []risktypes.Signal{markettest.Watch(types.SignalDeficit, types.SignalUnit, types.ModuleName), markettest.Watch(types.SignalCustodyGap, types.SignalUnit, types.ModuleName)},
 		Triggers: []risktypes.Trigger{
 			markettest.Above("deficit_open", types.SignalDeficit, 1_000, 1, restricted), markettest.Above("gap_open", types.SignalCustodyGap, 1, 0, exit),
@@ -115,7 +121,14 @@ func (f *fixture) open(id, queue, collateral string, slots ...uint32) {
 	f.NoError(err)
 	_, err = f.msg.CreateMarket(f.ctx, &types.MsgCreateMarket{Owner: owner, RiskAuthority: riskAuth, Id: id, Terms: terms(collateral), Config: config(queue)})
 	f.NoError(err)
-	f.risk.Register(f.t, f.ctx, owner, scopeOf(id), types.ModuleName, scopeVersion(collateral, 1_000_000))
+	version := scopeVersion(collateral, f.throughput)
+	if f.breaker > 0 {
+		version.Triggers = append(version.Triggers, risktypes.Trigger{
+			Id: "sold", Kind: risktypes.TriggerKind_TRIGGER_KIND_BUDGET, Budget: "throughput",
+			Bound: n(f.breaker), ClearBound: n(0), TargetState: risktypes.State_STATE_RESTRICTED,
+		})
+	}
+	f.risk.Register(f.t, f.ctx, owner, scopeOf(id), types.ModuleName, version)
 	f.bank.Add(f.ctx, markettest.Addr(lender), usd, n(10_000_000))
 	_, err = f.msg.Supply(f.ctx, &types.MsgSupply{Lender: lender, OperationId: f.op(), Market: id, Amount: n(1_000_000)})
 	f.NoError(err)

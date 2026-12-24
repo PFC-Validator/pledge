@@ -101,15 +101,27 @@ func (k *Keeper) demands(ctx sdk.Context, l *live, action types.Action, amounts 
 	return out, nil
 }
 
-// charge judges an effect and takes its capacity: spent for an effect of this
-// transaction, or reserved for one whose outcome comes later. The caller
-// discards its writes when it fails.
-func (k *Keeper) charge(ctx sdk.Context, caller types.Handler, req types.Request, reserve bool) (types.Operation, bool, error) {
+// charging is how an effect uses its budgets.
+type charging int
+
+const (
+	// consume spends capacity for an effect of this transaction.
+	consume charging = iota
+	// reserve holds it for an effect whose outcome comes later.
+	reserve
+	// record spends for an effect that happens whatever the scope says, also
+	// more than there is.
+	record
+)
+
+// charge judges an effect and takes its capacity. The caller discards its
+// writes when it fails.
+func (k *Keeper) charge(ctx sdk.Context, caller types.Handler, req types.Request, how charging) (types.Operation, bool, error) {
 	fail := func(err error) (types.Operation, bool, error) { return types.Operation{}, false, err }
 	if err := req.Validate(); err != nil {
 		return fail(err)
 	}
-	if reserve {
+	if how == reserve {
 		if err := req.ValidateAsync(); err != nil {
 			return fail(err)
 		}
@@ -134,12 +146,12 @@ func (k *Keeper) charge(ctx sdk.Context, caller types.Handler, req types.Request
 		return fail(err)
 	}
 	if found {
-		if !bytes.Equal(old.Digest, digest) || reserve == (old.State == types.OperationState_OPERATION_STATE_CONSUMED) {
+		if !bytes.Equal(old.Digest, digest) || (how == reserve) == (old.State == types.OperationState_OPERATION_STATE_CONSUMED) {
 			return fail(pledgeway.Terminal(errorsmod.Wrapf(pledgeway.ErrConflict, "operation %s of scope %s", req.Operation, l.Id)))
 		}
 		return old, true, nil
 	}
-	if reserve {
+	if how == reserve {
 		leg := collections.Join(l.Id, req.Leg)
 		if taken, err := k.Legs.Has(ctx, leg); err != nil {
 			return fail(err)
@@ -154,7 +166,7 @@ func (k *Keeper) charge(ctx sdk.Context, caller types.Handler, req types.Request
 	if err != nil {
 		return fail(err)
 	}
-	if err := types.Held(blockers); err != nil {
+	if err := types.Held(blockers); err != nil && how != record {
 		return fail(err)
 	}
 	op := types.Operation{
@@ -163,11 +175,11 @@ func (k *Keeper) charge(ctx sdk.Context, caller types.Handler, req types.Request
 		Height: ctx.BlockHeight(), EvidenceRule: req.EvidenceRule,
 	}
 	event := eventRiskBudgetConsumed
-	if reserve {
+	if how == reserve {
 		op.State, event = types.OperationState_OPERATION_STATE_RESERVED, eventRiskReserved
 	}
 	for _, c := range demands {
-		if reserve {
+		if how == reserve {
 			c.usage.Reserved = c.usage.Reserved.Add(c.Amount)
 		} else {
 			c.usage.Add(c.budget.Unit.Now(ctx), c.Amount)
@@ -183,7 +195,7 @@ func (k *Keeper) charge(ctx sdk.Context, caller types.Handler, req types.Request
 	if err := k.Operations.Set(ctx, key, op); err != nil {
 		return fail(err)
 	}
-	if reserve {
+	if how == reserve {
 		if err := k.setOpen(ctx, op, true); err != nil {
 			return fail(err)
 		}

@@ -16,6 +16,7 @@ package curve
 import (
 	"errors"
 	"math/big"
+	"slices"
 )
 
 // Unit is one, for prices, gamma and every other fraction.
@@ -46,6 +47,10 @@ func mul(a *big.Int, rest ...*big.Int) *big.Int {
 func add(a, b *big.Int) *big.Int { return new(big.Int).Add(a, b) }
 func sub(a, b *big.Int) *big.Int { return new(big.Int).Sub(a, b) }
 
+func empty(reserves ...*big.Int) bool {
+	return slices.ContainsFunc(reserves, func(r *big.Int) bool { return r.Sign() <= 0 })
+}
+
 // Up divides two positive numbers and rounds up.
 func Up(a, b *big.Int) *big.Int {
 	r := add(a, b)
@@ -68,26 +73,29 @@ func (c Curve) scaled(r [2]*big.Int) (x, y *big.Int) { return mul(r[0], c.Center
 // Holds reports whether reserves are worth at least the invariant d.
 func (c Curve) Holds(d *big.Int, r [2]*big.Int) bool {
 	x, y := c.scaled(r)
-	return c.holds(d, x, y)
+	return c.compare(d, x, y) >= 0
 }
 
-func (c Curve) holds(d, x, y *big.Int) bool {
+// compare returns the sign of the exact invariant of two scaled reserves less d.
+func (c Curve) compare(d, x, y *big.Int) int {
 	p, q := mul(four, x, y), mul(d, d)
-	if p.Cmp(q) >= 0 {
-		return true
-	}
 	if c.Amp.Sign() == 0 {
-		return false
+		return p.Cmp(q)
 	}
 	s := add(x, y)
-	if s.Cmp(d) < 0 {
-		return false
+	switch over := p.Cmp(q); {
+	case over > 0:
+		return 1
+	case over == 0:
+		return s.Cmp(d)
+	case s.Cmp(d) < 0:
+		return -1
 	}
 	// (P−Q)·(G·Q−W·P)² + 4·A·γ²·P·Q·D·(S−D) ≥ 0
 	w := c.width(p, q)
 	left := mul(hundred, sub(q, p), w, w)
 	right := mul(four, c.Amp, c.Gamma, c.Gamma, p, q, d, sub(s, d))
-	return right.Cmp(left) >= 0
+	return right.Cmp(left)
 }
 
 func (c Curve) width(p, q *big.Int) *big.Int {
@@ -113,19 +121,23 @@ func least(lo, hi *big.Int, ok func(*big.Int) bool) *big.Int {
 }
 
 // Invariant returns the largest invariant that the reserves hold, and the
-// smallest number that is not below the exact one.
+// smallest number that is not below the exact one. The two are the same when
+// the exact one is a whole number.
 func (c Curve) Invariant(r [2]*big.Int) (down, up *big.Int, err error) {
-	if r[0].Sign() <= 0 || r[1].Sign() <= 0 {
+	if empty(r[0], r[1]) {
 		return nil, nil, ErrEmpty
 	}
 	x, y := c.scaled(r)
 	root := new(big.Int).Sqrt(mul(four, x, y))
 	// The invariant is between twice the geometric mean and the sum.
 	above := add(root, one)
-	if c.holds(above, x, y) {
-		above = least(above, add(add(x, y), one), func(d *big.Int) bool { return !c.holds(d, x, y) })
+	if c.compare(above, x, y) >= 0 {
+		above = least(above, add(add(x, y), one), func(d *big.Int) bool { return c.compare(d, x, y) < 0 })
 	}
-	return sub(above, one), above, nil
+	if down = sub(above, one); c.compare(down, x, y) == 0 {
+		return down, down, nil
+	}
+	return down, above, nil
 }
 
 // Reserve returns the least reserve of asset out that holds d together with
@@ -147,6 +159,75 @@ func (c Curve) Reserve(d *big.Int, r [2]*big.Int, out int) (*big.Int, error) {
 		v[out] = n
 		return c.Holds(d, v)
 	}), nil
+}
+
+// Keep returns the least reserve of asset out that, together with the other
+// reserve of now, holds num/den of the invariant of was. For a constant product
+// it is exact. For a concentrated curve an invariant that is not a whole number
+// can make it one unit too much, and never too little.
+func (c Curve) Keep(was, now [2]*big.Int, out int, num, den *big.Int) (*big.Int, error) {
+	if empty(was[0], was[1], now[1-out]) {
+		return nil, ErrEmpty
+	}
+	if c.Amp.Sign() == 0 {
+		return Up(mul(was[0], was[1], num, num), mul(now[1-out], den, den)), nil
+	}
+	_, d, err := c.Invariant(was)
+	if err != nil {
+		return nil, err
+	}
+	least, err := c.Reserve(Up(mul(d, num), den), now, out)
+	if err != nil {
+		return nil, err
+	}
+	// The curve is symmetric, so reserves that change places hold the same.
+	now[out] = sub(least, one)
+	x, y := c.scaled(was)
+	if v, w := c.scaled(now); num.Cmp(den) == 0 && x.Cmp(w) == 0 && y.Cmp(v) == 0 {
+		return now[out], nil
+	}
+	return least, nil
+}
+
+// Grow returns the most shares that the reserves now carry when was carried an
+// amount of them, so that none holds less of the invariant.
+func (c Curve) Grow(was, now [2]*big.Int, shares *big.Int) (*big.Int, error) {
+	if empty(was[0], was[1], now[0], now[1]) {
+		return nil, ErrEmpty
+	}
+	if c.Amp.Sign() == 0 {
+		v := mul(shares, shares, now[0], now[1])
+		return v.Sqrt(v.Quo(v, mul(was[0], was[1]))), nil
+	}
+	_, before, err := c.Invariant(was)
+	if err != nil {
+		return nil, err
+	}
+	after, _, err := c.Invariant(now)
+	if err != nil {
+		return nil, err
+	}
+	return after.Quo(after.Mul(after, shares), before), nil
+}
+
+// Keeps reports whether each of the shares now holds at least as much of the
+// invariant as each did before.
+func (c Curve) Keeps(was, now [2]*big.Int, before, after *big.Int) (bool, error) {
+	if empty(was[0], was[1], now[0], now[1]) {
+		return false, ErrEmpty
+	}
+	if c.Amp.Sign() == 0 {
+		return mul(now[0], now[1], before, before).Cmp(mul(was[0], was[1], after, after)) >= 0, nil
+	}
+	d, _, err := c.Invariant(was)
+	if err != nil {
+		return false, err
+	}
+	e, _, err := c.Invariant(now)
+	if err != nil {
+		return false, err
+	}
+	return e.Mul(e, before).Cmp(d.Mul(d, after)) >= 0, nil
 }
 
 // Price is the marginal price of the first asset in the second, times Unit and

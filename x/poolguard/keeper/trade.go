@@ -13,7 +13,6 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/exact"
 	"github.com/terra-money/core/v2/x/pledgeway/market"
-	"github.com/terra-money/core/v2/x/poolguard/curve"
 	"github.com/terra-money/core/v2/x/poolguard/types"
 )
 
@@ -65,10 +64,10 @@ func fee(p *types.Pool, i int, amount sdkmath.Int, off types.Pool) (all, leaves 
 	return all, leaves, p.Credit(i, leaves)
 }
 
-// release lowers asset out to the least reserve that holds an invariant, and
-// returns what is freed.
-func release(p *types.Pool, d *big.Int, out int) (sdkmath.Int, error) {
-	least, err := p.At().Reserve(d, p.Big(), out)
+// release lowers asset out to the least reserve that leaves the shares of p
+// what they held of was, and returns what is freed.
+func release(was types.Pool, p *types.Pool, out int) (sdkmath.Int, error) {
+	least, err := p.At().Keep(was.Big(), p.Big(), out, p.Shares.BigInt(), was.Shares.BigInt())
 	if err != nil {
 		return sdkmath.Int{}, errorsmod.Wrap(pledgeway.ErrState, err.Error())
 	}
@@ -84,23 +83,11 @@ func release(p *types.Pool, d *big.Int, out int) (sdkmath.Int, error) {
 	return freed, nil
 }
 
-func invariant(p types.Pool) (down, up *big.Int, err error) {
-	down, up, err = p.At().Invariant(p.Big())
-	if err != nil {
-		err = errorsmod.Wrap(pledgeway.ErrState, err.Error())
-	}
-	return down, up, err
-}
-
 // swapped works out a sale of an amount of asset in.
 func swapped(p types.Pool, in int, amount sdkmath.Int, r *types.Receipt) (types.Pool, error) {
 	after, out := p.Copy(), 1-in
-	_, d, err := invariant(p)
-	if err != nil {
-		return p, err
-	}
 	after.Reserves[in] = after.Reserves[in].Add(amount)
-	gross, err := release(&after, d, out)
+	gross, err := release(p, &after, out)
 	if err != nil {
 		return p, err
 	}
@@ -122,12 +109,7 @@ func swapped(p types.Pool, in int, amount sdkmath.Int, r *types.Receipt) (types.
 // it, as if all of it were traded. The new shares can take a part of the other
 // asset at once, so that part counts as extracted.
 func addedOneSided(p types.Pool, in int, amount sdkmath.Int, r *types.Receipt) (types.Pool, error) {
-	after := p.Copy()
-	_, d, err := invariant(p)
-	if err != nil {
-		return p, err
-	}
-	off := p.Copy()
+	after, off := p.Copy(), p.Copy()
 	off.Reserves[in] = off.Reserves[in].Add(amount)
 	all, leaves, err := fee(&after, in, amount, off)
 	if err != nil {
@@ -135,11 +117,11 @@ func addedOneSided(p types.Pool, in int, amount sdkmath.Int, r *types.Receipt) (
 	}
 	// What is retained belongs to the shares that were there before.
 	after.Reserves[in] = after.Reserves[in].Add(amount.Sub(all))
-	down, _, err := invariant(after)
+	most, err := p.At().Grow(p.Big(), after.Big(), p.Shares.BigInt())
 	if err != nil {
-		return p, err
+		return p, errorsmod.Wrap(pledgeway.ErrState, err.Error())
 	}
-	supply, err := integer(new(big.Int).Quo(new(big.Int).Mul(p.Shares.BigInt(), down), d))
+	supply, err := integer(most)
 	if err != nil {
 		return p, err
 	}
@@ -161,12 +143,7 @@ func exitedOneSided(p types.Pool, out int, shares sdkmath.Int, r *types.Receipt)
 	if !after.Shares.IsPositive() {
 		return p, errorsmod.Wrap(pledgeway.ErrState, "the last shares can only leave in proportion")
 	}
-	_, d, err := invariant(p)
-	if err != nil {
-		return p, err
-	}
-	target := curve.Up(new(big.Int).Mul(d, after.Shares.BigInt()), p.Shares.BigInt())
-	gross, err := release(&after, target, out)
+	gross, err := release(p, &after, out)
 	if err != nil {
 		return p, err
 	}
@@ -201,15 +178,9 @@ func (k *Keeper) check(ctx sdk.Context, p, after types.Pool, r *types.Receipt) (
 		}
 	}
 	// No trade may lower what a share holds of the invariant.
-	_, was, err := invariant(p)
-	if err != nil {
-		return fail(err)
-	}
-	is, _, err := invariant(after)
-	if err != nil {
-		return fail(err)
-	}
-	if new(big.Int).Mul(is, p.Shares.BigInt()).Cmp(new(big.Int).Mul(was, after.Shares.BigInt())) < 0 {
+	if kept, err := p.At().Keeps(p.Big(), after.Big(), p.Shares.BigInt(), after.Shares.BigInt()); err != nil {
+		return fail(errorsmod.Wrap(pledgeway.ErrState, err.Error()))
+	} else if !kept {
 		return fail(refuse(types.ReasonInvariant, "the operation would take from the invariant"))
 	}
 	for _, out := range r.Outflow {
@@ -222,6 +193,7 @@ func (k *Keeper) check(ctx sdk.Context, p, after types.Pool, r *types.Receipt) (
 		}
 	}
 
+	var err error
 	if r.PriceBefore, err = p.Price(); err != nil {
 		return fail(err)
 	}

@@ -56,7 +56,15 @@ func (h handle) Check(ctx sdk.Context, req types.Request) (types.Decision, error
 
 func (h handle) AuthorizeAndConsume(ctx sdk.Context, req types.Request) (op types.Operation, replayed bool, err error) {
 	err = h.registered(ctx, req.Scope, func(ctx sdk.Context) (err error) {
-		op, replayed, err = h.k.charge(ctx, h.caller, req, false)
+		op, replayed, err = h.k.charge(ctx, h.caller, req, consume)
+		return err
+	})
+	return op, replayed, err
+}
+
+func (h handle) Record(ctx sdk.Context, req types.Request) (op types.Operation, replayed bool, err error) {
+	err = h.registered(ctx, req.Scope, func(ctx sdk.Context) (err error) {
+		op, replayed, err = h.k.charge(ctx, h.caller, req, record)
 		return err
 	})
 	return op, replayed, err
@@ -64,7 +72,7 @@ func (h handle) AuthorizeAndConsume(ctx sdk.Context, req types.Request) (op type
 
 func (h handle) ReserveRisk(ctx sdk.Context, req types.Request) (op types.Operation, replayed bool, err error) {
 	err = h.registered(ctx, req.Scope, func(ctx sdk.Context) (err error) {
-		op, replayed, err = h.k.charge(ctx, h.caller, req, true)
+		op, replayed, err = h.k.charge(ctx, h.caller, req, reserve)
 		return err
 	})
 	return op, replayed, err

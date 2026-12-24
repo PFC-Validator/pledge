@@ -1,6 +1,7 @@
 syntax = "proto3";
 package pledge.marketdata.v1;
 
+import "amino/amino.proto";
 import "cosmos_proto/cosmos.proto";
 import "gogoproto/gogo.proto";
 
@@ -86,9 +87,9 @@ message Source {
   // base, times 10^decimals. A quote has none.
   uint32 decimals = 5;
   oneof input {
-    Reference reference = 6;
-    Redemption redemption = 7;
-    Executable executable = 8;
+    Reference reference = 6 [(amino.oneof_name) = "marketdata/Reference"];
+    Redemption redemption = 7 [(amino.oneof_name) = "marketdata/Redemption"];
+    Executable executable = 8 [(amino.oneof_name) = "marketdata/Executable"];
   }
   // max_age_seconds is the oldest observation that is not stale.
   uint32 max_age_seconds = 9;

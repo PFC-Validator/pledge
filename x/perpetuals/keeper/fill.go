@@ -73,9 +73,6 @@ func settleOrder(m *types.Market, s *party, fee sdkmath.Int, q *prices, held err
 	}
 	m.Charge(&s.p, fee)
 	s.leg.Fee = fee
-	if least := m.Config.MinPositionLots; s.p.Lots != 0 && s.p.AbsLots() < least && (s.leg.Opened > 0 || s.before.AbsLots() >= least) {
-		return errorsmod.Wrapf(pledgeway.ErrLimit, "%s would have %d lots, and a position has at least %d", s.p.Trader, s.p.AbsLots(), least)
-	}
 	if s.leg.Opened == 0 {
 		// A reduction needs no price when the lots that stay are backed as well
 		// as before. With one it may also use margin that is not needed.
@@ -107,6 +104,28 @@ func settleOrder(m *types.Market, s *party, fee sdkmath.Int, q *prices, held err
 		return errorsmod.Wrapf(pledgeway.ErrInsufficient, "%s would have %s in funds for a position of %s", s.p.Trader, r.Funded, r.Value)
 	}
 	return nil
+}
+
+// checkSize refuses a position that is too small to be liquidated in time. One
+// that is smaller already may still be reduced.
+func checkSize(m types.Market, s *party) error {
+	least := m.Config.MinPositionLots
+	if s.p.Lots == 0 || s.p.AbsLots() >= least || s.leg.Opened == 0 && s.before.AbsLots() < least {
+		return nil
+	}
+	return errorsmod.Wrapf(pledgeway.ErrLimit, "%s would have %d lots, and a position has at least %d", s.p.Trader, s.p.AbsLots(), least)
+}
+
+// closed tells whether the market refuses every trade that opens lots. A budget
+// that is used up does not count: a group could use it up to leave positions
+// below the minimum, and it has room again by itself.
+func (k *Keeper) closed(ctx sdk.Context, m types.Market, q *prices, op string, value sdkmath.Int) bool {
+	if q == nil || m.Insurance.LT(m.Config.MinInsurance) {
+		return true
+	}
+	trial, _ := ctx.CacheContext()
+	err := k.gate(trial, m, types.ActionOpen, op, true, value)
+	return err != nil && !overBudget(pledgeway.Reasons(err))
 }
 
 // authorize asks the policy about a side that adds to a position.
@@ -221,6 +240,12 @@ func (k *Keeper) settleMatch(ctx sdk.Context, m *types.Market, executor string, 
 	if opens {
 		action = types.ActionOpen
 	}
+	for _, s := range []*party{buy, sell} {
+		// While nobody can open, there may be no other trade that lets the two out.
+		if err := checkSize(*m, s); err != nil && (opens || !k.closed(ctx, *m, q, operation(m.Id, receipt), value)) {
+			return fail(err)
+		}
+	}
 	if err := k.gate(ctx, *m, action, operation(m.Id, receipt), opens, value); err != nil {
 		return fail(err)
 	}
@@ -291,10 +316,11 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if failing.before.Lots == 0 || !missing.IsPositive() {
 		return fail(errorsmod.Wrapf(pledgeway.ErrState, "the position has %s for a value of %s and cannot be liquidated", risk.Equity, risk.Value))
 	}
-	most := failing.before.AbsLots()
-	if risk.Equity.GT(risk.Required(c.FullMarginBps)) {
-		part := exact.MulDivUp(sdkmath.NewIntFromUint64(most), sdkmath.NewInt(int64(c.CloseFactorBps)), sdkmath.NewInt(types.BasisPoints)).Uint64()
-		if most-part >= c.MinPositionLots {
+	held := failing.before.AbsLots()
+	most, urgent := held, risk.Equity.LTE(risk.Required(c.FullMarginBps))
+	if !urgent {
+		part := exact.MulDivUp(sdkmath.NewIntFromUint64(held), sdkmath.NewInt(int64(c.CloseFactorBps)), sdkmath.NewInt(types.BasisPoints)).Uint64()
+		if held-part >= c.MinPositionLots {
 			most = part
 		}
 	}
@@ -304,10 +330,15 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 		if err != nil {
 			return fail(market.NotFound(err, "order", msg.OrderId))
 		}
-		lots = min(lots, most, o.Lots-o.Filled)
+		if lots = min(lots, most, o.Lots-o.Filled); lots < held {
+			lots = min(lots, held-min(held, c.MinPositionLots))
+		}
 	}
 	if lots > most || lots < msg.MinLots {
 		return fail(errorsmod.Wrapf(pledgeway.ErrLimit, "%d lots of the position can be liquidated now", most))
+	}
+	if left := held - lots; left > 0 && left < c.MinPositionLots {
+		return fail(errorsmod.Wrapf(pledgeway.ErrLimit, "%d lots would be left, and a position has at least %d", left, c.MinPositionLots))
 	}
 	value, err := checkTrade(m, lots, msg.Price)
 	if err != nil {
@@ -379,7 +410,17 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if err := settleOrder(&m, taker, fee, &q, nil, true); err != nil {
 		return fail(err)
 	}
-	if err := k.gate(ctx, m, types.ActionLiquidate, operation(m.Id, receipt), true, value); err != nil {
+	// All that may be sold can be less than a position's minimum. Somebody
+	// without a position can take it over even so.
+	if lots < most || taker.leg.Opened < lots {
+		if err := checkSize(m, taker); err != nil {
+			return fail(err)
+		}
+	}
+	// Once a position is about to cost the insurance, no budget makes it wait.
+	if err := market.Atomic(ctx, func(ctx sdk.Context) error {
+		return k.gate(ctx, m, types.ActionLiquidate, operation(m.Id, receipt), true, value)
+	}); err != nil && !(urgent && overBudget(pledgeway.Reasons(err))) {
 		return fail(err)
 	}
 	if err := k.authorize(ctx, m, taker, msg.Liquidator, receipt, msg.Price); err != nil {

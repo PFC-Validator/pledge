@@ -44,22 +44,22 @@ func (s msgServer) Trip(ctx context.Context, msg *types.MsgTrip) (*types.MsgTrip
 }
 
 func (s msgServer) AuthorizeAndConsume(goCtx context.Context, msg *types.MsgAuthorizeAndConsume) (*types.MsgAuthorizeAndConsumeResponse, error) {
-	op, replayed, err := s.charge(goCtx, msg.Handler, msg.Request, false)
+	op, replayed, err := s.charge(goCtx, msg.Handler, msg.Request, consume)
 	return &types.MsgAuthorizeAndConsumeResponse{Operation: op, Replayed: replayed}, err
 }
 
 func (s msgServer) ReserveRisk(goCtx context.Context, msg *types.MsgReserveRisk) (*types.MsgReserveRiskResponse, error) {
-	op, replayed, err := s.charge(goCtx, msg.Handler, msg.Request, true)
+	op, replayed, err := s.charge(goCtx, msg.Handler, msg.Request, reserve)
 	return &types.MsgReserveRiskResponse{Operation: op, Replayed: replayed}, err
 }
 
-func (s msgServer) charge(goCtx context.Context, handler string, req types.Request, reserve bool) (types.Operation, bool, error) {
+func (s msgServer) charge(goCtx context.Context, handler string, req types.Request, how charging) (types.Operation, bool, error) {
 	ctx := sdk.UnwrapSDKContext(goCtx)
 	caller, err := s.k.caller(ctx, handler)
 	if err != nil {
 		return types.Operation{}, false, err
 	}
-	return s.k.charge(ctx, caller, req, reserve)
+	return s.k.charge(ctx, caller, req, how)
 }
 
 func (s msgServer) CommitRisk(goCtx context.Context, msg *types.MsgCommitRisk) (*types.MsgCommitRiskResponse, error) {

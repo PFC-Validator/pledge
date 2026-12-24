@@ -95,11 +95,20 @@ message Config {
   // beyond min_volume_bps of its largest open interest.
   uint64 min_premium_lots = 20;
   uint32 min_volume_bps = 21;
-  // A trade leaves a position with no lots or with at least min_position_lots,
-  // and a liquidation that would leave less may close all of it. Choose it so
-  // that the fee for liquidating a position pays for the transaction. Nobody
-  // liquidates a smaller one in time. Zero sets no minimum.
+  // A trade and a liquidation leave a position with no lots or with at least
+  // min_position_lots. While the market refuses to open lots, a trade that only
+  // closes them may leave fewer, because it can be the only way out. Only a taker without a position may get fewer, when they
+  // are all that one liquidation may sell. Nobody liquidates a position in time
+  // that does not pay for the transaction, so a market goes live only if the
+  // smallest sale pays the liquidator liquidation_cost, also at half the index.
   uint64 min_position_lots = 22;
+  // liquidation_cost is what the gas of one liquidation costs, in the quote
+  // denom.
+  string liquidation_cost = 23 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
 }
 
 // Lifecycle is where a market stands. A pause is not a lifecycle: it is the

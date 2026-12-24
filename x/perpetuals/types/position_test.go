@@ -38,7 +38,7 @@ func TestTradesKeepEveryUnit(t *testing.T) {
 func TestConfigOrder(t *testing.T) {
 	good := Config{
 		InitialMarginBps: 1_000, MaintenanceMarginBps: 500, FullMarginBps: 200, CloseFactorBps: 2_500, LiquidationBandBps: 100, LiquidationFeeBps: 100,
-		FillBandBps: 1_000, MaxOpenLots: 10, MaxPositionLots: 5, MinInsurance: sdkmath.ZeroInt(), MaxPriceAgeSeconds: 60, FundingPeriodSeconds: 3_600,
+		FillBandBps: 1_000, MaxOpenLots: 10, MaxPositionLots: 5, MinInsurance: sdkmath.ZeroInt(), LiquidationCost: sdkmath.ZeroInt(), MaxPriceAgeSeconds: 60, FundingPeriodSeconds: 3_600,
 		FundingGraceSeconds: 600, FundingShareBps: 10_000, MaxFundingBps: 125, MaxBasisBps: 125, PremiumMaxAgeSeconds: 60, MinVolumeBps: 1_000,
 	}
 	require.NoError(t, good.Validate())
@@ -54,6 +54,7 @@ func TestConfigOrder(t *testing.T) {
 		"small position":   func(c *Config) { c.MinPositionLots = c.MaxPositionLots + 1 },
 		"close factor":     func(c *Config) { c.CloseFactorBps = MinCloseFactorBps - 1 },
 		"insurance":        func(c *Config) { c.MinInsurance = sdkmath.NewInt(-1) },
+		"cost":             func(c *Config) { c.LiquidationCost = sdkmath.NewInt(-1) },
 		"grace":            func(c *Config) { c.FundingGraceSeconds = 3_600 },
 		"funding":          func(c *Config) { c.MaxFundingBps = 126 },
 		"age":              func(c *Config) { c.MaxPriceAgeSeconds = 0 },

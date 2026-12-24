@@ -109,6 +109,8 @@ func (m Market) validate() error {
 		return invalid("%s was never active and has positions", what)
 	case m.Lifecycle != Lifecycle_LIFECYCLE_INACTIVE && m.EpochUnixTime == 0:
 		return invalid("%s has no funding window", what)
+	case m.Lifecycle == Lifecycle_LIFECYCLE_ACTIVE && (m.Config.MinPositionLots == 0 || !m.Config.LiquidationCost.IsPositive()):
+		return invalid("%s is active and has no min_position_lots or liquidation_cost", what)
 	case m.Lifecycle == Lifecycle_LIFECYCLE_ACTIVE && m.WindowLots < m.LongLots:
 		return invalid("%s has more open lots than its funding window", what)
 	case ended != (m.EndedUnixTime > 0) || ended != (m.Reason != "") || !ended && m.Deficit.IsPositive():

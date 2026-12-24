@@ -97,5 +97,9 @@ func invalid(format string, args ...any) error {
 	return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, format, args...)
 }
 
+// maxTaken bounds what a budget can have used. Records are not bounded by its
+// capacity, and this is 2^64 of the greatest amount.
+var maxTaken = sdkmath.NewIntFromBigInt(new(big.Int).Lsh(big.NewInt(1), 192))
+
 // inRange accepts zero up to 2^128.
 func inRange(i sdkmath.Int) bool { return !i.IsNil() && !i.IsNegative() && i.LTE(maxAmount) }

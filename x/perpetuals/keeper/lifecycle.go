@@ -10,6 +10,7 @@ import (
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
+	operationalrisk "github.com/terra-money/core/v2/x/operationalrisk/types"
 	"github.com/terra-money/core/v2/x/perpetuals/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/exact"
@@ -342,6 +343,40 @@ func (k *Keeper) createMarket(ctx sdk.Context, msg *types.MsgCreateMarket) (*typ
 	return &types.MsgCreateMarketResponse{Custody: m.Custody, Commitment: commitment}, k.save(ctx, m)
 }
 
+// checkLiquidations refuses a config under which keepers would not liquidate
+// the smallest positions, or could not liquidate all of them. Whoever holds
+// both sides gains from either, and the insurance pays.
+func (k *Keeper) checkLiquidations(ctx sdk.Context, m types.Market, c types.Config) error {
+	q, err := k.price(ctx, m)
+	if err != nil {
+		return err
+	}
+	if !c.LiquidationCost.IsPositive() {
+		return errorsmod.Wrap(pledgeway.ErrNotAllowed, "liquidation_cost must say what the gas of a liquidation costs")
+	}
+	least, ok := c.SafePositionLots(m.Terms, q.index)
+	if !ok {
+		return errorsmod.Wrap(pledgeway.ErrNotAllowed, "the liquidator gets no fee, so no position is worth a liquidation")
+	}
+	if sdkmath.NewIntFromUint64(c.MinPositionLots).LT(least) {
+		return errorsmod.Wrapf(pledgeway.ErrNotAllowed, "min_position_lots is %d and must be at least %s: at the index %d a smaller sale does not pay for a gas of %s", c.MinPositionLots, least, q.index, c.LiquidationCost)
+	}
+	// Long and short positions can fail at the same index.
+	all := sdkmath.MinInt(m.Terms.Value(c.MaxOpenLots, q.index).MulRaw(2), exact.MaxAmount())
+	d, err := k.risk.Check(ctx, operationalrisk.Request{
+		Scope: scope(m.Id), Action: types.ActionLiquidate, Operation: operation("check", m.Id), Amounts: []operationalrisk.Amount{{Measure: m.Terms.QuoteDenom, Amount: all}},
+	})
+	if err != nil {
+		return err
+	}
+	for _, r := range d.Reasons {
+		if budgetReason(r.Code) {
+			return pledgeway.WithReasons(errorsmod.Wrapf(pledgeway.ErrNotAllowed, "the budget %s for %s must have room for %s%s, also in one operation: twice what max_open_lots is worth", r.Subject, types.ActionLiquidate, all, m.Terms.QuoteDenom), r.Code)
+		}
+	}
+	return nil
+}
+
 // activateMarket needs governance, a usable price and the declared insurance.
 func (k *Keeper) activateMarket(ctx sdk.Context, msg *types.MsgActivateMarket) error {
 	if msg.Authority != k.authority {
@@ -361,7 +396,7 @@ func (k *Keeper) activateMarket(ctx sdk.Context, msg *types.MsgActivateMarket) e
 	if !bytes.Equal(commitment, msg.Commitment) {
 		return errorsmod.Wrap(pledgeway.ErrConflict, "the approval names other rules")
 	}
-	if _, err := k.price(ctx, m); err != nil {
+	if err := k.checkLiquidations(ctx, m, m.Config); err != nil {
 		return err
 	}
 	if m.Insurance.LT(m.Config.MinInsurance) {
@@ -430,6 +465,11 @@ func (k *Keeper) approveConfig(ctx sdk.Context, msg *types.MsgApproveConfig) err
 	earliest := ctx.BlockHeight() + int64(m.Terms.NoticeBlocks)
 	if msg.EffectiveHeight < earliest || msg.EffectiveHeight > earliest+int64(params.MaxNoticeBlocks) {
 		return errorsmod.Wrapf(pledgeway.ErrLimit, "effective_height must be %d to %d", earliest, earliest+int64(params.MaxNoticeBlocks))
+	}
+	if m.Lifecycle <= types.Lifecycle_LIFECYCLE_ACTIVE {
+		if err := k.checkLiquidations(ctx, m, next.Config); err != nil {
+			return err
+		}
 	}
 	next.Approved, next.EffectiveHeight = true, msg.EffectiveHeight
 	emit(ctx, "ConfigApproved", m.Id, attr("version", number(next.Config.Version)), attr("effective_height", strconv.FormatInt(next.EffectiveHeight, 10)))

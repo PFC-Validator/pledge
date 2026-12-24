@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
 """Rehearse the upgrade and a day of Pledgeway-1 on seven local validators.
 
-  rehearsal OLD_TERRAD NEW_TERRAD [--out FILE]
+  rehearsal OLD_TERRAD NEW_TERRAD [--markets] [--out FILE]
 
 Seven validators with unequal power start on v2.23 and vote themselves up to
 v2.24. Votes turn on PFC's servicing fee, the price feed, the wallet list and
 the randomness key. An invoice, checked payments, a delegate's payments, a
-draw and a paid service call follow. Then validators and their sidecars fail.
+draw and a paid service call follow. Then test gold trades: a sealed round,
+orders through a gateway that is audited, a treasury, a vault, a perpetual, a
+loan and a guarded pool. Last, validators and their sidecars fail.
+
+With --markets, three validators start on v2.24 and do only the trading.
 
 Everything runs on loopback. The keys and the money are made for the run. All
 prices and wallet lists are fixtures. The evidence goes to a JSON file, also
@@ -17,11 +21,14 @@ import base64
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from datetime import datetime, timezone
+from decimal import Decimal
 import hashlib
+from itertools import count
 import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -38,25 +45,35 @@ parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.R
 parser.add_argument("old", type=Path)
 parser.add_argument("new", type=Path)
 parser.add_argument("--out", type=Path, default=root / "build/pledgeway-rehearsal.json", help="evidence file")
+parser.add_argument("--markets", action="store_true", help="only the trading, with three validators that start on v2.24")
+parser.add_argument("--tools", type=Path, help="directory with the tools, already built from this source")
 parser.add_argument("--port-offset", type=int, default=600, help="add this to every port")
 parser.add_argument("--keep", action="store_true", help="keep the nodes' homes and logs")
 options = parser.parse_args()
 old, new = options.old.resolve(), options.new.resolve()
 
-chain, dollar, gas = "Pledgeway-1", "utestusd", "uluna"
+chain, dollar, metal, gas = "Pledgeway-1", "utestusd", "utestgold", "uluna"
 network = f"cosmos:{chain}"
 governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
 price_feed, wallet_list, desk = "luna-usd", "demo/list", "desk/services"
 # Out of 100. No validator alone can stop the chain, and the first three can.
 powers = [20, 18, 16, 14, 12, 11, 9]
+if options.markets:
+    powers = powers[:3]
+everyone = {3: "All three", 7: "All seven"}[len(powers)]
 threshold = 5
 schema = "pledge.payments.v1.SettlePayload"  # the one that x402-local requires
 million = 1_000_000
 # Test dollars at genesis. The first ten accounts are those of the demo.
 dollars = dict(buyer=0, funder=95_000, supplier=0, servicer=0, collection=100_000, resolver=0, guardian=0, recovery=0,
                relay=0, pfc=0, payer=1_000, clean=0, listed=0, delegate=0, service=0, facilitator=0)
-trading = ["alliancelp", "incentives", "liquidationqueue", "liquidity", "marketapps", "marketdata", "marketexecution",
-           "marketprivacy", "marketrisk", "ordergateway", "perpetuals", "poolguard", "vaults"]
+# Test gold at genesis, and the accounts that trade. An ounce is worth 100.
+ounces = dict(operator=100, provider=110, borrower=10, bear=20, swapper=3)
+dollars |= dict(operator=10_100, provider=13_000, borrower=0, bidder=1_000, keeper=0, riskdesk=0, settler=0, strategist=0, treasurer=0,
+                bull=2_000, bear=0, swapper=1_000, long=120, short=150, taker=60, investor=200, gate=0, gatetrade=0)
+gold_feed = "gold-usd"
+trading = ["fees", "incentives", "liquidationqueue", "liquidity", "lpbook", "marketdata", "marketexecution", "marketprivacy", "marketrisk",
+           "operationalrisk", "perpetuals", "poolguard", "vaults"]
 
 evidence = dict(passed=False, started=datetime.now(timezone.utc).isoformat(), chain_id=chain,
                 simulated=["prices", "wallet list", "test dollars", "one operator runs every validator and key holder"],
@@ -76,7 +93,9 @@ def check(name, actual, expected=True):
 def run(*argv, **more):
     call = subprocess.run([str(a) for a in argv], capture_output=True, text=True, **more)
     if call.returncode:
-        raise Failed(f"{Path(argv[0]).name} {argv[1]} failed: {(call.stderr or call.stdout)[-2000:]}")
+        said = call.stderr or call.stdout
+        # The Cosmos commands print their help after the error.
+        raise Failed(f"{Path(argv[0]).name} {argv[1]} failed: {said.split('Usage:')[0][-2000:] or said[-2000:]}")
     return call.stdout.strip()
 
 
@@ -126,11 +145,63 @@ def b64(value):
     return base64.b64encode(value).decode()
 
 
+def small(amount):
+    """An amount in millionths, which has to be a whole number of them."""
+    value = Decimal(str(amount)) * million
+    if value != int(value):
+        raise ValueError(f"{amount} has more than six decimals")
+    return int(value)
+
+
+def coin(amount, denom=dollar):
+    return dict(denom=denom, amount=str(small(amount)))
+
+
+def message(kind, /, **fields):
+    return {"@type": f"/pledge.{kind}", **fields}
+
+
+def sign(key, document):
+    """A secp256k1 signature of the document's SHA-256, for test keys only."""
+    p, n = 2**256 - 2**32 - 977, 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFEBAAEDCE6AF48A03BBFD25E8CD0364141
+    base = (0x79BE667EF9DCBBAC55A06295CE870B07029BFCDB2DCE28D959F2815B16F81798, 0x483ADA7726A3C4655DA4FBFC0E1108A8FD17B448A68554199C47D08FFB10D4B8)
+
+    def add(a, b):
+        if a is None or b is None:
+            return a or b
+        if a[0] == b[0] and (a[1] + b[1]) % p == 0:
+            return None
+        slope = 3 * a[0] * a[0] * pow(2 * a[1], -1, p) if a == b else (b[1] - a[1]) * pow(b[0] - a[0], -1, p)
+        x = (slope * slope - a[0] - b[0]) % p
+        return x, (slope * (a[0] - x) - a[1]) % p
+    nonce, point = secrets.randbelow(n - 1) + 1, None
+    for bit in bin(nonce)[2:]:
+        point = add(point, point)
+        if bit == "1":
+            point = add(point, base)
+    r = point[0] % n
+    s = pow(nonce, -1, n) * (int.from_bytes(hashlib.sha256(document).digest(), "big") + r * int(key, 16)) % n
+    return r.to_bytes(32, "big") + min(s, n - s).to_bytes(32, "big")
+
+
+def permit(name, last, *budgets):
+    """A risk action that is allowed from the normal state up to the last one."""
+    states = ["STATE_NORMAL", "STATE_RESTRICTED", "STATE_EXIT_ONLY", "STATE_HALTED"]
+    return dict(name=name, permitted=states[:states.index(f"STATE_{last}") + 1], budgets=budgets)
+
+
+def rolling(id, denom, amount):
+    """At most so much of a denom in any five blocks."""
+    capacity = coin(amount, denom)["amount"]
+    return dict(id=id, measure=denom, capacity=capacity, max_per_operation=capacity, algorithm="WINDOW_ALGORITHM_ROLLING",
+                unit="WINDOW_UNIT_BLOCKS", window="5", bucket_width="1", refill="REFILL_RULE_EXPIRY", max_boundary_burst=capacity)
+
+
 class Validator:
     def __init__(self, number, work):
         self.number, self.power, self.name = number, powers[number - 1], f"validator-{number}"
         self.home, self.observations = work / self.name, work / f"observer-{number}"
-        self.sidecar = None
+        self.sidecar, self.quotes = None, dict(LUNA="0.5", GOLD="100")
         offset = options.port_offset + 10 * number
         self.rpc, self.rest = f"http://127.0.0.1:{26657 + offset}", f"http://127.0.0.1:{1317 + offset}"
         self.grpc, self.p2p = f"127.0.0.1:{9090 + offset}", f"127.0.0.1:{26656 + offset}"
@@ -160,8 +231,10 @@ class Validator:
         write(self.observations / "list.json", dict(publication=publication, count=len(listed), records=[
             dict(network=network, address=address, id=f"record-{address[-6:]}", category="sanctioned") for address in listed]))
 
-    def price(self, price):
-        write(self.observations / "prices.json", dict(quotes=[dict(base="LUNA", quote="USD", price=price, observed_at="now")]))
+    def price(self, **prices):
+        self.quotes |= prices
+        write(self.observations / "prices.json", dict(quotes=[
+            dict(base=base, quote="USD", price=price, observed_at="now") for base, price in self.quotes.items()]))
 
     def observe(self, tools):
         self.sidecar = subprocess.Popen([tools / "observerd", "-config", self.observations / "config.json"],
@@ -176,11 +249,13 @@ class Validator:
 
 class Rehearsal:
     def __init__(self, work):
-        self.work, self.tools = work, work / "tools"
+        self.work, self.tools = work, options.tools.resolve() if options.tools else work / "tools"
         self.validators = [Validator(n, work) for n in range(1, len(powers) + 1)]
         self.first, self.client = self.validators[0], self.validators[2]
-        self.binary, self.addresses, self.services = old, {}, []
+        self.binary, self.addresses, self.services = new if options.markets else old, {}, []
         self.owed = {name: amount * million for name, amount in dollars.items()}
+        self.gold = {name: ounces.get(name, 0) * million for name in dollars}
+        self.added, self.numbers = [], count(1)
         self.proposals, self.charges = 0, 0
 
     @contextmanager
@@ -214,15 +289,17 @@ class Rehearsal:
 
     # Transactions
 
-    def broadcast(self, title, signer, *messages):
+    def broadcast(self, title, signer, *messages, also=None):
+        """Send messages that one account signs, or two. The second also pays the gas."""
         rpc = self.first.rpc.replace("http:", "tcp:")
         path = self.work / f"tx-{signer}.json"
         write(path, dict(
             body=dict(messages=list(messages), memo="", timeout_height="0", extension_options=[], non_critical_extension_options=[]),
-            auth_info=dict(signer_infos=[], fee=dict(amount=[dict(denom=gas, amount="60000")], gas_limit="4000000", payer="", granter="")),
+            auth_info=dict(signer_infos=[], fee=dict(amount=[dict(denom=gas, amount="60000")], gas_limit="4000000", payer=self.addresses[also] if also else "", granter="")),
             signatures=[]))
-        write(path, run(self.binary, "tx", "sign", path, "--from", signer, "--home", self.client.home, "--keyring-backend", "test",
-                        "--chain-id", chain, "--node", rpc, "--output", "json"))
+        for name in filter(None, (signer, also)):
+            write(path, run(self.binary, "tx", "sign", path, "--from", name, "--home", self.client.home, "--keyring-backend", "test",
+                            "--chain-id", chain, "--node", rpc, "--output", "json", *(["--sign-mode", "direct-aux"] if also and name == signer else [])))
         sent = json.loads(run(self.binary, "tx", "broadcast", path, "--node", rpc, "--output", "json"))
         if sent["code"]:
             raise Failed(f"{title}: {sent['raw_log']}")
@@ -240,8 +317,8 @@ class Rehearsal:
         print(f"{tx['height']:>6} {txhash[:12]} {title}", flush=True)
         return tx
 
-    def send(self, title, signer, *messages):
-        tx = self.result(title, signer, self.broadcast(title, signer, *messages))
+    def send(self, title, signer, *messages, also=None):
+        tx = self.result(title, signer, self.broadcast(title, signer, *messages, also=also))
         if tx["code"]:
             raise Failed(f"{title}: {tx['raw_log']}")
         return tx
@@ -251,7 +328,7 @@ class Rehearsal:
         check(title, reason if tx["code"] and reason in tx["raw_log"] else tx["raw_log"] or "accepted", reason)
 
     def govern(self, *proposals):
-        """Propose, have all seven vote yes, and wait until everything passed."""
+        """Propose, have every validator vote yes, and wait until everything passed."""
         numbers = range(self.proposals + 1, self.proposals + len(proposals) + 1)
         self.proposals = numbers[-1]
         proposer = self.first.name
@@ -273,8 +350,8 @@ class Rehearsal:
 
     # Payments
 
-    def balance(self, name, height=None):
-        return int(self.first.get(f"/cosmos/bank/v1beta1/balances/{self.addresses[name]}/by_denom", height, denom=dollar)["balance"]["amount"])
+    def balance(self, name, height=None, denom=dollar):
+        return int(self.first.get(f"/cosmos/bank/v1beta1/balances/{self.addresses[name]}/by_denom", height, denom=denom)["balance"]["amount"])
 
     def paid(self, name, amount):
         """Book a payment out of the desk's vault and compare the chain with it."""
@@ -302,13 +379,17 @@ class Rehearsal:
 
     def build(self):
         """Build the tools before there is a chain that compiling could slow."""
+        if options.tools:
+            return
         self.tools.mkdir()
-        run("go", "build", "-o", str(self.tools) + "/", "./cmd/observerd", "./cmd/beacon-dkg", "./cmd/draw-verify",
-            "./cmd/x402-local", "./scripts/pledgeway/demo", cwd=root)
+        tools = ["./cmd/observerd", "./cmd/ordergateway"]
+        if not options.markets:
+            tools += ["./cmd/beacon-dkg", "./cmd/draw-verify", "./cmd/x402-local", "./scripts/pledgeway/demo"]
+        run("go", "build", "-o", str(self.tools) + "/", *tools, cwd=root)
 
     def genesis(self):
         def cli(node, *argv):
-            return run(old, *argv, "--home", node.home)
+            return run(self.binary, *argv, "--home", node.home)
         keyring = "--keyring-backend", "test", "--keyring-dir", self.client.home
         each(lambda v: cli(v, "init", v.name, "--chain-id", chain), self.validators)
         names = [v.name for v in self.validators] + list(dollars)
@@ -316,13 +397,16 @@ class Rehearsal:
         self.addresses = {key["name"]: key["address"] for key in json.loads(cli(self.client, "keys", "list", "--output", "json", *keyring))}
         path = self.first.home / "config/genesis.json"
         cli(self.first, "genesis", "bulk-add-genesis-account", write(self.work / "accounts.json", [
-            dict(address=self.addresses[name], coins=[dict(denom=gas, amount=str(1000 * million))] + (
-                [dict(denom=dollar, amount=str(dollars[name] * million))] if dollars.get(name) else [])) for name in names]))
+            dict(address=self.addresses[name], coins=[dict(denom=denom, amount=str(amount * million)) for denom, amount in (
+                (gas, 1000), (metal, ounces.get(name, 0)), (dollar, dollars.get(name, 0))) if amount]) for name in names]))
         genesis = json.loads(path.read_text())
-        genesis["app_state"]["bank"]["denom_metadata"].append(dict(
-            description="Test dollars of Pledgeway-1. Worth nothing.", base=dollar, display="testusd", name="Test dollar", symbol="TESTUSD",
-            denom_units=[dict(denom=dollar, exponent=0), dict(denom="testusd", exponent=6)]))
+        genesis["app_state"]["bank"]["denom_metadata"] += [dict(
+            description=f"{name}s of Pledgeway-1. Worth nothing.", base=base, display=base[1:], name=name, symbol=base[1:].upper(),
+            denom_units=[dict(denom=base, exponent=0), dict(denom=base[1:], exponent=6)])
+            for base, name in ((metal, "Test ounce"), (dollar, "Test dollar"))]
         genesis["app_state"]["gov"]["params"].update(voting_period="15s", expedited_voting_period="5s")
+        if options.markets:
+            genesis["consensus"]["params"]["abci"] = dict(vote_extensions_enable_height="2")
         write(path, genesis)
         collected = self.first.home / "config/gentx"
         collected.mkdir()
@@ -361,24 +445,38 @@ class Rehearsal:
     def start(self, validators, *argv):
         each(lambda v: v.localnet("start", *argv), validators)
 
+    def start_new(self):
+        """Start on the new version at once, with a sidecar for every node."""
+        self.prepare_sidecars()
+        self.report_observations()
+        self.start(self.validators, "--binary", new)
+
     def caught_up(self, validators):
         def level():
             top = max(v.height() for v in self.validators)
             return all(not v.call("status")["sync_info"]["catching_up"] and v.height() >= top - 2 for v in validators)
         wait("the validators caught up", level, 120)
         height = min(v.height() for v in self.validators) - 1
-        check(f"All seven have the same block and state at height {height}", len({v.block(height) for v in self.validators}), 1)
+        check(f"{everyone} have the same block and state at height {height}", len({v.block(height) for v in self.validators}), 1)
 
     def prepare_sidecars(self):
         for v in self.validators:
             v.observations.mkdir()
             v.wallets(1)
-            v.price("0.5")
+            v.price()
             write(v.observations / "config.json", dict(
                 listen=f"unix://{v.observations}/sock", interval_seconds=1,
                 prices=[dict(source="fixture/1", file=str(v.observations / "prices.json"))],
                 fixture_lists=[dict(source=wallet_list, file=str(v.observations / "list.json"), networks=[dict(id=network, prefix="terra")])]))
             v.observe(self.tools)
+
+    def report_observations(self):
+        """Let every node ask its sidecar from its next start on."""
+        for v in self.validators:
+            path = v.home / "config/app.toml"
+            # A home that v2.24 made has the table already.
+            config = path.read_text().split("\n[observations]")[0]
+            write(path, config + f'\n[observations]\nsidecar = "unix://{v.observations}/sock"\n')
 
     def ceremony(self, activation):
         """Seven holders make a key that five of them can use."""
@@ -413,9 +511,7 @@ class Rehearsal:
         self.prepare_sidecars()
         wait("all seven reach the upgrade", lambda: all((v.home / "data/upgrade-info.json").exists() for v in self.validators))
         each(lambda v: v.localnet("stop"), self.validators)
-        for v in self.validators:
-            with (v.home / "config/app.toml").open("a") as file:
-                file.write(f'\n[observations]\nsidecar = "unix://{v.observations}/sock"\n')
+        self.report_observations()
         # Three holders keep their shares back for now.
         for v in self.validators[:threshold - 1]:
             self.hold_share(v)
@@ -457,8 +553,8 @@ class Rehearsal:
         self.oracles_agree("All seven report the price and the wallet list")
         evidence["oracles"] = dict(activation_height=self.activation, price=self.price(), wallet_list=self.source())
 
-    def price(self):
-        return self.first.get("/pledge/priceoracle/v1/price", feed=price_feed)
+    def price(self, feed=price_feed):
+        return self.first.get("/pledge/priceoracle/v1/price", feed=feed)
 
     def source(self):
         return self.first.get("/pledge/listoracle/v1/source_status", source=wallet_list)
@@ -626,14 +722,19 @@ class Rehearsal:
         evidence["draw"] = dict(epoch=self.epoch, waiting=waiting, round=ready, proof=json.loads(proof.read_text()), verified=verified,
                                 population="invoices/R1 and 99 made-up names")
 
+    def secret(self, name):
+        return run(new, "keys", "export", name, "--unarmored-hex", "--unsafe", "--yes", "--home", self.client.home, "--keyring-backend", "test")
+
+    def public(self, name):
+        return json.loads(run(new, "keys", "show", name, "--pubkey", "--home", self.client.home, "--keyring-backend", "test"))["key"]
+
     def service_call(self):
         def key(name):
             path = self.work / f"{name}.key"
             path.touch(0o600)
-            path.write_text(run(new, "keys", "export", name, "--unarmored-hex", "--unsafe", "--yes", "--home", self.client.home,
-                                "--keyring-backend", "test"))
+            path.write_text(self.secret(name))
             return path
-        public = json.loads(run(new, "keys", "show", "service", "--pubkey", "--home", self.client.home, "--keyring-backend", "test"))["key"]
+        public = self.public("service")
         self.send("The service names the key of its offers", "service", {
             "@type": "/pledge.payments.v1.MsgSetOfferKey", "payee": self.addresses["service"], "public_key": public})
         tool, common = self.tools / "x402-local", ("-chain-id", chain)
@@ -671,9 +772,520 @@ class Rehearsal:
         check("A light client proves the payment", receipt["proven"])
         evidence["service_call"] = dict(payment=payments[0], receipt=receipt)
 
+    # Trading in test gold. Every amount below was worked out by hand first.
+
+    def book(self, title, dollars={}, gold={}):
+        """Add these changes to what accounts are owed, and compare the chain with it."""
+        for denom, owed, changes in (dollar, self.owed, dollars), (metal, self.gold, gold):
+            for name, change in changes.items():
+                owed[name] = owed.get(name, 0) + small(change)
+            if changes:
+                check(f"{title}: {denom}", {n: self.balance(n, denom=denom) for n in changes}, {n: owed[n] for n in changes})
+
+    def operation(self):
+        return f"rehearsal-{next(self.numbers)}"
+
+    def module(self, name):
+        """The account of a module, which is also its handler of risk actions."""
+        found = run(new, "debug", "addr", hashlib.sha256(name.encode()).hexdigest()[:40])
+        return re.search(r"terra1[a-z0-9]{38}\b", found)[0]
+
+    def gold_is(self, price):
+        """Have every sidecar read another price, and wait for all of them."""
+        for v in self.validators:
+            v.price(GOLD=price)
+
+        def agreed():
+            found = self.price(gold_feed)
+            return found["state"] == "PRICE_STATE_FRESH" and found["price"]["value"] == str(small(price)) and found["price"]["power"] == str(sum(powers))
+        wait(f"gold is at {price}", agreed, 120)
+        check(f"{everyone} report gold at {price}", True)
+
+    def tell(self, title, signer, *messages, event):
+        """Send messages and return the object that an event names."""
+        tx = self.send(title, signer, *messages)
+        return next(a["value"] for e in tx["events"] if e["type"] == event for a in e["attributes"] if a["key"] == "object_id")
+
+    def limit(self, owner, scope, module, actions, budgets=(), signals=(), triggers=()):
+        """The risk limits of a market or a pool."""
+        handler, who = self.module(module), self.addresses
+        return message(
+            "operationalrisk.v1.MsgRegisterScope", owner=who[owner], namespace_owner=who[owner], appointment="APPOINTMENT_GOVERNANCE", version=dict(
+                scope=scope, handler=dict(address=handler, code=f"native/{module}/1"), event_version=1, budgets=budgets, triggers=triggers,
+                actions=[*actions, permit("inbound.receive", "HALTED"), permit("inbound.record", "HALTED")], signals=[dict(
+                    name=name, schema_version=1, unit=unit, producer=handler, source="fixture", max_age_seconds="1000000", max_future_skew_seconds="30",
+                    stale_state="STATE_RESTRICTED", conflict_state="STATE_RESTRICTED", history=4) for name, unit in signals],
+                recovery=dict(guardian=who["guardian"], requester=who[owner], reconciler=handler, authority=[who["recovery"], who["resolver"]],
+                              threshold=2, delay_blocks="2", expiry_blocks="50")))
+
+    def order(self, signer, kind, denom, quantity, payload, height=None):
+        """An order as JSON for the chain, and the bytes that its signer signs."""
+        expires = None if height else int(time.time()) + 3600
+        nonce, digest = self.operation(), hashlib.sha256(kind.encode()).digest()
+        doc = dict(chain_id=chain, type=kind, type_version=1, schema_hash=b64(digest), principal=self.addresses[signer], nonce=nonce,
+                   deadline=dict(height=str(height or 0), unix_time=str(expires or 0)), denom=denom, quantity=str(quantity), payload=b64(payload), executors=[])
+        return doc, encode(chain, kind, 1, digest, self.addresses[signer], nonce, None, encode(height, expires), denom, str(quantity), payload)
+
+    def signature(self, signer, domain, body):
+        return sign(self.secret(signer), domain.encode() + b"\0" + body)
+
+    def spot_order(self, signer, market, kind, side, lots, price, height):
+        """Put the most that an order can cost aside, and return the order."""
+        found = self.first.get("/pledge/marketexecution/v1/fee", market=market)
+        fee, clearing = found["fee"], found["clearing_account"]
+        check(f"The fee of {market} is 10 basis points", fee["bps"], 10)
+        denom, most = (dollar, lots * price) if side == 1 else (metal, lots)
+        most, reservation = small(most) + small(most) // 1000, f"{signer}/{self.operation()}"
+        self.send(f"{signer} puts {most} {denom} aside", signer, message(
+            "collateral.v1.MsgReserve", signer=self.addresses[signer], id=reservation, vault=f"{signer}/vault", amount=dict(denom=denom, amount=str(most)),
+            beneficiary=clearing, purpose="order", handler="marketexecution.order", expires=dict(height=str(height + 5000)), allow_partial=True))
+        payload = encode(market, side, lots, price, None, self.addresses[signer], f"{signer}/vault", reservation, encode(int(fee["revision"]), 10))
+        return self.order(signer, kind, denom, most, payload, height)
+
+    def open_markets(self):
+        """Governance prices gold and sets the trade fee. Then the markets open."""
+        who, soon = self.addresses, self.ahead(30)
+
+        def asset(denom):
+            return hashlib.sha256("\0".join(("pledge.marketdata.v1.Asset", chain, "1", denom)).encode()).hexdigest()
+        data = self.first.get("/pledge/marketdata/v1/params")["params"] | dict(allow_simulated=True)
+        fees = self.first.get("/pledge/fees/v1/params")["params"] | dict(notice_blocks="1")
+        active = self.first.get("/pledge/fees/v1/schedule")["active"] or dict(revision="0")
+        limits = self.first.get("/pledge/liquidity/v1/params")["params"] | dict(min_delay_blocks="2")
+        self.govern(
+            ("Turn the gold price on", [message("priceoracle.v1.MsgSetFeed", authority=governance, feed=dict(
+                id=gold_feed, version="1", base="GOLD", quote="USD", decimals=6, min_value="1", max_value=str(small(10_000)), max_age_seconds=10,
+                max_ahead_seconds=5, stale_after_blocks=60, stale_after_seconds=60, activation_height=str(soon), source="fixture/1", simulated=True))]),
+            ("Price test gold in test dollars", [
+                message("marketdata.v1.MsgUpdateParams", authority=governance, params=data),
+                *[message("marketdata.v1.MsgSetAsset", authority=governance, asset=dict(
+                    chain_id=chain, kind="ASSET_KIND_BANK", reference=denom, symbol=denom[1:].upper(), decimals=6)) for denom in (metal, dollar)],
+                message("marketdata.v1.MsgSetSource", authority=governance, source=dict(
+                    id=gold_feed, base=dict(id=asset(metal), version="1"), quote=dict(id=asset(dollar), version="1"), decimals=6, max_age_seconds=60,
+                    min_value="0", max_value="0", reference=dict(feed=gold_feed, feed_version="1", base="GOLD", quote="USD"))),
+                message("marketdata.v1.MsgSetPin", authority=governance, pin=dict(
+                    base_denom=metal, quote_denom=dollar, source=dict(id=gold_feed, version="1")))]),
+            ("Take 0.10% of every trade for the community pool", [
+                message("fees.v1.MsgUpdateParams", authority=governance, params=fees),
+                message("fees.v1.MsgSetSchedule", authority=governance, schedule=dict(
+                    predecessor=active["revision"], effective_height=str(soon), reference="rehearsal", rules=[dict(
+                        module="marketexecution", action="trade", formula="FORMULA_SHARE", rate_bps=10, denoms=[metal, dollar])]))]),
+            ("Allow a simulated pool for the treasury", [
+                message("alliancelp.v1.MsgCreateSimulatedPool", authority=governance, id="gold", denom_a=metal, denom_b=dollar, fee_bps=30, fee_mode="FEE_MODE_CLAIMABLE"),
+                message("alliancelp.v1.MsgRegisterVenue", authority=governance, id="bourse/lp", kind="simulated", pool="gold"),
+                message("liquidity.v1.MsgUpdateParams", authority=governance, params=limits)]))
+        operator, risk, settler = who["operator"], who["riskdesk"], who["settler"]
+        self.send("The operator registers its order types and spot markets", "operator",
+                  message("policy.v1.MsgCreateNamespace", owner=operator, name="bourse"),
+                  *[message("intents.v1.MsgRegisterType", publisher=operator, name=f"bourse/{name}", version=1, schema=f"bourse/{name}",
+                            handler=handler, fill_rule="FILL_RULE_PARTIAL") for name, handler in (
+                                ("spot-order", "marketexecution.order"), ("sealed-order", "marketexecution.order"), ("perp-order", "perpetuals.order"))],
+                  *[message("marketexecution.v1.MsgCreateMarket", owner=operator, id=f"bourse/{name}", base_denom=metal, quote_denom=dollar,
+                            lot=str(million), tick=str(million), min_lots="1", batch_blocks="1") for name in ("spot", "sealed")],
+                  message("marketprivacy.v1.MsgRegisterVenue", owner=operator, market="bourse/sealed", terms=dict(
+                      commit_blocks="30", reveal_blocks="10", settle_blocks="60", intent_type="bourse/sealed-order", intent_version=1)))
+        each(lambda name: self.send(f"{name} opens a vault for orders", name,
+                                    message("policy.v1.MsgCreateNamespace", owner=who[name], name=name),
+                                    message("collateral.v1.MsgCreateVault", owner=who[name], id=f"{name}/vault", handlers=["marketexecution.order"],
+                                            denoms=[metal, dollar], backend="BACKEND_ESCROW"),
+                                    message("collateral.v1.MsgDeposit", depositor=who[name], operation_id=self.operation(), vault=f"{name}/vault",
+                                            amount=coin(2_000) if name == "bull" else coin(20, metal))), ["bull", "bear"])
+        # A lot of the perpetual is an ounce, and its tick is a cent.
+        wait("the gold price arrives", lambda: self.price(gold_feed).get("state") == "PRICE_STATE_FRESH")
+        self.gold_is("100")
+        perp = "bourse/perp"
+        self.send("The operator makes the perpetual and insures it with 100", "operator",
+                  message("perpetuals.v1.MsgCreateMarket", owner=operator, id=perp, terms=dict(
+                      quote_denom=dollar, index_denom=metal, lot=str(million), tick="10000", risk_authority=risk, settlement_authority=settler,
+                      notice_blocks="5", final_price_seconds="1000"), config=dict(
+                          initial_margin_bps=1000, maintenance_margin_bps=500, full_margin_bps=200, close_factor_bps=5000, liquidation_band_bps=100,
+                          liquidation_fee_bps=100, liquidator_share_bps=5000, fill_band_bps=1000, max_open_lots="1000", max_position_lots="500",
+                          min_insurance=str(small(100)), max_price_age_seconds="60", max_basis_bps=125, funding_period_seconds="15", funding_grace_seconds="14",
+                          funding_share_bps=10000, max_funding_bps=100, premium_max_age_seconds="60", min_premium_lots="1", min_volume_bps=1, min_position_lots="1")),
+                  self.limit("operator", f"market/{perp}", "perpetuals", [
+                      permit("perpetuals.open", "NORMAL"), permit("perpetuals.reduce", "RESTRICTED"), permit("perpetuals.liquidate", "RESTRICTED"),
+                      permit("perpetuals.withdraw_margin", "NORMAL"), permit("perpetuals.exit", "EXIT_ONLY")]),
+                  message("perpetuals.v1.MsgFundInsurance", payer=operator, operation_id=self.operation(), market=perp, amount=str(small(100))))
+        made = self.first.get("/pledge/perpetuals/v1/market", id=perp)
+        who["perpetual"] = made["market"]["custody"]
+        self.book("The insurance is paid", dollars=dict(operator=-100, perpetual=100))
+        self.govern(
+            ("Open the perpetual under exactly these rules", [
+                message("perpetuals.v1.MsgActivateMarket", authority=governance, market=perp, commitment=made["commitment"])]),
+            ("Open the sealed market", [message("marketprivacy.v1.MsgSetVenueActive", authority=governance, market="bourse/sealed", active=True)]))
+        who["community pool"], who["reward budget"] = self.module("distribution"), self.module("incentives")
+
+    def sealed_round(self):
+        """Two orders that nobody can read until both are in trade at one price.
+
+        The buyer bids 104 and the seller asks 100 for 10 ounces, so both get
+        102. Each pays 0.10% of what it gives: 1.02 dollars and 0.01 ounces."""
+        market, who = "bourse/sealed", self.addresses
+
+        def now():
+            found, height = self.first.get("/pledge/marketprivacy/v1/venue", market=market)["schedule"], self.first.height()
+            return {key: int(value) for key, value in found.items() if key != "phase"} | dict(phase=found["phase"], left=int(found["reveal_height"]) - height)
+        wait("a round has time for orders", lambda: now()["phase"] == "PHASE_COMMIT" and now()["left"] >= 25, 120)
+        at = now()
+        self.round = dict(number=at["round"], end=at["end_height"])
+
+        def commit(name):
+            doc, body = self.spot_order(name, market, "bourse/sealed-order", *((1, 10, 104) if name == "bull" else (2, 10, 100)), at["end_height"])
+            salt = os.urandom(32)
+            sealed = encode(chain, market, at["round"], who[name], salt, body)
+            self.send(f"{name} commits to a sealed order", name, message(
+                "marketprivacy.v1.MsgCommit", committer=who[name], market=market, round=str(at["round"]),
+                hash=b64(hashlib.sha256(b"pledge.marketprivacy.v1.SealedOrder\0" + sealed).digest())))
+            return dict(sender=who["keeper"], market=market, round=str(at["round"]), committer=who[name], salt=b64(salt), doc=doc,
+                        public_key=self.public(name), signature=b64(self.signature(name, "pledge.intents.v1.IntentDoc", body)))
+        reveals = each(commit, ["bull", "bear"])
+        wait("the round is revealed", lambda: now()["phase"] == "PHASE_REVEAL")
+        digest = self.first.get("/pledge/marketprivacy/v1/round", market=market, number=at["round"])["round"]["set_digest"]
+        self.send("The keeper reveals both orders", "keeper", *[message("marketprivacy.v1.MsgReveal", set_digest=digest, **reveal) for reveal in reveals])
+        wait("the round is settled", lambda: now()["phase"] == "PHASE_SETTLE")
+        for title in ("The keeper loads the round", "The keeper settles the round"):
+            self.advance(title)
+        found = self.first.get("/pledge/marketprivacy/v1/round", market=market, number=at["round"])["round"]
+        check("Both sealed orders trade at 102", (found["reveals"], found["price"]), ("2", "102"))
+        self.book("The sealed round paid", dollars={"bull": -2_000, "bear": 1_020, "community pool": "1.02"},
+                  gold={"bull": 10, "bear": -20, "community pool": "0.01"})
+        self.vault_has("bull's vault has 978.98 left", "bull/vault", dollar, "978.98")
+        self.vault_has("bear's vault has 9.99 left", "bear/vault", metal, "9.99")
+        evidence["sealed_round"] = found
+
+    def advance(self, title):
+        self.send(title, "keeper", message("marketprivacy.v1.MsgAdvance", executor=self.addresses["keeper"], market="bourse/sealed",
+                                           round=str(self.round["number"])))
+
+    def vault_has(self, title, vault, denom, amount):
+        ledger = next(x for x in self.first.get("/pledge/collateral/v1/vault", id=vault)["ledgers"] if x["denom"] == denom)
+        check(f"{title}, and nothing is put aside", (ledger["credited"], ledger["reserved"]), (str(small(amount)), "0"))
+
+    def gateway(self):
+        """A gateway brings two orders and their settlement to the chain, and an
+        audit compares its receipts with the blocks.
+
+        2 ounces trade at 100. The fees are 0.2 dollars and 0.002 ounces."""
+        market, topic, who, home = "bourse/spot", "bourse/settle", self.addresses, self.work / "gateway"
+        run(new, "init", "gateway", "--chain-id", chain, "--home", home)  # for a fresh ed25519 key
+        pair = base64.b64decode(json.loads((home / "config/priv_validator_key.json").read_text())["priv_key"]["value"])
+        for name, text in (("receipt.key", pair[:32].hex()), ("relay.keys", self.secret("gate") + "\n" + self.secret("gatetrade"))):
+            (home / name).touch(0o600)
+            (home / name).write_text(text)
+        keys = write(home / "keys.json", dict(gateway="gateway", keys=[dict(
+            id=hashlib.sha256(pair[32:]).hexdigest(), public_key=pair[32:].hex(), from_ms=int(time.time() * 1000) - 60_000)]))
+        self.send("The operator makes the gateway's topic", "operator", message("topics.v1.MsgCreateTopic", owner=who["operator"], topic=dict(
+            id=topic, visibility="VISIBILITY_PUBLIC", publishers=[who["gate"]], executors=[who["gate"]], handlers=["marketexecution.settle"])))
+        listen, admin = (f"127.0.0.1:{port + options.port_offset}" for port in (8095, 8096))
+        terms = "-chain-id", chain, "-market", market, "-topic", topic, "-orders", "bourse/spot-order"
+        service = subprocess.Popen([self.tools / "ordergateway", *terms, "-listen", listen, "-admin", admin, "-node", self.first.grpc, "-dir", home / "queue",
+                                    "-receipt-key", home / "receipt.key", "-keys", keys, "-relay-keys", home / "relay.keys"],
+                                   stdin=subprocess.DEVNULL, stderr=(home / "log").open("a"))
+        self.services.append(service)
+
+        def ask(path, body=None):
+            if service.poll() is not None:
+                raise Failed("ordergateway stopped: " + (home / "log").read_text()[-500:])
+            try:
+                with urlopen(Request(f"http://{listen}/v1/{path}", data=body), timeout=30) as response:
+                    return json.load(response)
+            except HTTPError as error:
+                raise Failed(f"ordergateway: {error.read().decode()[:500]}") from error
+
+        def answers():
+            try:
+                return ask("keys")
+            except OSError:
+                return None
+        check("The gateway publishes its receipt key", wait("the gateway answers", answers)["keys"][0]["public_key"], pair[32:].hex())
+        kept = []
+
+        def request(title, name, kind, number, body, end):
+            first = ask("requests", body)
+            done = wait(title, lambda: (lambda a: a if a["status"] not in ("received", "queued") else None)(ask(f"requests/{who[name]}/{kind}/{number}")))
+            print(f"       {title}: {done['status']}")
+            check(title, done["status"], end)
+            kept.append(dict(request=b64(body), receipts=list(dict.fromkeys(r["bytes"] for r in first["receipts"] + done["receipts"]))))
+        height = self.first.height() + 1000
+        for name, side in (("bull", 1), ("bear", 2)):
+            doc, body = self.spot_order(name, market, "bourse/spot-order", side, 2, 100, height)
+            signature = self.signature(name, "pledge.intents.v1.IntentDoc", body)
+            request(f"The gateway places the order of {name}", name, "place", doc["nonce"],
+                    encode(encode(body, base64.b64decode(self.public(name)), signature)), "accepted")
+        preview = ask("market")["preview"]
+        check("The next batch is 2 ounces at 100", (preview["result"]["lots"], preview["result"]["price"]), ("2", "100"))
+        settle = encode(1, chain, market, who["keeper"], "settle-1", encode(height), int(preview["result"]["number"]), base64.b64decode(preview["digest"]))
+        signature = self.signature("keeper", "pledge.ordergateway.v1.SettleTerms", settle)
+        request("The gateway settles the batch", "keeper", "settle", "settle-1",
+                encode(None, encode(settle, base64.b64decode(self.public("keeper")), signature)), "settled")
+        self.book("The orders of the gateway paid", dollars={"bear": 200, "community pool": "0.2"}, gold={"bull": 2, "community pool": "0.002"})
+        self.vault_has("bull's vault has 778.78 left", "bull/vault", dollar, "778.78")
+        self.vault_has("bear's vault has 7.988 left", "bear/vault", metal, "7.988")
+        self.blocks(3)
+        audit = json.loads(run(self.tools / "ordergateway", "audit", *terms, "-node", self.validators[1].grpc, "-gateway", f"http://{listen}",
+                               "-keys", keys, "-receipts", write(home / "mine.json", kept)))
+        check("The audit finds nothing against the gateway", audit["findings"], [])
+        evidence["gateway"] = dict(audit=audit, keys=json.loads(keys.read_text()), requests=kept)
+
+    def tick_epoch(self, number):
+        """Take every step of one epoch, each in its own block."""
+        treasury = "bourse/treasury"
+
+        def mandate():
+            return self.first.get("/pledge/liquidity/v1/mandate", id=treasury)["mandate"]
+        wait(f"epoch {number} can begin", lambda: self.first.height() + 1 >= int(mandate()["next_epoch_height"]))
+        steps = 0
+        while steps == 0 or mandate()["epoch"]["phase"] != "PHASE_CLOSED":
+            steps += 1
+            if steps > 9:
+                raise Failed(f"epoch {number} of the treasury does not end")
+            self.send(f"The keeper ticks epoch {number}, step {steps}", "keeper",
+                      message("liquidity.v1.MsgTick", signer=self.addresses["keeper"], mandate=treasury))
+        epoch = mandate()["epoch"]
+        check(f"Epoch {number} ends in order", (epoch["number"], epoch["held_reason"], epoch["failures"], epoch["cost"]), (str(number), "", 0, "0"))
+        return epoch
+
+    def treasury(self):
+        """The treasury has 10 ounces and 1,000 dollars, and its plan is to have
+        half of the 2,000 in a pool of 100 ounces and 10,000 dollars.
+
+        It provides 5 ounces and 500 dollars and gets a 21st of the pool. A
+        trader then sells the pool 700 dollars. The fee of 0.3% is 2.1, so 0.1
+        is the treasury's. Of that half goes home, 0.02 stays and 0.03 pays
+        rewards. The trader gets 105 * 697.9 / 11,197.9 ounces."""
+        who, treasury, venue, scope = self.addresses, "bourse/treasury", "bourse/lp", "bourse/treasury.bourse.lp"
+        operator, strategist, provider = who["operator"], who["strategist"], who["provider"]
+
+        def rules(scope, actions, **limits):
+            return message("policy.v1.MsgSetRules", signer=operator, rules=dict(
+                scope=scope, admin=operator, recovery=[who["recovery"]], recovery_threshold=1, relaxation_delay_blocks="10", reason="the strategist's limits",
+                grants=[dict(principal=strategist, actions=[f"liquidity.{action}" for action in actions], max_amount="0")],
+                budgets=[dict(denom=denom, capacity=capacity, refill_per_block="0") for denom, capacity in sorted(
+                    [(f"limit/{name}", str(value)) for name, value in limits.items()] + [(d, str(small(100_000))) for d in (metal, dollar)])]))
+        self.send("The provider fills the simulated pool", "provider", message(
+            "alliancelp.v1.MsgSimulatedProvide", provider=provider, pool="gold", max=[coin(100, metal), coin(10_000)], min_shares="1"))
+        self.send("The operator gives the strategist a mandate", "operator",
+                  message("incentives.v1.MsgCreateProgram", owner=operator, admin=operator, id="bourse/rewards", denoms=[metal, dollar], return_to=who["treasurer"],
+                          start_height=str(self.first.height() + 100_000), epoch_blocks="10", epochs="2", notice_blocks="1"),
+                  message("liquidity.v1.MsgCreateMandate", owner=operator, id=treasury, funders=[provider], delay_blocks="2", config=dict(
+                      admin=who["riskdesk"], strategist=strategist, unit="USD", unit_exponent=6, assets=[
+                          dict(denom=metal, exponent=6, base="GOLD", feed=gold_feed), dict(denom=dollar, exponent=6, base="USD", feed="")],
+                      positions=[dict(venue=venue, min_bps=0, max_bps=8000)], routes=[venue], epoch_blocks="60", notice_blocks="1", max_plan_blocks="100000",
+                      tolerance_bps=100, min_trade=str(small(1)), terms=dict(
+                          return_to=who["treasurer"], treasury_bps=5000, retained_bps=2000, incentive_bps=3000, incentive_program="bourse/rewards"))),
+                  rules(treasury, ["rebalance", "convert"], slippage_bps=200, divergence_bps=300, turnover_bps=6000, trade=small(5_000), cost=small(10)),
+                  rules(scope, ["rebalance", "provide"], weight_bps=7000))
+        self.send("The provider funds the treasury", "provider", message(
+            "alliancelp.v1.MsgFund", funder=provider, operation_id=self.operation(), account=treasury, amount=[coin(10, metal), coin(1_000)]))
+        who["treasury"] = self.first.get("/pledge/alliancelp/v1/account", id=treasury)["account"]["custody"]
+        who["simulated pool"] = self.first.get("/pledge/alliancelp/v1/venue", id=venue)["venue"]["address"]
+        self.send("The strategist plans to have half in the pool", "strategist", message(
+            "liquidity.v1.MsgProposePlan", strategist=strategist, mandate=treasury, targets=[dict(venue=venue, bps=5000)], blocks="50000"))
+        self.blocks(3)
+        first = self.tick_epoch(1)
+        check("The treasury is worth 2,000 and moved 1,000", (first["value"], first["turnover"]), (str(small(2_000)), str(small(1_000))))
+        self.book("The treasury provided to the pool", dollars={"provider": -11_000, "treasury": 500, "simulated pool": 10_500},
+                  gold={"provider": -110, "treasury": 5, "simulated pool": 105})
+        self.send("A trader sells the pool 700 dollars", "swapper", message(
+            "alliancelp.v1.MsgSimulatedSwap", trader=who["swapper"], pool="gold", input=coin(700), min_output="1"))
+        out = "6.544039"
+        self.book("The trader bought gold", dollars={"swapper": -700, "simulated pool": 700}, gold={"swapper": out, "simulated pool": "-" + out})
+        second = self.tick_epoch(2)
+        check("The second epoch moves nothing", second["turnover"], "0")
+        self.book("The harvest is shared", dollars={"simulated pool": "-0.1", "treasurer": "0.05", "treasury": "0.02", "reward budget": "0.03"})
+        evidence["treasury"] = dict(epochs=[first, second], harvests=self.first.get("/pledge/alliancelp/v1/harvests", account=treasury)["harvests"])
+
+    def vault_visit(self):
+        """An investor puts 200 in a vault and takes half of it out again."""
+        who, vault = self.addresses, "bourse/vault"
+        self.send("The operator makes a vault", "operator", message("vaults.v1.MsgCreatePool", manager=who["operator"], id=vault, terms=dict(
+            denom=dollar, holdings=[], exit_delay_seconds="10", max_assets=str(small(1_000_000)), min_deposit="1", max_utilization_bps=9000, rate_bps=1000,
+            grace_seconds="100", subsidy_bps=0, recovery_seconds="100", max_slippage_bps=100, max_daily_trade=str(small(1_000)))))
+        self.send("The investor deposits 200", "investor", message("vaults.v1.MsgDeposit", owner=who["investor"], operation_id=self.operation(), pool=vault,
+                                                                    amount=coin(200), min_shares="1"))
+        custody = self.first.get("/pledge/vaults/v1/pool", id=vault)["pool"]["custody"]
+        self.book("The vault took the deposit", dollars=dict(investor=-200))
+        self.vault_has("The vault has 200", custody, dollar, 200)
+        shares = self.first.get("/pledge/vaults/v1/shares", pool=vault, owner=who["investor"])["shares"]["amount"]
+        check("A unit buys a million shares", shares, str(small(200) * million))
+        self.send("The investor asks for half of it back", "investor", message(
+            "vaults.v1.MsgRedeem", owner=who["investor"], operation_id=self.operation(), pool=vault, shares=str(small(100) * million), min_amount=str(small(100))))
+        self.book("Nothing leaves the vault before the delay", dollars=dict(investor=0))
+        wait("the vault pays", lambda: self.balance("investor") > 0)
+        self.book("The vault paid half back", dollars=dict(investor=100))
+        self.vault_has("The vault has 100", custody, dollar, 100)
+        evidence["vault"] = self.first.get("/pledge/vaults/v1/pool", id=vault)["pool"]
+
+    def perp_order(self, trader, side, lots, price):
+        fee = self.first.get("/pledge/perpetuals/v1/market", id="bourse/perp")["fee"]
+        payload = encode("bourse/perp", 1, side, price, None, encode(int(fee["revision"]), fee["bps"]))
+        doc, _ = self.order(trader, "bourse/perp-order", "perp/bourse/perp", lots, payload)
+        return self.tell(f"{trader} {'buys' if side == 1 else 'sells'} {lots} lots at {price / 100:g}", trader, message(
+            "intents.v1.MsgSubmitIntent", submitter=self.addresses[trader], doc=doc), event="IntentOpened")
+
+    def perpetual(self):
+        """long buys 10 lots of short at 101, a dollar above the index.
+
+        Each pays 1.01 as a fee. The basis counts for a quarter of that fee and
+        for 910 of 1,010 dollars, so in one window a lot pays 0.02275. At 92
+        long has 28.7625 and needs 46, so half is sold to taker for a penalty of
+        4.6, which the keeper and the insurance share. Then all close at 92."""
+        market, who = "bourse/perp", self.addresses
+
+        def state():
+            return self.first.get("/pledge/perpetuals/v1/market", id=market)["market"]
+
+        def epochs():
+            return self.first.get("/pledge/perpetuals/v1/funding_epochs", **{"market": market, "pagination.limit": 100})["epochs"]
+
+        def match(buy, sell, lots, price):
+            return dict(fill_id=self.operation(), buy_order=buy, sell_order=sell, lots=str(lots), price=str(price))
+        traders = dict(long=120, short=150, taker=60)
+        each(lambda name: self.send(f"{name} deposits {traders[name]} as margin", name, message(
+            "perpetuals.v1.MsgDeposit", payer=who[name], operation_id=self.operation(), market=market, trader=who[name], amount=str(small(traders[name])))), traders)
+        buy, sell = each(lambda o: self.perp_order(*o), [("long", 1, 10, 10_100), ("short", 2, 10, 10_100)])
+        self.send("The keeper matches 10 lots at 101", "keeper", message("perpetuals.v1.MsgSettleFills", executor=who["keeper"], market=market,
+                                                                         matches=[match(buy, sell, 10, 10_100)]))
+        began = int(state()["epoch"])
+        wait("two funding windows end", lambda: int(state()["epoch"]) >= began + 2)
+        funded = [(e["payment"], e["reason"]) for e in epochs() if int(e["last"]) > began][:2]
+        check("Long lots pay 0.02275 for the first window and nothing for the next", [payment for payment, _ in funded], ["22750", "0"])
+        check("The first window counted", funded[0][1], "")
+        self.gold_is("92")
+        order = self.perp_order("taker", 1, 5, 9_200)
+        self.refuse("Half of the position is the most that can be sold", "keeper", "lots of the position can be liquidated now", message(
+            "perpetuals.v1.MsgLiquidate", liquidator=who["keeper"], operation_id=self.operation(), market=market, trader=who["long"], order_id=order,
+            lots="6", price="9200", min_lots="0"))
+        self.send("The keeper liquidates half of the long position", "keeper", message(
+            "perpetuals.v1.MsgLiquidate", liquidator=who["keeper"], operation_id=self.operation(), market=market, trader=who["long"], order_id=order,
+            lots="5", price="9200", min_lots="0"))
+        sold = self.first.get("/pledge/perpetuals/v1/liquidations", market=market)["liquidations"]
+        check("The liquidation is as worked out", [(x["lots"], x["equity"], x["liquidator_fee"], x["insurance_fee"], x["shortfall"]) for x in sold],
+              [("5", str(small("28.7625")), str(small("2.3")), str(small("2.3")), "0")])
+        buy, one, two = each(lambda o: self.perp_order(*o), [("short", 1, 10, 9_200), ("long", 2, 5, 9_200), ("taker", 2, 5, 9_200)])
+        self.send("The keeper closes every position at 92", "keeper", message("perpetuals.v1.MsgSettleFills", executor=who["keeper"], market=market,
+                                                                              matches=[match(buy, one, 5, 9_200), match(buy, two, 5, 9_200)]))
+        left = dict(long="23.7025", short="238.2975", taker="59.08")
+        each(lambda name: self.send(f"{name} withdraws {left[name]}", name, message(
+            "perpetuals.v1.MsgWithdraw", trader=who[name], operation_id=self.operation(), market=market, amount=str(small(left[name])))), left)
+        self.book("The perpetual paid everybody", dollars={
+            "long": "-96.2975", "short": "88.2975", "taker": "-0.92", "keeper": "2.3", "perpetual": "2.3", "community pool": "4.32"})
+        self.send("The settlement authority ends the perpetual", "settler", message("perpetuals.v1.MsgEndMarket", authority=who["settler"], market=market))
+        wait("the perpetual is settled", lambda: state()["lifecycle"] == "LIFECYCLE_SETTLED")
+        self.send("The operator takes the insurance back", "operator", message(
+            "perpetuals.v1.MsgWithdrawInsurance", owner=who["operator"], operation_id=self.operation(), market=market))
+        self.book("The perpetual is empty", dollars=dict(operator="102.3", perpetual="-102.3"))
+        evidence["perpetual"] = dict(market=state(), funding=epochs(), liquidations=sold)
+
+    def loan(self):
+        """A loan of 615.6 on 10 ounces is good at 100 and too much at 75.
+
+        Half of it, 307.8, has to be paid back. The bid buys 5% below the price,
+        at 71.25, and 4% of the sale are fees. 4.5 ounces give 320.625, of which
+        9.61875 go to the keeper, 3.20625 to the reserve and 307.8 to the lender."""
+        market, queue, who = "bourse/loans", "bourse/loan-bids", self.addresses
+        operator, risk = who["operator"], who["riskdesk"]
+
+        def lend(kind, signer, role="borrower", **fields):
+            return message(f"marketrisk.v1.{kind}", **{role: who[signer]}, operation_id=self.operation(), market=market, **fields)
+        self.gold_is("100")
+        self.send("The operator and the risk authority make a loan market", "operator",
+                  message("liquidationqueue.v1.MsgCreateQueue", owner=operator, id=queue, terms=dict(
+                      market=market, handler="marketrisk", collateral_denom=metal, settlement_denom=dollar, discounts_bps=[0, 500, 1000],
+                      activation_delay_seconds="1", min_bid=str(small(1)), max_slots_per_fill=3, liquidator_fee_bps=300, reserve_fee_bps=100)),
+                  message("marketrisk.v1.MsgCreateMarket", owner=operator, risk_authority=risk, id=market, terms=dict(
+                      collateral_denom=metal, debt_denom=dollar, lender=who["provider"], risk_authority=risk, settlement_authority=who["settler"],
+                      notice_blocks="10", loss_rule="LOSS_RULE_LENDER_BEARS", final_price_seconds="1000", exit_seconds="500"), config=dict(
+                          queue=queue, borrow_ltv_bps=6500, liquidation_ltv_bps=7500, full_ltv_bps=8600, close_factor_bps=5000, max_discount_bps=1000,
+                          min_debt=str(small(10)), debt_ceiling=str(small(10_000)), min_partial_repay=str(small(5)), max_price_age_seconds="60",
+                          max_reserve_draw=str(small(1)))), also="riskdesk")
+        self.send("The operator limits the loan market", "operator", self.limit("operator", f"market/{market}", "marketrisk", [
+            permit("market.borrow", "NORMAL", "loans"), permit("market.withdraw_margin", "NORMAL"), permit("market.liquidate", "NORMAL", "sales"),
+            permit("market.exit", "EXIT_ONLY"), permit("market.redeem", "RESTRICTED"), permit("market.settle", "EXIT_ONLY")],
+            budgets=[rolling("loans", dollar, 5_000), rolling("sales", metal, 100)], signals=[("deficit", "base"), ("custody_gap", "base")], triggers=[
+                dict(id="deficit_open", kind="TRIGGER_KIND_ABOVE", signal="deficit", bound=str(small(1)), clear_bound="1", target_state="STATE_RESTRICTED"),
+                dict(id="gap_open", kind="TRIGGER_KIND_ABOVE", signal="custody_gap", bound="1", clear_bound="0", target_state="STATE_EXIT_ONLY")]))
+        self.send("The keeper observes the loan market", "keeper", message("marketrisk.v1.MsgObserve", signer=who["keeper"], market=market))
+        self.send("The lender supplies 2,000", "provider", lend("MsgSupply", "provider", "lender", amount=str(small(2_000))))
+        self.send("The bidder offers 1,000 for gold at 5% off", "bidder", message("liquidationqueue.v1.MsgPlaceBid", bidder=who["bidder"],
+                                                                                 operation_id=self.operation(), queue=queue, slot=1, amount=coin(1_000)))
+        self.send("The borrower takes 615.6 on 10 ounces", "borrower",
+                  lend("MsgDepositCollateral", "borrower", payer=who["borrower"], amount=str(small(10))),
+                  lend("MsgBorrow", "borrower", amount=str(small("615.6"))))
+        who["loan market"] = self.first.get("/pledge/marketrisk/v1/market", id=market)["market"]["custody"]
+        who["bids"] = self.first.get("/pledge/liquidationqueue/v1/queue", id=queue)["queue"]["custody"]
+        self.book("The loan is paid out", dollars={"provider": -2_000, "bidder": -1_000, "borrower": "615.6", "loan market": "1384.4", "bids": 1_000},
+                  gold={"borrower": -10, "loan market": 10})
+        liquidate = dict(min_repay="0", max_collateral="0")
+        self.refuse("A good loan cannot be liquidated", "keeper", "", lend("MsgLiquidate", "keeper", "liquidator", borrower=who["borrower"], **liquidate))
+        self.gold_is("75")
+        self.send("The keeper liquidates half of the loan", "keeper", lend("MsgLiquidate", "keeper", "liquidator", borrower=who["borrower"], **liquidate))
+        found = self.first.get("/pledge/marketrisk/v1/position", market=market, borrower=who["borrower"])["position"]
+        check("The borrower still owes 307.8 on 5.5 ounces", (found["debt"], found["collateral"]), (str(small("307.8")), str(small("5.5"))))
+        self.book("The liquidation paid", dollars={"keeper": "9.61875", "loan market": "311.00625", "bids": "-320.625"}, gold={"loan market": "-4.5", "bids": "4.5"})
+        self.send("The borrower pays the rest and takes its gold", "borrower",
+                  lend("MsgRepay", "borrower", payer=who["borrower"], amount=str(small("307.8"))),
+                  lend("MsgWithdrawCollateral", "borrower", amount=str(small("5.5"))))
+        self.send("The lender takes 2,000 back", "provider", lend("MsgRedeem", "provider", "lender", amount=str(small(2_000)), inventory=False))
+        self.send("The bidder takes its gold and the rest of its bid", "bidder",
+                  message("liquidationqueue.v1.MsgClaimCollateral", signer=who["bidder"], queue=queue, bid="1"),
+                  message("liquidationqueue.v1.MsgRetractBid", bidder=who["bidder"], operation_id=self.operation(), queue=queue, bid="1", amount=str(small("679.375"))))
+        self.book("Only the reserve of 3.20625 is left", dollars={
+            "borrower": "-307.8", "provider": 2_000, "bidder": "679.375", "loan market": "-1692.2", "bids": "-679.375"},
+            gold={"borrower": "5.5", "loan market": "-5.5", "bidder": "4.5", "bids": "-4.5"})
+        evidence["loan"] = self.first.get("/pledge/marketrisk/v1/liquidations", market=market)["liquidations"]
+
+    def pool_trip(self):
+        """A pool of 100 ounces and 10,000 dollars stops trading by itself.
+
+        Selling it 2.4 ounces leaves 9,765.625, so they are worth 234.375 less a
+        fee of 0.3%, which the pool keeps: 233.671875. The pool's price
+        is then 95.37. When gold falls to 75 that is over 15% away. Half of the
+        shares still get half of 102.4 ounces and 9,766.328125 dollars."""
+        pool, who = "bourse/pool", self.addresses
+        operator = who["operator"]
+
+        def swap(ounces):
+            return message("poolguard.v1.MsgSwap", trader=who["swapper"], operation_id=self.operation(), pool=pool, guard_version="1",
+                           amount=coin(ounces, metal), min_received="1", deadline=dict(unix_time=str(int(time.time()) + 600)))
+
+        def observe(title):
+            self.send(title, "keeper", message("poolguard.v1.MsgObserve", signer=who["keeper"], pool=pool))
+            return self.first.get("/pledge/operationalrisk/v1/scope", scope=f"pool/{pool}")["scope"]
+        self.gold_is("100")
+        trades = [permit(f"pool.{name}", "NORMAL", "gold_out", "dollars_out") for name in ("swap", "add_one_sided", "exit_one_sided")]
+        self.send("The operator and the guard authority make a pool", "operator",
+                  message("poolguard.v1.MsgCreatePool", owner=operator, guard_authority=who["riskdesk"], id=pool, denoms=[metal, dollar], notice_blocks="5",
+                          curve=dict(kind="CURVE_KIND_CONSTANT_PRODUCT", fee_bps=30, retained_fee_bps=10000), bounds=dict(
+                              min_reserves=["1000", "1000"], max_outflow_bps=1000, max_price_move_bps=1000, max_divergence_bps=1000, max_price_age_seconds="60")),
+                  self.limit("operator", f"pool/{pool}", "poolguard", [
+                      *trades, permit("pool.add_balanced", "NORMAL"), permit("pool.exit_proportional", "EXIT_ONLY"), permit("pool.claim_fees", "EXIT_ONLY")],
+                      budgets=[rolling("gold_out", metal, 1_000), rolling("dollars_out", dollar, 100_000)],
+                      signals=[("pool_price", "e18"), ("reference_price", "e18")], triggers=[dict(
+                          id="price_apart", kind="TRIGGER_KIND_DIVERGENCE", signal="pool_price", reference="reference_price", bound="1500", clear_bound="500",
+                          target_state="STATE_RESTRICTED")]), also="riskdesk")
+        check("The new pool is in its normal state", observe("The keeper observes the empty pool")["state"], "STATE_NORMAL")
+        self.send("The operator fills the pool", "operator", message("poolguard.v1.MsgAddLiquidity", owner=operator, operation_id=self.operation(), pool=pool,
+                                                                     guard_version="1", max_amounts=[str(small(100)), str(small(10_000))], min_shares="1"))
+        self.send("A trader sells the pool 2.4 ounces", "swapper", swap("2.4"))
+        who["guarded pool"] = self.first.get("/pledge/poolguard/v1/pool", id=pool)["pool"]["custody"]
+        self.book("The guarded pool traded", dollars={"operator": -10_000, "swapper": "233.671875", "guarded pool": "9766.328125"},
+                  gold={"operator": -100, "swapper": "-2.4", "guarded pool": "102.4"})
+        self.gold_is("75")
+        check("Gold at 75 trips the pool", observe("The keeper observes the pool at 75")["state"], "STATE_RESTRICTED")
+        self.gold_is("100")
+        self.refuse("The pool stays shut when the price is back", "swapper", "risk", swap("0.1"))
+        self.send("The operator still leaves with half", "operator", message(
+            "poolguard.v1.MsgExit", owner=operator, operation_id=self.operation(), pool=pool, shares=str(small(500)), min_amounts=["1", "1"]))
+        self.book("The exit paid half", dollars={"operator": "4883.164062", "guarded pool": "-4883.164062"}, gold={"operator": "51.2", "guarded pool": "-51.2"})
+        evidence["pool_trip"] = self.first.get("/pledge/operationalrisk/v1/incidents", scope=f"pool/{pool}")["incidents"]
+        # The sealed round is long over, so its orders can go.
+        wait("the sealed round is over", lambda: self.first.height() > self.round["end"])
+        self.advance("The keeper clears the sealed round away")
+
     def sidecar_faults(self):
         liar, silent = self.validators[4], self.validators[6]
-        liar.price("5")
+        liar.price(LUNA="5")
         liar.wallets(3, self.addresses["clean"])  # and no longer the listed one
         silent.silence()
         rest = sum(powers) - silent.power
@@ -696,7 +1308,7 @@ class Rehearsal:
         self.refuse("Without a fresh list the clean wallet waits too", "payer", "feed_stale", self.settle("payer", self.intent("clean", 10)))
         self.paid("clean", 0)
         stale = self.first.height()
-        liar.price("0.5")
+        liar.price(LUNA="0.5")
         liar.wallets(2, self.addresses["listed"])
         each(lambda v: v.observe(self.tools), self.validators)
         self.oracles_agree("All seven report again")
@@ -751,27 +1363,15 @@ class Rehearsal:
         each(lambda v: v.localnet("stop"), self.validators)
 
         def export(v):
-            path, config = v.home / "export.json", v.home / "config/app.toml"
-            command = new, "export", "--home", v.home, "--height", last, "--output-document", path
-            try:
-                run(*command)
-                refused = None
-            except Failed as error:
-                refused = str(error).splitlines()[0]
-            holder = "[randomness]" in config.read_text()
-            if refused and holder:
-                # The state does not depend on the share, so go on without it.
-                write(config, config.read_text().split("\n[randomness]")[0])
-                run(*command)
-            if refused or holder:
-                check(f"{v.name} exports its state with its key share in place", refused, None)
+            path = v.home / "export.json"
+            run(new, "export", "--home", v.home, "--height", last, "--output-document", path)
             return hashlib.sha256(json.dumps(json.loads(path.read_text())["app_state"], sort_keys=True).encode()).hexdigest()
         with ThreadPoolExecutor(max_workers=2) as pool:
             digests = list(pool.map(export, self.validators))
         check(f"Every node exports the same state at height {last}", len(set(digests)), 1)
         state = json.loads((self.first.home / "export.json").read_text())["app_state"]
         self.add_up(state)
-        self.idle(state)
+        self.unused(state)
         evidence["final"] = dict(height=last, state_sha256=digests[0], app_hash_of_height=last - 1, app_hash=histories[0][last][1])
 
     def add_up(self, state):
@@ -782,39 +1382,45 @@ class Rehearsal:
             for denom, amount in coins.items():
                 total[denom] = total.get(denom, 0) + amount
         check("The balances of all accounts add up to the supply", total, supply)
-        check("No test dollar was made or lost", supply[dollar], sum(dollars.values()) * million)
         names = {address: name for name, address in self.addresses.items()}
-        actual = {names.get(address, address): coins[dollar] for address, coins in held.items() if coins.get(dollar)}
-        # What nobody was paid is in the one escrow account.
-        escrow = sum(dollars.values()) * million - sum(self.owed.values())
-        module = next(a for a in state["auth"]["accounts"] if a.get("name") == "collateral")["base_account"]["address"]
-        check("Every account has what it is owed", actual, {n: a for n, a in self.owed.items() if a} | {module: escrow})
-        evidence["balances"] = dict(denom=dollar, accounts=actual, supply=supply)
+        escrow = next(a for a in state["auth"]["accounts"] if a.get("name") == "collateral")["base_account"]["address"]
+        evidence["balances"] = dict(supply=supply)
+        for denom, issued, owed in (dollar, dollars, self.owed), (metal, ounces, self.gold):
+            check(f"No {denom} was made or lost", supply[denom], sum(issued.values()) * million)
+            actual = {names.get(address, address): coins[denom] for address, coins in held.items() if coins.get(denom)}
+            # What nobody was paid is in the one escrow account of the vaults.
+            rest = {escrow: supply[denom] - sum(owed.values())}
+            check(f"Every account has the {denom} that it is owed", actual, {n: a for n, a in (owed | rest).items() if a})
+            evidence["balances"][denom] = actual
 
-    def idle(self, state):
+    def unused(self, state):
         fresh = self.work / "fresh"
         run(new, "init", "fresh", "--chain-id", chain, "--home", fresh)
         default = json.loads((fresh / "config/genesis.json").read_text())["app_state"]
         evidence["unused_modules"] = [name for name in self.added if state[name] == default[name]]
-        for name in trading:
-            if name in self.added:
-                check(f"x/{name} is present and idle", state[name] == default[name])
-            else:
-                evidence["not_shown"].append(dict(step=f"x/{name} is present and idle", reason="this binary does not have the module"))
+        check("Every trading module was used", [name for name in trading if state[name] == default[name]], [])
 
     def run(self):
-        for name, step in (
-                ("build the tools", self.build), ("make seven validators", self.genesis),
-                ("start them on v2.23", lambda: self.start(self.validators, "--binary", old)),
-                ("vote the chain up to v2.24", self.upgrade), ("vote the fee and the oracles in", self.switch_on),
-                ("run an invoice and kill a validator", self.invoice), ("open a desk that checks wallets", self.open_desk),
-                ("pay a clean and a listed wallet", self.wallet_check), ("pay with a mandate", self.mandate),
-                ("draw a sample", self.draw), ("sell a service call", self.service_call),
-                ("fail the sidecars", self.sidecar_faults), ("stop validators", self.halt), ("compare all seven", self.compare)):
+        trades = [
+            ("open the markets", self.open_markets), ("trade in a sealed round", self.sealed_round), ("trade through a gateway", self.gateway),
+            ("let the treasury provide and harvest", self.treasury), ("visit a vault", self.vault_visit),
+            ("open, fund, liquidate and close a perpetual", self.perpetual), ("liquidate a loan", self.loan), ("trip a pool", self.pool_trip)]
+        steps = [
+            ("get the tools", self.build), ("make seven validators", self.genesis),
+            ("start them on v2.23", lambda: self.start(self.validators, "--binary", old)),
+            ("vote the chain up to v2.24", self.upgrade), ("vote the fee and the oracles in", self.switch_on),
+            ("run an invoice and kill a validator", self.invoice), ("open a desk that checks wallets", self.open_desk),
+            ("pay a clean and a listed wallet", self.wallet_check), ("pay with a mandate", self.mandate),
+            ("draw a sample", self.draw), ("sell a service call", self.service_call), *trades,
+            ("fail the sidecars", self.sidecar_faults), ("stop validators", self.halt), ("compare all seven", self.compare)]
+        if options.markets:
+            steps = [("get the tools", self.build), ("make three validators", self.genesis), ("start them on v2.24", self.start_new), *trades,
+                     ("compare all three", self.compare)]
+        for name, step in steps:
             with self.stage(name):
                 step()
         evidence["builds"] = {name: json.loads(run(binary, "version", "--long", "--output", "json"))["commit"] + " sha256:" +
-                              hashlib.sha256(binary.read_bytes()).hexdigest() for name, binary in (("v2.23", old), ("v2.24", new))}
+                              hashlib.sha256(binary.read_bytes()).hexdigest() for name, binary in (("v2.23", old), ("v2.24", new))[options.markets:]}
 
     def clean_up(self):
         for process in self.services:
@@ -843,4 +1449,4 @@ print("evidence", options.out)
 if not evidence["passed"]:
     failed = [c["name"] for c in evidence["checks"] if not c["passed"]]
     sys.exit(evidence.get("error") or f"{len(failed)} checks failed: " + "; ".join(failed))
-print(f"{len(evidence['transactions']) + len(evidence['invoice']['steps'])} transactions, {len(evidence['checks'])} checks, all as expected")
+print(f"{len(evidence['transactions']) + len(evidence.get('invoice', {}).get('steps', []))} transactions, {len(evidence['checks'])} checks, all as expected")

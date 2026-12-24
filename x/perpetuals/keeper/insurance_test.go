@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"math/rand"
 	"testing"
+	"time"
 
+	risktypes "github.com/terra-money/core/v2/x/operationalrisk/types"
 	"github.com/terra-money/core/v2/x/perpetuals/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/markettest"
@@ -109,8 +111,323 @@ func TestSmallestPosition(t *testing.T) {
 	f.NoError(err)
 	f.EqualValues(12, l.Lots)
 	f.Zero(l.Shortfall.Int64())
+
+	// Nor may a sale leave less, even when all may be sold.
+	f.quoteOf(idx2, 10_000)
+	weak = f.member("weaker", mkt2, 1_000_000, 121_300)
+	f.NoError(f.trade(weak, bob, mkt2, 12, 10_000))
+	f.quoteOf(idx2, 9_100)
+	f.refused(pledgeway.ErrLimit, func() error { _, err := f.liquidate(weak, carol, mkt2, 11, 9_100); return err })
+	f.refused(pledgeway.ErrLimit, func() error { _, err := f.liquidate(weak, carol, mkt2, 3, 9_100); return err })
+	l, err = f.sellAny(weak, carol, mkt2, 11, 9_100)
+	f.NoError(err)
+	f.EqualValues(2, l.Lots, "all that leaves 10")
+	_, err = f.sellAny(weak, carol, mkt2, 10, 9_100)
+	f.NoError(err)
+	f.Zero(f.lots(weak, mkt2))
 	f.restart()
 	f.sound()
+}
+
+// TestTheMinimumKeepsNobodyIn closes positions whose parts do not add up to the
+// minimum, in every state of the scope and for every state up to which it
+// permits a reduction. While nobody can open, only the scope decides whether
+// they can. While somebody can, the minimum holds, and a whole position closes.
+func TestTheMinimumKeepsNobodyIn(t *testing.T) {
+	states := []risktypes.State{risktypes.State_STATE_NORMAL, risktypes.State_STATE_RESTRICTED, risktypes.State_STATE_EXIT_ONLY, risktypes.State_STATE_HALTED}
+	for upTo, last := range states {
+		for now, state := range states {
+			for _, priced := range []bool{true, false} {
+				f := empty(t)
+				c := config()
+				c.MinPositionLots = 10
+				res, err := f.msg.CreateMarket(f.ctx, &types.MsgCreateMarket{Owner: owner, Id: mkt, Terms: terms(idx), Config: c})
+				f.NoError(err)
+				v := scopeVersion()
+				for i := range v.Actions {
+					if v.Actions[i].Name == types.ActionReduce {
+						v.Actions[i] = markettest.Permit(types.ActionReduce, last)
+					}
+				}
+				f.scope(mkt, v)
+				f.quote(10_000)
+				f.NoError(f.insure(mkt, 1_000_000))
+				f.NoError(f.activate(mkt, res.Commitment))
+				erin := f.member("erin", mkt, 2_000_000, 1_000_000)
+				for _, a := range []account{alice, bob, carol, dave} {
+					f.NoError(f.deposit(a, mkt, 1_000_000))
+				}
+				// Two are long 15 lots and three are short 10, by way of eve.
+				eve := f.member("eve", mkt, 2_000_000, 1_000_000)
+				for _, a := range []account{alice, bob} {
+					f.NoError(f.trade(a, eve, mkt, 15, 10_000))
+				}
+				for _, a := range []account{carol, dave, erin} {
+					f.NoError(f.trade(eve, a, mkt, 10, 10_000))
+				}
+				if state != risktypes.State_STATE_NORMAL {
+					f.risk.Trip(t, f.ctx, scopeOf(mkt), state)
+				}
+				if !priced {
+					f.ctx = f.ctx.WithBlockTime(f.ctx.BlockTime().Add(61 * time.Second))
+				}
+				leave := func() error {
+					var matches []types.Match
+					for _, x := range []struct {
+						buyer, seller account
+						lots          uint64
+					}{{carol, alice, 10}, {dave, alice, 5}, {dave, bob, 5}, {erin, bob, 10}} {
+						matches = append(matches, types.Match{FillId: f.op(), Lots: x.lots, Price: 10_000,
+							BuyOrder: f.reduceOnly(x.buyer, mkt, types.Side_SIDE_BUY, x.lots, 10_000), SellOrder: f.reduceOnly(x.seller, mkt, types.Side_SIDE_SELL, x.lots, 10_000)})
+					}
+					_, err := f.settle(mkt, matches...)
+					return err
+				}
+				if now > upTo {
+					f.refused(pledgeway.ErrHeld, leave)
+					continue
+				}
+				if state == risktypes.State_STATE_NORMAL && priced {
+					f.refused(pledgeway.ErrLimit, leave)
+					f.NoError(f.withLowInsurance(leave))
+					f.NoError(f.trade(eve, alice, mkt, 15, 10_000), "a whole position")
+					continue
+				}
+				f.NoError(leave(), "%s, permitted up to %s, with a price: %t", state, last, priced)
+				f.Zero(f.market(mkt).Market.LongLots)
+				f.sound()
+			}
+		}
+	}
+}
+
+// withLowInsurance tries something in a market that has too little insurance to
+// open anything, and drops it.
+func (f *fixture) withLowInsurance(do func() error) error {
+	f.t.Helper()
+	saved := f.ctx
+	defer func() { f.ctx = saved }()
+	f.ctx, _ = saved.CacheContext()
+	m, err := f.k.Markets.Get(f.ctx, mkt)
+	f.NoError(err)
+	m.Config.MinInsurance = m.Insurance.AddRaw(1)
+	f.NoError(f.k.Markets.Set(f.ctx, mkt, m))
+	return do()
+}
+
+// TestAUsedUpBudgetIsNoRestriction has a budget for new positions that others
+// used up. That does not suspend the minimum.
+func TestAUsedUpBudgetIsNoRestriction(t *testing.T) {
+	f := empty(t)
+	c := config()
+	c.MinPositionLots = 10
+	res, err := f.msg.CreateMarket(f.ctx, &types.MsgCreateMarket{Owner: owner, Id: mkt, Terms: terms(idx), Config: c})
+	f.NoError(err)
+	v := scopeVersion()
+	for i := range v.Actions {
+		if v.Actions[i].Name == types.ActionOpen {
+			v.Actions[i].Budgets = []string{"new"}
+		}
+	}
+	v.Budgets = []risktypes.Budget{markettest.Rolling("new", usd, 1_000_000, 5)}
+	f.scope(mkt, v)
+	f.quote(10_000)
+	f.NoError(f.insure(mkt, 1_000_000))
+	f.NoError(f.activate(mkt, res.Commitment))
+	f.pair(alice, bob, mkt, 10, 1_000_000)
+	f.NoError(f.deposit(carol, mkt, 1_000_000))
+	f.refused(pledgeway.ErrHeld, func() error { return f.trade(carol, bob, mkt, 10, 10_000) })
+	f.refused(pledgeway.ErrLimit, func() error { return f.trade(bob, alice, mkt, 9, 10_000) })
+	f.risk.Trip(t, f.ctx, scopeOf(mkt), risktypes.State_STATE_RESTRICTED)
+	f.NoError(f.trade(bob, alice, mkt, 9, 10_000), "with the budget used up and the market closed")
+	f.sound()
+}
+
+// TestDustOfARestrictionDelaysNothing has a group with many positions close all
+// but one lot of each while nothing can be opened. When the market is open
+// again it can make no more of them, and they stop no liquidation: each one
+// goes whole, to somebody without a position too, and the large one after them
+// in the same block.
+func TestDustOfARestrictionDelaysNothing(t *testing.T) {
+	const count = 120
+	f := setup(t)
+	c := config()
+	c.MinPositionLots = 10
+	f.open(mkt2, idx2, c, 1_000_000)
+	for _, a := range []account{bob, carol, dave} {
+		f.NoError(f.deposit(a, mkt2, 200_000_000))
+	}
+	large := f.member("large", mkt2, 200_000_000, 50_550_000)
+	f.NoError(f.trade(large, bob, mkt2, 5_000, 10_000))
+	var longs, shorts []account
+	for i := range count {
+		a, b := f.member(fmt.Sprint("long", i), mkt2, 200_000, 101_500), f.member(fmt.Sprint("short", i), mkt2, 200_000, 101_500)
+		f.NoError(f.trade(a, b, mkt2, 10, 10_000))
+		longs, shorts = append(longs, a), append(shorts, b)
+	}
+	f.ctx = f.ctx.WithBlockTime(f.ctx.BlockTime().Add(61 * time.Second))
+	for i, a := range longs {
+		f.NoError(f.trade(shorts[i], a, mkt2, 9, 10_000))
+	}
+	f.advanceWith(5, func() { f.quoteOf(idx2, 10_000) })
+	fresh := f.member("fresh", mkt2, 200_000_000, 100_000_000)
+	for i, a := range longs[:3] {
+		f.refused(pledgeway.ErrLimit, func() error { return f.trade(a, bob, mkt2, 1, 10_000) })
+		f.refused(pledgeway.ErrLimit, func() error { return f.trade(fresh, a, mkt2, 1, 10_000) })
+		f.refused(pledgeway.ErrLimit, func() error { return f.trade(shorts[i], fresh, mkt2, 1, 10_000) })
+	}
+	for _, a := range append(longs, shorts...) {
+		_, err := f.withdraw(a, mkt2, 0)
+		f.NoError(err)
+	}
+	f.advanceWith(5, func() { f.quoteOf(idx2, 9_440) })
+	gas, before := f.ctx.GasMeter().GasConsumed(), f.balance(keep)
+	for i, a := range longs {
+		taker := carol
+		if i < 5 {
+			taker = f.member(fmt.Sprint("taker", i), mkt2, 200_000, 100_000)
+		}
+		l, err := f.sellAny(a, taker, mkt2, 1, 9_440)
+		f.NoError(err)
+		f.Zero(l.Shortfall.Int64())
+		f.Zero(f.lots(a, mkt2))
+	}
+	gas = (f.ctx.GasMeter().GasConsumed() - gas) / count
+	t.Logf("%d positions of one lot, sold for %d gas each. The keeper gets %d for all", count, gas, f.balance(keep)-before)
+	for f.position(large, mkt2).Liquidatable {
+		_, err := f.sellAny(large, carol, mkt2, 5_000, 9_440)
+		f.NoError(err)
+	}
+	f.Zero(f.market(mkt2).Market.InsuranceDrawn.Int64())
+	f.sound()
+}
+
+// TestANewTakerGetsWhatMayBeSold has takers without a position. They can take
+// all that may be sold of a small position, and no smaller part.
+func TestANewTakerGetsWhatMayBeSold(t *testing.T) {
+	for _, had := range []uint64{10, 14, 20, 30, 60} {
+		f := setup(t)
+		c := config()
+		c.MinPositionLots = 10
+		f.open(mkt2, idx2, c, 1_000_000)
+		f.NoError(f.deposit(bob, mkt2, 10_000_000))
+		f.NoError(f.deposit(carol, mkt2, 10_000_000))
+		weak := f.member("weak", mkt2, 10_000_000, int64(had)*10_150)
+		f.NoError(f.trade(weak, bob, mkt2, had, 10_000))
+		f.quoteOf(idx2, 9_300)
+		part := (had + 3) / 4
+		if had-part < 10 {
+			part = had
+		}
+		if part > 1 && part <= 10 {
+			f.refused(pledgeway.ErrLimit, func() error { _, err := f.liquidate(weak, carol, mkt2, part-1, 9_300); return err })
+		}
+		_, err := f.liquidate(weak, carol, mkt2, part, 9_300)
+		f.NoError(err, "%d of %d lots", part, had)
+		f.EqualValues(part, f.lots(carol, mkt2))
+		if part < 10 {
+			f.refused(pledgeway.ErrLimit, func() error { return f.trade(carol, bob, mkt2, 1, 9_300) })
+		}
+		f.NoError(f.trade(bob, carol, mkt2, part, 9_300))
+
+		// Somebody with a position on the other side cannot be left with less.
+		if part < 10 {
+			f.NoError(f.deposit(dave, mkt2, 10_000_000))
+			f.NoError(f.trade(dave, carol, mkt2, 10, 9_300))
+			f.quoteOf(idx2, 9_250)
+			f.refused(pledgeway.ErrLimit, func() error { _, err := f.liquidate(weak, carol, mkt2, (had-part+3)/4, 9_250); return err })
+		}
+		f.sound()
+	}
+}
+
+// TestActivationNeedsLiquidations refuses a market whose smallest positions or
+// largest losses nobody could liquidate, and says what is missing.
+func TestActivationNeedsLiquidations(t *testing.T) {
+	f := setup(t)
+	c := config()
+	c.MinPositionLots, c.LiquidationCost = 0, n(400)
+	res := f.create(mkt2, idx2, c)
+	f.NoError(f.insure(mkt2, 1_000_000))
+	f.quoteOf(idx2, 10_000)
+	// Half a percent of a lot at half the index is 250. A sale of 2 lots pays,
+	// and the smallest position of which a quarter is 2 lots has 5.
+	err := f.refused(pledgeway.ErrNotAllowed, func() error { return f.activate(mkt2, res.Commitment) })
+	f.ErrorContains(err, "must be at least 5")
+
+	next := func(change func(*types.Config)) error {
+		c := config()
+		c.MinPositionLots, c.LiquidationCost = 5, n(400)
+		change(&c)
+		p, err := f.msg.ProposeConfig(f.ctx, &types.MsgProposeConfig{Owner: owner, Market: mkt, Config: c})
+		f.NoError(err)
+		_, err = f.msg.ApproveConfig(f.ctx, &types.MsgApproveConfig{RiskAuthority: riskAuth, Market: mkt, Commitment: p.Commitment, EffectiveHeight: f.ctx.BlockHeight() + 5})
+		_, cancel := f.msg.CancelConfig(f.ctx, &types.MsgCancelConfig{Signer: owner, Market: mkt})
+		f.NoError(cancel)
+		return err
+	}
+	f.NoError(next(func(*types.Config) {}))
+	f.ErrorContains(next(func(c *types.Config) { c.MinPositionLots = 4 }), "must be at least 5")
+	f.ErrorContains(next(func(c *types.Config) { c.LiquidatorShareBps = 0 }), "no fee")
+	f.ErrorContains(next(func(c *types.Config) { c.LiquidationCost = n(0) }), "liquidation_cost")
+}
+
+// limited registers a market's scope with a budget for liquidations.
+func (f *fixture) limited(id string, capacity int64) {
+	f.t.Helper()
+	v := scopeVersion()
+	for i := range v.Actions {
+		if v.Actions[i].Name == types.ActionLiquidate {
+			v.Actions[i].Budgets = []string{"throughput"}
+		}
+	}
+	v.Budgets = []risktypes.Budget{markettest.Rolling("throughput", usd, capacity, 5)}
+	f.scope(id, v)
+}
+
+// TestABudgetMakesNoLossWait has a budget for liquidations that is too small.
+// No market goes live with it. One that gets it later sells what is about to
+// cost the insurance all the same, and nothing else beyond it.
+func TestABudgetMakesNoLossWait(t *testing.T) {
+	f := setup(t)
+	c := config()
+	c.MaxOpenLots, c.MaxPositionLots = 1_000, 500
+	create := func(id, index string) []byte {
+		res, err := f.msg.CreateMarket(f.ctx, &types.MsgCreateMarket{Owner: owner, Id: id, Terms: terms(index), Config: c})
+		f.NoError(err)
+		f.NoError(f.insure(id, 1_000_000))
+		f.quoteOf(index, 10_000)
+		return res.Commitment
+	}
+	commitment := create("acme/tight", idx2)
+	f.limited("acme/tight", 2*1_000*100_000-1)
+	f.Contains(pledgeway.Reasons(f.refused(pledgeway.ErrNotAllowed, func() error { return f.activate("acme/tight", commitment) })), risktypes.ReasonCapacity)
+	commitment = create("acme/wide", idx2)
+	f.limited("acme/wide", 2*1_000*100_000)
+	f.NoError(f.activate("acme/wide", commitment))
+
+	commitment = create(mkt2, idx2)
+	f.NoError(f.activate(mkt2, commitment))
+	f.limited(mkt2, 1_000_000)
+	f.NoError(f.deposit(bob, mkt2, 50_000_000))
+	f.NoError(f.deposit(carol, mkt2, 50_000_000))
+	weak := f.member("weak", mkt2, 2_000_000, 1_015_000)
+	f.NoError(f.trade(weak, bob, mkt2, 100, 10_000))
+	f.quoteOf(idx2, 9_300)
+	f.reasoned(risktypes.ReasonCapacity+":throughput", f.refused(pledgeway.ErrHeld, func() error { _, err := f.liquidate(weak, carol, mkt2, 25, 9_300); return err }))
+	f.quoteOf(idx2, 9_100)
+	l, err := f.liquidate(weak, carol, mkt2, 100, 9_100)
+	f.NoError(err)
+	f.Zero(l.Shortfall.Int64())
+	f.sound()
+
+	// It is no way around a halt.
+	f.quoteOf(idx2, 10_000)
+	other := f.member("other", mkt2, 2_000_000, 1_015_000)
+	f.NoError(f.trade(other, bob, mkt2, 100, 10_000))
+	f.quoteOf(idx2, 9_100)
+	f.risk.Trip(t, f.ctx, scopeOf(mkt2), risktypes.State_STATE_HALTED)
+	f.refused(pledgeway.ErrHeld, func() error { _, err := f.liquidate(other, carol, mkt2, 100, 9_100); return err })
 }
 
 // raid is a group on both sides of the market. Its members keep the least
@@ -161,7 +478,12 @@ func (l raid) run(t testing.TB) (out loss) {
 	for i, lots := range l.lots {
 		margin := value(lots)*l.margins[i]/10_000 + value(lots)*int64(l.fee)/10_000 + 1
 		a := f.member(fmt.Sprint("member", i), mkt, margin+value(lots)/50, margin)
-		f.NoError(deal(a, lots, price))
+		// Two counterparties, so that neither is left with too few lots.
+		if lots > 0 {
+			f.NoError(f.trade(a, eve, mkt, uint64(lots), uint64(price)))
+		} else {
+			f.NoError(f.trade(erin, a, mkt, uint64(-lots), uint64(price)))
+		}
 		group = append(group, a)
 	}
 	allowed := func(a account) int64 {
@@ -280,11 +602,12 @@ func randomRaid(r *rand.Rand) raid {
 	c.CloseFactorBps = uint32(types.MinCloseFactorBps + r.Intn(types.BasisPoints-types.MinCloseFactorBps+1))
 	c.MaxBasisBps, c.MaxFundingBps = c.MaintenanceMarginBps/4, c.MaintenanceMarginBps/4
 	c.MinVolumeBps, c.FillBandBps = 1, uint32(1+r.Intn(3_000))
+	c.MinPositionLots = uint64(1 + r.Intn(1+r.Intn(20)))
 	l := raid{config: c, fee: uint32(1 + r.Intn(100)), seed: r.Int63()}
 	side := []int64{1, -1}[r.Intn(2)]
 	add := func(count int, most int64) {
 		for range count {
-			lots := side * (1 + r.Int63n(most))
+			lots := side * (int64(c.MinPositionLots) + r.Int63n(most))
 			if r.Intn(5) == 0 {
 				lots = -lots
 			}

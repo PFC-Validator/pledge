@@ -15,7 +15,9 @@ package keeper
 
 import (
 	"errors"
+	"slices"
 	"strconv"
+	"strings"
 
 	"cosmossdk.io/collections"
 	corestore "cosmossdk.io/core/store"
@@ -287,6 +289,17 @@ func (k *Keeper) gate(ctx sdk.Context, m types.Market, action, op string, addsRi
 		Scope: scope(m.Id), Action: action, Operation: op, Amounts: []operationalrisk.Amount{{Measure: m.Terms.QuoteDenom, Amount: amount}},
 	})
 	return err
+}
+
+// overBudget tells whether budgets are all that refuses an action.
+func overBudget(reasons []string) bool {
+	return len(reasons) > 0 && !slices.ContainsFunc(reasons, func(r string) bool { return !budgetReason(r) })
+}
+
+// budgetReason takes a reason with or without the budget's name behind it.
+func budgetReason(reason string) bool {
+	code, _, _ := strings.Cut(reason, ":")
+	return code == operationalrisk.ReasonCapacity || code == operationalrisk.ReasonOperationLimit
 }
 
 // active refuses what only a trading market allows.

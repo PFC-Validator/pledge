@@ -146,7 +146,6 @@ message MsgAddLiquidity {
   string pool = 3;
   uint64 guard_version = 4;
   repeated string max_amounts = 5 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
@@ -212,7 +211,6 @@ message MsgExit {
   // min_amounts are in the order of the pool's denoms. They can only refuse an
   // exit and never change its proportion.
   repeated string min_amounts = 5 [
-    (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];

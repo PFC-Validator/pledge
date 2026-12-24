@@ -1498,8 +1498,7 @@ type MsgLiquidate struct {
 	Market      string                `protobuf:"bytes,3,opt,name=market,proto3" json:"market,omitempty"`
 	Borrower    string                `protobuf:"bytes,4,opt,name=borrower,proto3" json:"borrower,omitempty"`
 	MinRepay    cosmossdk_io_math.Int `protobuf:"bytes,5,opt,name=min_repay,json=minRepay,proto3,customtype=cosmossdk.io/math.Int" json:"min_repay"`
-	// max_collateral bounds what is sold, or is zero. It lets a sale fit into
-	// what is left of the market's throughput.
+	// max_collateral bounds what is sold, or is zero.
 	MaxCollateral cosmossdk_io_math.Int `protobuf:"bytes,6,opt,name=max_collateral,json=maxCollateral,proto3,customtype=cosmossdk.io/math.Int" json:"max_collateral"`
 }
 

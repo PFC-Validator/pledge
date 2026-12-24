@@ -105,7 +105,7 @@ func (k *Keeper) liquidate(ctx sdk.Context, msg *types.MsgLiquidate) (types.Liqu
 	if err := repeat(ctx, &p, l.Repaid, left.IsZero() || l.Repaid.GTE(target)); err != nil {
 		return fail(err)
 	}
-	if err := k.gate(ctx, m, types.ActionLiquidate, operation(msg.Liquidator, msg.OperationId), false, collateral(m, l.Seized)); err != nil {
+	if err := k.gateSale(ctx, m, operation(msg.Liquidator, msg.OperationId), collateral(m, l.Seized)); err != nil {
 		return fail(err)
 	}
 

@@ -39,8 +39,10 @@ const (
 	// in the debt's denom.
 	ActionBorrow         = "market.borrow"
 	ActionWithdrawMargin = "market.withdraw_margin"
-	// ActionLiquidate needs a budget in the collateral's denom, which is the
-	// market's throughput.
+	// ActionLiquidate can have a budget in the collateral's denom, to record what
+	// is sold, also beyond its capacity, and to trip on it. It stops no sale:
+	// whoever has failing loans of that size could keep the others waiting, at the
+	// lender's expense.
 	ActionLiquidate = "market.liquidate"
 	// ActionExit pays out what nobody owes anything against.
 	ActionExit = "market.exit"

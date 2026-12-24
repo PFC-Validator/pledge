@@ -75,8 +75,8 @@ func (c Config) Validate() error {
 	if c.MaxOpenLots == 0 || c.MaxOpenLots > MaxLots || c.MaxPositionLots == 0 || c.MaxPositionLots > c.MaxOpenLots || c.MinPositionLots > c.MaxPositionLots {
 		return invalid("min_position_lots must be at most max_position_lots, that positive and at most max_open_lots, and that at most 2^48")
 	}
-	if !exact.NotNegative(c.MinInsurance) {
-		return invalid("min_insurance must be zero or more")
+	if !exact.NotNegative(c.MinInsurance) || !exact.NotNegative(c.LiquidationCost) {
+		return invalid("min_insurance and liquidation_cost must be zero or more")
 	}
 	if err := seconds("max_price_age_seconds", c.MaxPriceAgeSeconds, MaxSeconds); err != nil {
 		return err
@@ -92,6 +92,20 @@ func (c Config) Validate() error {
 		return invalid("funding_grace_seconds must be zero or more and less than funding_period_seconds")
 	}
 	return nil
+}
+
+// SafePositionLots is the least min_position_lots with which the liquidator's
+// share of the fee on the smallest sale pays for its gas, also once the index is
+// half of what it is. It is false when the liquidator gets nothing.
+func (c Config) SafePositionLots(t Terms, index uint64) (sdkmath.Int, bool) {
+	parts := sdkmath.NewInt(int64(c.LiquidationFeeBps)).MulRaw(int64(c.LiquidatorShareBps))
+	if !parts.IsPositive() {
+		return sdkmath.Int{}, false
+	}
+	sale := exact.MulDivUp(c.LiquidationCost, sdkmath.NewInt(2*BasisPoints*BasisPoints), t.Value(1, index).Mul(parts))
+	// The smallest sale is the part of the smallest position that the close
+	// factor allows, rounded up.
+	return sale.SubRaw(1).MulRaw(BasisPoints).QuoRaw(int64(c.CloseFactorBps)).AddRaw(1), true
 }
 
 // Commitment identifies exact rules of a market.

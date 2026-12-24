@@ -312,7 +312,7 @@ func (g GenesisState) validateUsages(x *genesisIndex) error {
 			return invalid("budget %s of scope %s has too many buckets", u.Budget, u.Scope)
 		}
 		for i, b := range u.Buckets {
-			if !inRange(b.Used) || !b.Used.IsPositive() || i > 0 && b.Index <= u.Buckets[i-1].Index {
+			if b.Used.IsNil() || !b.Used.IsPositive() || b.Used.GT(maxTaken) || i > 0 && b.Index <= u.Buckets[i-1].Index {
 				return invalid("the buckets of budget %s in scope %s are not in order or not positive", u.Budget, u.Scope)
 			}
 		}
@@ -334,7 +334,7 @@ func (g GenesisState) validateUsages(x *genesisIndex) error {
 	for _, r := range g.Reached {
 		key := named{r.Scope, r.Trigger}
 		_, ok := x.scopes[r.Scope]
-		if !ok || marked[key] || !inRange(r.Measured) {
+		if !ok || marked[key] || r.Measured.IsNil() || r.Measured.IsNegative() || r.Measured.GT(maxTaken) {
 			return invalid("the mark of trigger %.80q is repeated or invalid", r.Trigger)
 		}
 		if t, ok := x.current(r.Scope).Trigger(r.Trigger); !ok || t.Kind != TriggerKind_TRIGGER_KIND_BUDGET {
