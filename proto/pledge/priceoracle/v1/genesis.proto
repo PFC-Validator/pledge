@@ -12,7 +12,7 @@ message GenesisState {
   repeated Feed feeds = 2 [(gogoproto.nullable) = false];
   // prices holds the retained history of every feed.
   repeated Price prices = 3 [(gogoproto.nullable) = false];
-  // held names, in order, the feeds whose last price does not count, because its
-  // block left out votes that could have moved it too far.
-  repeated string held = 4;
+
+  reserved 4;
+  reserved "held";
 }

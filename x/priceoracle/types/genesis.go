@@ -1,7 +1,5 @@
 package types
 
-import "slices"
-
 // DefaultGenesis has no feeds.
 func DefaultGenesis() *GenesisState { return &GenesisState{Params: DefaultParams()} }
 
@@ -42,11 +40,6 @@ func (g GenesisState) Validate() error {
 			if last := g.Prices[i-1]; p.Feed < last.Feed || p.Feed == last.Feed && (p.AppliedHeight <= last.AppliedHeight || p.Version < last.Version) {
 				return invalid("the price of %s at %d is repeated or out of order", p.Feed, p.AppliedHeight)
 			}
-		}
-	}
-	for i, id := range g.Held {
-		if !slices.ContainsFunc(g.Prices, func(p Price) bool { return p.Feed == id }) || i > 0 && id <= g.Held[i-1] {
-			return invalid("the held feed %.40q has no price, is repeated or out of order", id)
 		}
 	}
 	return nil

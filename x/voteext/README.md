@@ -23,8 +23,8 @@ them, and the block's first step hands each module its slot.
 | A module fails or panics | Its writes are dropped, and the others go on |
 | Proposal with a changed, moved, repeated or replayed extension | The proposal is refused |
 | Proposal with a payload that validators did not agree on before | The proposal is refused |
-| Proposal without any extensions | Accepted and counted in `Query/Status`. Lists and prices do not count in that block |
-| Proposal without some of them | Accepted. A list does not count in that block if those left out could make it out of date, nor a price if they could have moved it by more than the feed's `hidden_move_bps`. A new price is never past the median of all votes, seen from the last price |
+| Proposal without any extensions | Accepted and counted in `Query/Status`. A list may not count in that block, and prices stay as they were |
+| Proposal without some of them | Accepted. A list does not count in that block if those left out could make it out of date. A price goes no further than the median of all votes, seen from the last price |
 
 A malformed envelope is not refused, because that would refuse the precommit
 too. If a third of the validators ran one broken reader, the chain would stop.
@@ -90,50 +90,49 @@ CometBFT nodes.
 ## What a minority can do to a price
 
 Prices follow the heights that they were signed at. The time in a report only
-decides whether that report is too old or too far ahead to count. So when more
-than two thirds report a price and the block shows their votes, there is a new
-price, whatever the others say about times or prices. It is a value between
-honest reports.
+decides whether that report is too old or too far ahead to count.
 
-Known limits, for validators with less than a third of the power:
+A block does not tell whether a missing validator was away or its vote was left
+out, so every missing vote may be any. When more than two thirds report a price,
+the median of all votes is in a known range, and the new price is the value in it
+that is closest to the last price. So a price is always between the last one and
+the median of all votes, whoever is missing, and it counts at once.
 
-- A proposer among them can hide votes. The last price then stays for its own
-  block, or does not count in it (`hidden_move_bps`). Several in a row do this
-  for as many blocks.
-- When they are absent, the block looks as if votes were hidden. If honest
-  reports are further apart than `hidden_move_bps` too, the price is new but does
-  not count. Quotes of the same age are not enough against this: the sources must
-  agree too.
-- Such a pause ends. A validator is absent, and its vote not hidden, when
-  proposers with more than a third of the power did not show it, each in its
-  latest block. And when the latest blocks of such proposers all left the price
-  as open, it counts, whoever was missing. Otherwise the minority could take
-  turns at being away and hold the price for ever.
-- The longest pause is the blocks of honest proposers with a third of the power
-  and the minority's own blocks. These add up when their turns follow each other:
-  4 blocks with 7 equal validators, 6 with 10 and 66 with 100. Without that it is
-  2 and 33 with 7 and 100. With powers from 1 to 20 it is at most 2 and 29. By
-  showing themselves to some proposers they can do this again and again, for about
-  a third of all blocks.
-- While the latest blocks of proposers with more than a third of the power left
-  the price open, a proposer among them can hide votes and the last price still
-  counts in its block. For that honest reports must have been that far apart
-  within one turn of all proposers. It cannot make a price that is not between
-  the last one and the median of all votes.
-- Nobody can be liquidated during a pause, and the market moves on. In a test the
-  insurance paid 2.8% of a position when the price fell by 12% in it, and 10.7%
-  at 20%. The holder of a failing position gains that. Meanwhile people can add
-  margin or collateral, repay, and close against someone who closes too. They
-  cannot close against a new trader, borrow or withdraw. Set margins for such a
-  gap, and raise an alarm at several `PriceHeld` events in a row.
-- A price that did not count in its block does not count later either. If more
-  than a third then has no quote, there is no price until a new one comes.
-- They can move the median within the honest reports, so it can be off by as much
-  as those differ. `max_age_seconds` limits how old a quote can be.
+If the last price is too old, after a halt for example, or there is none, the new
+price is the median of the votes in the block. That is between honest reports,
+but hidden votes can choose among them.
+
+Known limits, for validators with less than a third of the power. The numbers
+are from TestHowFarThePriceTrails and from a market with an initial margin of
+10%, a maintenance margin of 5% and loans of at most 60%:
+
+- When they are absent or lie, the price can stay behind by as much as honest
+  reports differ, for as long as they do: 0.6% or 3.1% when half of the sources
+  are 0.6% or 3% lower. With quotes of the same age and one source it is not
+  behind at all. When the market falls by 20% in a minute and each node reads only
+  every 30 seconds, the market is up to 8% below the price with everybody honest,
+  and up to 11% with them. Read often: `max_age_seconds` limits how old a quote
+  can be.
+- A proposer among them can hide votes and so keep the last price, which still
+  counts, in its own block. In that fall it costs 1.7% of the price for a block.
+  Several blocks of theirs in a row add up: 2 with 7 equal validators, and up to
+  33 with 100 if their turns follow each other. The next honest proposer ends it.
+- While the price stands still, nobody can be liquidated at the real one. A
+  position with the initial margin cost the insurance 10.7% of its value when the
+  price stood still during the whole fall.
+- People can also open, borrow and withdraw at the old price. When the market is
+  more than 10% below it, someone who trades with themselves can leave what is
+  above 10% to the insurance: 2% of the position at 11.1%, 10.8% at 20%. In that
+  fall this takes 7 of the minority's own blocks in a row with new quotes, but
+  only one when readers read every 30 seconds. A new loan of 60% loses nothing
+  until the market is 32% to 39% below the price, by the discount of the bids.
+  Limits on open positions and the size of the insurance bound the loss.
+- With a third or more silent, the last price counts until `stale_after_blocks`,
+  at most 20 for a real feed, or `stale_after_seconds`. If just less than a third
+  is silent on purpose, one honest reader that fails is enough. The price can
+  then be as wrong as the market moves in that time, 20% in the fall above. A
+  market with small margins needs a feed with a smaller `stale_after_blocks`.
 - They can make `observed_at` as young as the youngest honest quote.
-
-With a third or more silent, the last price counts until `stale_after_blocks`,
-at most 20 for a real feed, or `stale_after_seconds`.
 
 A node does not report an observation that is older than its last one, so a
 reader that restarts with old quotes does not bring back an old price. A node

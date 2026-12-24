@@ -47,14 +47,9 @@ message Feed {
   bool simulated = 14;
   // shadow marks a price that is published for comparison only.
   bool shadow = 15;
-  // hidden_move_bps is how far, in hundredths of a percent, the votes that a
-  // block leaves out may at worst have moved the price. If it could be more,
-  // the price does not count, unless the last blocks of proposers with more than
-  // a third of the power leave as much open. Zero means 50. The most is 75: a
-  // perpetual market with a maintenance margin of 500, a full margin of 200, a
-  // basis of 125 and funding of 100 has that much left. A feed for markets with
-  // less needs less.
-  uint32 hidden_move_bps = 16;
+
+  reserved 16;
+  reserved "hidden_move_bps";
 }
 
 // PriceSlot is the price module's part of a vote extension.
@@ -81,8 +76,9 @@ message Price {
   string feed = 1;
   uint64 version = 2;
   // value is the median of the reports, weighted by power. When votes are
-  // missing from the block, it is the closest to the last value that the median
-  // of all votes can be.
+  // missing from the block, whatever the reason, it is the closest to the last
+  // value that the median of all votes can be. If the last price is too old, it
+  // is the median of the reports that are there.
   string value = 3 [
     (cosmos_proto.scalar) = "cosmos.Int",
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
@@ -114,10 +110,7 @@ enum PriceState {
   // feed's current version.
   PRICE_STATE_UNINITIALIZED = 1;
   PRICE_STATE_FRESH = 2;
-  // PRICE_STATE_STALE means that the price is too old, or that this block leaves
-  // out so many votes that they may have moved the price by more than
-  // hidden_move_bps. The price of such a block does not count later either. For
-  // a past height only the last such block is known.
+  // PRICE_STATE_STALE means that the price is too old.
   PRICE_STATE_STALE = 3;
 }
 

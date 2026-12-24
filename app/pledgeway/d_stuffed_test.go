@@ -321,7 +321,7 @@ func TestDANodeRefusesWhatHasNoFee(t *testing.T) {
 		app := terra_app.NewTerraApp(log.NewNopLogger(), dbm.NewMemDB(), nil, true, map[int64]bool{}, t.TempDir(), 0, w.EncodingConfig,
 			simtestutil.AppOptionsMap{"mempool.recheck": true, "mempool.size": places, "mempool.max_txs_bytes": 1 << 30}, wasmtypes.DefaultNodeConfig(), baseapp.SetChainID(ChainID))
 		t.Cleanup(func() { _ = app.Close() })
-		n := *w.Chain
+		n := w.On(t)
 		n.App = app
 		state, err := json.Marshal(genesis)
 		require.NoError(t, err)

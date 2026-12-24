@@ -2,6 +2,7 @@ package keeper_test
 
 import (
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/require"
 
@@ -10,10 +11,10 @@ import (
 	"github.com/terra-money/core/v2/x/voteext/voteexttest"
 )
 
-// A proposer cannot trade on the last price by hiding the new one. That price
-// does not count in its block, and the next block has the new one.
+// A proposer that hides votes keeps the last price for its own block. The next
+// block has the new one.
 func TestProposerHidesPrices(t *testing.T) {
-	const fresh, stale = types.PriceState_PRICE_STATE_FRESH, types.PriceState_PRICE_STATE_STALE
+	const fresh = types.PriceState_PRICE_STATE_FRESH
 	for name, hidden := range map[string]int{"everything": 0, "one vote too many": 2} {
 		n := network(t, []int64{10, 10, 10, 10}, feed("LUNA"))
 		at := func(value string) {
@@ -44,7 +45,7 @@ func TestProposerHidesPrices(t *testing.T) {
 		at("50")
 		p, state = price(t, n, "LUNA")
 		require.Equal(t, "100", p.Value.String(), name)
-		require.Equal(t, stale, state, name)
+		require.Equal(t, fresh, state, name)
 		at("50")
 		p, state = price(t, n, "LUNA")
 		require.Equal(t, "50", p.Value.String(), name)
@@ -63,40 +64,8 @@ func TestProposerHidesPrices(t *testing.T) {
 	}
 }
 
-// Validators that are known to be absent do not make a block harmless that shows
-// too few votes. Two are away, and come back when the proposer hides them again
-// together with a third one.
-func TestNothingShownWithAbsentValidators(t *testing.T) {
-	n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
-	next := func(value string) types.PriceState {
-		for _, v := range n.Validators {
-			see(v, "LUNA", value, n.Height+1)
-		}
-		n.Next()
-		_, state := price(t, n, "LUNA")
-		return state
-	}
-	next("100")
-	n.Validators[0].Absent, n.Validators[1].Absent = true, true
-	for range 7 {
-		next("100")
-	}
-	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, next("100"))
-	n.Tamper = func(_ *voteexttest.Validator, txs [][]byte) [][]byte { return txs[1:] }
-	require.Equal(t, types.PriceState_PRICE_STATE_STALE, next("100"))
-	n.Tamper = nil
-	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, next("100"))
-	n.Validators[0].Absent, n.Validators[1].Absent = false, false
-	next("100")
-	next("50")
-	hide(t, n, n.Validators[:3]...)
-	require.Equal(t, types.PriceState_PRICE_STATE_STALE, next("50"))
-	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, next("50"))
-	n.Replay()
-}
-
-// Without vote extensions in the consensus parameters no block hides anything.
-func TestNothingIsHeldWithoutExtensions(t *testing.T) {
+// A price goes on to count in a chain without vote extensions, until it is old.
+func TestPriceWithoutExtensions(t *testing.T) {
 	n := network(t, []int64{10, 10, 10, 10}, feed("LUNA"))
 	for range 2 {
 		for _, v := range n.Validators {
@@ -112,50 +81,6 @@ func TestNothingIsHeldWithoutExtensions(t *testing.T) {
 		off.Next()
 		_, state := price(t, off, "LUNA")
 		require.Equal(t, types.PriceState_PRICE_STATE_FRESH, state)
-	}
-}
-
-// Missing votes that could not move the price far do not stop trading. Two of
-// five are missing, so the lowest and the highest report seen are the limits.
-func TestMissingVotesThatDoNotMatter(t *testing.T) {
-	const fresh, stale = types.PriceState_PRICE_STATE_FRESH, types.PriceState_PRICE_STATE_STALE
-	for _, c := range []struct {
-		name  string
-		seen  [3]string
-		limit uint32
-		state types.PriceState
-	}{
-		{"the same", [3]string{"10000", "10000", "10000"}, 0, fresh},
-		{"at the limit", [3]string{"9950", "10000", "10050"}, 0, fresh},
-		{"one could make it lower", [3]string{"9949", "10000", "10000"}, 0, stale},
-		{"one could make it higher", [3]string{"10000", "10000", "10051"}, 0, stale},
-		{"all moved", [3]string{"10051", "10051", "10051"}, 0, stale},
-		{"a wider limit", [3]string{"9925", "10000", "10075"}, 75, fresh},
-		{"past a wider limit", [3]string{"9924", "10000", "10075"}, 75, stale},
-		{"a narrow limit", [3]string{"9998", "10000", "10000"}, 1, stale},
-	} {
-		f := feed("LUNA")
-		f.HiddenMoveBps = c.limit
-		n := network(t, []int64{10, 10, 10, 10, 10}, f)
-		for range 2 {
-			for _, v := range n.Validators {
-				see(v, "LUNA", "10000", n.Height+1)
-			}
-			n.Next()
-		}
-		for i, v := range n.Validators {
-			if i < len(c.seen) {
-				see(v, "LUNA", c.seen[i], n.Height+1)
-			}
-		}
-		n.Next()
-		hide(t, n, n.Validators[len(c.seen):]...)
-		n.Next()
-		p, state := price(t, n, "LUNA")
-		require.Equal(t, "10000", p.Value.String(), c.name)
-		require.Equal(t, c.state, state, c.name)
-		require.Zero(t, n.Refused, c.name)
-		n.Replay()
 	}
 }
 
@@ -175,23 +100,21 @@ func hide(t *testing.T, n *voteexttest.Network, validators ...*voteexttest.Valid
 }
 
 // With more than two thirds left, hidden votes cannot push the price past the
-// median of all votes, and it does not count when they could have moved it far.
+// median of all votes. They can keep the last one if the others leave it open.
 func TestHiddenVotesWithAQuorum(t *testing.T) {
-	const fresh, stale = types.PriceState_PRICE_STATE_FRESH, types.PriceState_PRICE_STATE_STALE
 	for _, c := range []struct {
 		name   string
 		seen   [7]string
 		hidden []int
 		value  string
-		state  types.PriceState
 	}{
-		{"all votes", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, nil, "9970", fresh},
-		{"the highest hidden", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, []int{5, 6}, "9970", fresh},
-		{"the lowest hidden", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, []int{0, 1}, "9980", fresh},
-		{"no push past the last price", [7]string{"9960", "9960", "9960", "10000", "10000", "10000", "10000"}, []int{5, 6}, "10000", fresh},
-		{"nor above it", [7]string{"10000", "10000", "10000", "10000", "10040", "10040", "10040"}, []int{0, 1}, "10000", fresh},
-		{"the old price after a jump", [7]string{"10000", "10000", "10000", "10200", "10200", "10200", "10200"}, []int{5, 6}, "10000", stale},
-		{"everyone moved", [7]string{"10200", "10200", "10200", "10200", "10200", "10200", "10200"}, []int{5, 6}, "10200", fresh},
+		{"all votes", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, nil, "9970"},
+		{"the highest hidden", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, []int{5, 6}, "9970"},
+		{"the lowest hidden", [7]string{"9960", "9960", "9960", "9970", "9980", "9980", "9980"}, []int{0, 1}, "9980"},
+		{"no push past the last price", [7]string{"9960", "9960", "9960", "10000", "10000", "10000", "10000"}, []int{5, 6}, "10000"},
+		{"nor above it", [7]string{"10000", "10000", "10000", "10000", "10040", "10040", "10040"}, []int{0, 1}, "10000"},
+		{"the old price after a jump", [7]string{"10000", "10000", "10000", "10200", "10200", "10200", "10200"}, []int{5, 6}, "10000"},
+		{"everyone moved", [7]string{"10200", "10200", "10200", "10200", "10200", "10200", "10200"}, []int{5, 6}, "10200"},
 	} {
 		n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
 		for range 2 {
@@ -214,9 +137,40 @@ func TestHiddenVotesWithAQuorum(t *testing.T) {
 		n.Next()
 		p, state := price(t, n, "LUNA")
 		require.Equal(t, c.value, p.Value.String(), c.name)
-		require.Equal(t, c.state, state, c.name)
+		require.Equal(t, types.PriceState_PRICE_STATE_FRESH, state, c.name)
 		require.Zero(t, n.Refused, c.name)
 		n.Replay()
+	}
+}
+
+// After a halt the last price says nothing. The first block hides two votes and
+// has two old prices, and still the price is one that honest readers see now.
+func TestLastPriceIsTooOld(t *testing.T) {
+	for _, c := range []struct {
+		late  bool
+		value string
+	}{{false, "10000"}, {true, "12000"}} {
+		f := feed("LUNA")
+		f.StaleAfterSeconds = 60
+		n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, f)
+		for _, v := range n.Validators {
+			see(v, "LUNA", "10000", 1)
+		}
+		n.Next()
+		n.Next()
+		start := voteexttest.Start
+		if c.late {
+			voteexttest.Start = start.Add(time.Hour)
+		}
+		for i, v := range n.Validators {
+			see(v, "LUNA", []string{"12000", "10000"}[i/5], n.Height+1)
+		}
+		n.Next()
+		hide(t, n, n.Validators[:2]...)
+		n.Next()
+		voteexttest.Start = start
+		p, _ := price(t, n, "LUNA")
+		require.Equal(t, c.value, p.Value.String())
 	}
 }
 

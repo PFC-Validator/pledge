@@ -30,10 +30,9 @@ func TestMedianRange(t *testing.T) {
 	says := func(value, power int64) report {
 		return report{Report: types.Report{Value: sdkmath.NewInt(value)}, power: power}
 	}
-	unbounded := 0
 	for range 5000 {
 		var seen []report
-		power, unseen := int64(0), int64(r.Intn(12))
+		power := int64(0)
 		for range 1 + r.Intn(6) {
 			p := says(int64(100+r.Intn(20)), int64(1+r.Intn(5)))
 			seen, power = append(seen, p), power+p.power
@@ -45,12 +44,8 @@ func TestMedianRange(t *testing.T) {
 			}
 			return weightedMedian(all, total, value, compareInt)
 		}
-		low, high, bounded := medianRange(seen, power, unseen)
-		if !bounded {
-			unbounded++
-			require.Equal(t, int64(1), with(says(1, unseen)).Int64())
-			continue
-		}
+		unseen := r.Int63n(power)
+		low, high := medianRange(seen, power, unseen)
 		require.Equal(t, low, with(says(1, unseen)))
 		require.Equal(t, high, with(says(1000, unseen)))
 		for range 5 {
@@ -62,7 +57,6 @@ func TestMedianRange(t *testing.T) {
 			require.True(t, next.GTE(sdkmath.MinInt(last, got)) && next.LTE(sdkmath.MaxInt(last, got)), "%s is not from %s to %s", next, last, got)
 		}
 	}
-	require.Positive(t, unbounded)
 }
 
 // A third of the power less one unit works together against everyone else. It
@@ -101,10 +95,6 @@ func TestMinorityCannotHoldBackThePrice(t *testing.T) {
 				liar[i], bad = true, bad+powers[i]
 			}
 		}
-		set := make([]voteext.Validator, size)
-		for i := range set {
-			set[i] = voteext.Validator{Address: []byte{byte(i)}, Power: powers[i]}
-		}
 		age, every := make([]int64, size), make([]int64, size)
 		for i := range age {
 			age[i] = []int64{0, r.Int63n(apart + 1), apart}[r.Intn(3)]
@@ -141,7 +131,7 @@ func TestMinorityCannotHoldBackThePrice(t *testing.T) {
 			}
 			hides := h > 1 && liar[proposer]
 			var honest, shown []report
-			votes := voteext.Votes{Height: h, SignedTime: now, TotalPower: total, Proposer: set[proposer].Address, Validators: set}
+			votes := voteext.Votes{Height: h, SignedTime: now, TotalPower: total}
 			honestPower, hiddenPower := int64(0), int64(0)
 			hideAll := r.Intn(4) == 0
 			for _, i := range r.Perm(size) {
@@ -208,9 +198,7 @@ func TestMinorityCannotHoldBackThePrice(t *testing.T) {
 				ownRun = 0
 				require.Equal(t, h+1, last.AppliedHeight, what)
 				require.True(t, last.Value.GTE(honest[0].Value) && last.Value.LTE(honest[len(honest)-1].Value), what)
-				if votes.Unseen == 0 {
-					require.True(t, fresh, what)
-				}
+				require.True(t, fresh, what)
 			}
 			require.GreaterOrEqual(t, last.ObservedAt, before.ObservedAt, what)
 			require.LessOrEqual(t, last.ObservedAt, youngest, what)

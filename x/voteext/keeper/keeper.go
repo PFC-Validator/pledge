@@ -10,16 +10,12 @@ import (
 
 	"cosmossdk.io/collections"
 	corestore "cosmossdk.io/core/store"
-	"github.com/cometbft/cometbft/crypto"
 	"github.com/cosmos/cosmos-sdk/baseapp"
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/terra-money/core/v2/x/voteext/types"
 )
-
-// addressBytes is the length of a consensus address.
-const addressBytes = crypto.AddressSize
 
 // Keeper owns the slots and the tally of the last height.
 type Keeper struct {
@@ -28,12 +24,6 @@ type Keeper struct {
 
 	Schema collections.Schema
 	Status collections.Item[types.Status]
-	// Members has the addresses of the validator set in ascending order, and
-	// Missing has, for each proposer, a bit for each of them whose vote its
-	// latest block did not show. An export leaves both out, because the next
-	// blocks tell them again. Until then every missing vote may be a hidden one.
-	Members collections.Item[[]byte]
-	Missing collections.Map[[]byte, []byte]
 }
 
 // NewKeeper takes the staking keeper as the source of consensus keys.
@@ -42,8 +32,6 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, validators
 	k := &Keeper{
 		validators: validators,
 		Status:     collections.NewItem(sb, types.StatusKey, "status", codec.CollValue[types.Status](cdc)),
-		Members:    collections.NewItem(sb, types.MembersKey, "members", collections.BytesValue),
-		Missing:    collections.NewMap(sb, types.MissingKey, "missing", collections.BytesKey, collections.BytesValue),
 	}
 	schema, err := sb.Build()
 	if err != nil {

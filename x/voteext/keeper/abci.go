@@ -176,15 +176,11 @@ func (k *Keeper) PreBlocker(next sdk.PreBlocker) sdk.PreBlocker {
 			status.AbsentBlocks++
 			status.LastAbsentHeight, status.LastAbsentProposer = req.Height, req.ProposerAddress
 			// The modules have to know that this block hides what was signed.
-			if _, err := k.apply(ctx, types.CommittedExtensions{
+			k.apply(ctx, types.CommittedExtensions{
 				Height: req.Height - 1, Votes: make([]types.CommittedExtension, ctx.CometInfo().GetLastCommit().Votes().Len()),
-			}, false, status.LastBlockTime); err != nil {
-				return nil, err
-			}
+			}, status.LastBlockTime)
 		} else {
-			if status.Last, err = k.apply(ctx, committed, true, status.LastBlockTime); err != nil {
-				return nil, err
-			}
+			status.Last = k.apply(ctx, committed, status.LastBlockTime)
 			status.Last.Bytes = uint32(size)
 		}
 		status.LastBlockTime = ctx.BlockTime().Unix()
@@ -197,10 +193,8 @@ func (k *Keeper) verifyRecovered(ctx sdk.Context, tx []byte) (c types.CommittedE
 	return k.verify(ctx, tx)
 }
 
-// apply sorts the verified data by slot and runs each module on its part. carried
-// is false for a block without extensions. It says only through its commit who
-// was absent.
-func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, carried bool, signedTime int64) (types.Tally, error) {
+// apply sorts the verified data by slot and runs each module on its part.
+func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, signedTime int64) types.Tally {
 	tally := types.Tally{SignedHeight: c.Height, AppliedHeight: c.Height + 1}
 	// The proposer made the payloads on the state before this block, so they go
 	// first.
@@ -220,19 +214,15 @@ func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, carried boo
 		}
 	}
 	votes := make([]types.Votes, len(k.slots))
-	validators, missing := make([]types.Validator, len(c.Votes)), make([]bool, len(c.Votes))
 	last := ctx.CometInfo().GetLastCommit().Votes()
 	for i, e := range c.Votes {
 		v := last.Get(i)
 		power := v.Validator().Power()
 		tally.TotalPower += power
-		validators[i] = types.Validator{Address: v.Validator().Address(), Power: power}
 		if v.GetBlockIDFlag() != comet.BlockIDFlagCommit {
-			missing[i] = true
 			continue
 		}
 		if len(e.Signature) == 0 {
-			missing[i] = carried
 			tally.Omitted++
 			continue
 		}
@@ -256,19 +246,10 @@ func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, carried boo
 			}
 		}
 	}
-	proposer := ctx.CometInfo().GetProposerAddress()
-	unseen, err := k.Unseen(ctx, proposer, validators, missing)
-	if err != nil {
-		return tally, err
-	}
-	if tally.SignedPower*3 <= tally.TotalPower*2 {
-		// A height ends with more than two thirds, so the proposer had more.
-		unseen = tally.TotalPower - tally.SignedPower
-	}
 	for j, s := range k.slots {
 		info := s.Info()
 		votes[j].Height, votes[j].SignedTime, votes[j].TotalPower = c.Height, signedTime, tally.TotalPower
-		votes[j].Unseen, votes[j].Proposer, votes[j].Validators = unseen, proposer, validators
+		votes[j].Unseen = tally.TotalPower - tally.SignedPower
 		t := types.SlotTally{Slot: info.Slot, Name: info.Name, Validators: uint32(len(votes[j].Votes)), Failed: failed[info.Slot]}
 		for _, v := range votes[j].Votes {
 			t.Power += v.Power
@@ -281,7 +262,7 @@ func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, carried boo
 		}
 		tally.Slots = append(tally.Slots, t)
 	}
-	return tally, nil
+	return tally
 }
 
 // inCache runs a module and drops its writes and events when it fails.

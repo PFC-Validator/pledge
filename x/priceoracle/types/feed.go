@@ -34,12 +34,6 @@ const (
 	// less, a feed whose readers are quick would never have a price.
 	minAheadSeconds = 3
 
-	// maxHiddenMove is what perpetual markets with a maintenance margin of 5%
-	// have left above their full margin, basis and funding.
-	defaultHiddenMove = 50
-	maxHiddenMove     = 75
-	bps               = 10_000
-
 	ceilPageSize = 1000
 )
 
@@ -101,9 +95,6 @@ func (f Feed) Validate() error {
 	if most := f.maxStaleBlocks(); f.StaleAfterBlocks == 0 || f.StaleAfterBlocks > most {
 		return invalid("stale_after_blocks of feed %s must be 1 to %d", f.Id, most)
 	}
-	if f.HiddenMoveBps > maxHiddenMove {
-		return invalid("hidden_move_bps of feed %s must be at most %d", f.Id, maxHiddenMove)
-	}
 	return nil
 }
 
@@ -134,16 +125,6 @@ func (f Feed) Check(r Report, blockTime int64) error {
 		return invalid("the observation time is outside the window of feed %s", f.Id)
 	}
 	return nil
-}
-
-// Near reports whether another value is so close to the price that it does not
-// matter for one block which of them holds.
-func (f Feed) Near(p Price, value sdkmath.Int) bool {
-	limit := int64(f.HiddenMoveBps)
-	if limit == 0 {
-		limit = defaultHiddenMove
-	}
-	return value.Sub(p.Value).Abs().MulRaw(bps).LTE(p.Value.MulRaw(limit))
 }
 
 // StateAt tells whether a price may be used. blockTime is zero when the time
