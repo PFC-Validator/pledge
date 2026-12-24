@@ -370,7 +370,7 @@ func (m *MsgRedeemResponse) GetRequest() uint64 {
 }
 
 // MsgRedeemInKind needs no price, so it works while a feed is down. The pool
-// may not have loans or exits that are due.
+// may not have loans. Exits that are due and can be settled are settled first.
 type MsgRedeemInKind struct {
 	Owner       string                `protobuf:"bytes,1,opt,name=owner,proto3" json:"owner,omitempty"`
 	OperationId string                `protobuf:"bytes,2,opt,name=operation_id,json=operationId,proto3" json:"operation_id,omitempty"`

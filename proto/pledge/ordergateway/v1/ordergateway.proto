@@ -1,0 +1,223 @@
+syntax = "proto3";
+package pledge.ordergateway.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/intents/v1/intents.proto";
+import "pledge/marketfeed/v1/marketfeed.proto";
+
+option go_package = "github.com/terra-money/core/v2/cmd/ordergateway/entry";
+
+// Request is what a client hands to a gateway or to a sequencing replica.
+// Exactly one field is set. Everything that decides about funds is inside what
+// the signer signed.
+message Request {
+  Place place = 1;
+  Settle settle = 2;
+  Cancel cancel = 3;
+}
+
+// Place is a signed order, quote or acceptance. The chain checks the same
+// signature again.
+message Place {
+  pledge.intents.v1.IntentDoc doc = 1 [(gogoproto.nullable) = false];
+  // public_key is a 33-byte secp256k1 key, the principal's or the delegate's.
+  bytes public_key = 2;
+  bytes signature = 3;
+  // mandate_id is set when a delegate signed. The signature is then over a
+  // pledge.agents.v1.DelegatedIntent.
+  string mandate_id = 4;
+}
+
+// Settle asks for the settlement of matched orders.
+message Settle {
+  SettleTerms terms = 1 [(gogoproto.nullable) = false];
+  bytes public_key = 2;
+  // signature is over the terms under "pledge.ordergateway.v1.SettleTerms".
+  bytes signature = 3;
+}
+
+// SettleTerms names either a batch of the book, or a quote and its acceptance.
+message SettleTerms {
+  uint32 version = 1;
+  string chain_id = 2;
+  string market = 3;
+  string signer = 4;
+  // id is chosen by the signer, who uses it once.
+  string id = 5;
+  pledge.common.v1.Deadline deadline = 6 [(gogoproto.nullable) = false];
+  uint64 number = 7;
+  // digest is that of the matched result the signer computed.
+  bytes digest = 8;
+  string quote_id = 9;
+  string accept_id = 10;
+}
+
+// Cancel is a complete transaction, signed by the principal in direct mode,
+// whose only message cancels an order. Nobody needs a gateway to send it.
+message Cancel {
+  // tx is a cosmos.tx.v1beta1.TxRaw.
+  bytes tx = 1;
+  // account_number is the principal's, which the signature covers and the
+  // transaction does not show.
+  uint64 account_number = 2;
+}
+
+// Queue is one of a gateway's lists. Requests keep their order within one.
+enum Queue {
+  QUEUE_UNSPECIFIED = 0;
+  // QUEUE_REGULAR has the orders of the book and its settlements.
+  QUEUE_REGULAR = 1;
+  // QUEUE_CANCEL has its own share of the chain budget.
+  QUEUE_CANCEL = 2;
+  // QUEUE_TRADE has quotes, acceptances and their settlements, which take no
+  // part in the book's priority.
+  QUEUE_TRADE = 3;
+}
+
+// LogEntry is one position of a gateway's queue. Its hash, under
+// "pledge.ordergateway.v1.LogEntry", is in the next one, so that a position
+// cannot be changed, left out or put in later without a trace. It shows
+// nothing of the request.
+message LogEntry {
+  string gateway = 1;
+  string chain_id = 2;
+  string market = 3;
+  Queue queue = 4;
+  // sequence starts at 1 and has no holes.
+  uint64 sequence = 5;
+  // digest is the SHA-256 of what the client signed. For an order this is its
+  // ID on the chain.
+  bytes digest = 6;
+  int64 unix_ms = 7;
+  bytes previous = 8;
+}
+
+// Head is a gateway's signed statement of how long its queue is.
+message Head {
+  uint32 version = 1;
+  string gateway = 2;
+  string chain_id = 3;
+  string market = 4;
+  string key_id = 5;
+  Queue queue = 6;
+  uint64 sequence = 7;
+  // entry is the hash of the last LogEntry, or empty.
+  bytes entry = 8;
+  int64 unix_ms = 9;
+}
+
+message SignedHead {
+  Head head = 1 [(gogoproto.nullable) = false];
+  bytes signature = 2;
+}
+
+// Receipt is a gateway's statement about one request. Exactly one of the last
+// three fields is set and gives its type.
+message Receipt {
+  uint32 version = 1;
+  string gateway = 2;
+  string chain_id = 3;
+  string market = 4;
+  string key_id = 5;
+  Queue queue = 6;
+  uint64 sequence = 7;
+  string signer = 8;
+  string request_id = 9;
+  bytes digest = 10;
+  int64 unix_ms = 11;
+  Received received = 12;
+  Queued queued = 13;
+  Outcome outcome = 14;
+}
+
+// Received means that the request is on the gateway's own disk.
+message Received {
+  // entry is the hash of the request's LogEntry.
+  bytes entry = 1;
+}
+
+// Queued means that all in-sync replicas of a broker partition acknowledged
+// the request, or that it was found there.
+message Queued {
+  string cluster = 1;
+  string topic = 2;
+  string topic_id = 3;
+  uint32 routing_version = 4;
+  int32 partition = 5;
+  int64 offset = 6;
+}
+
+enum State {
+  STATE_UNSPECIFIED = 0;
+  // STATE_ACCEPTED: the chain has the order, quote or acceptance.
+  STATE_ACCEPTED = 1;
+  STATE_SETTLED = 2;
+  STATE_CANCELLED = 3;
+  // STATE_REFUSED: the chain refused the request in a transaction.
+  STATE_REFUSED = 4;
+  // STATE_EXPIRED: the deadline passed on the chain first.
+  STATE_EXPIRED = 5;
+}
+
+// Outcome is what the chain committed about a request.
+message Outcome {
+  State state = 1;
+  int64 height = 2;
+  // tx_hash is empty when the gateway did not send the transaction.
+  string tx_hash = 3;
+  string codespace = 4;
+  uint32 code = 5;
+  string reason = 6;
+}
+
+message SignedReceipt {
+  Receipt receipt = 1 [(gogoproto.nullable) = false];
+  bytes signature = 2;
+}
+
+// Record is how a gateway stores a request.
+message Record {
+  LogEntry entry = 1 [(gogoproto.nullable) = false];
+  bytes request = 2;
+  string signer = 3;
+  string request_id = 4;
+  // received and queued are kept as they were signed, because the key can
+  // change later.
+  SignedReceipt received = 5 [(gogoproto.nullable) = false];
+  SignedReceipt queued = 6;
+}
+
+// Resolution is how a gateway stores an outcome.
+message Resolution {
+  Outcome outcome = 1 [(gogoproto.nullable) = false];
+  // receipt is missing while only another gateway has the request.
+  SignedReceipt receipt = 2;
+}
+
+// Flight is a transaction that may or may not be committed. A gateway stores
+// it before it sends it.
+message Flight {
+  bytes tx = 1;
+  uint64 account_sequence = 2;
+  int64 timeout_height = 3;
+  // first and last are the positions it carries.
+  uint64 first = 4;
+  uint64 last = 5;
+}
+
+// Inclusion proves that a committee gave a request its position.
+message Inclusion {
+  pledge.marketfeed.v1.Checkpoint checkpoint = 1 [(gogoproto.nullable) = false];
+  repeated pledge.marketfeed.v1.Signature signatures = 2 [(gogoproto.nullable) = false];
+  uint64 position = 3;
+  // request_hash is the SHA-256 of the encoded pledge.marketfeed.v1.Request.
+  bytes request_hash = 4;
+  repeated Node path = 5 [(gogoproto.nullable) = false];
+}
+
+// Node is a sibling on the way to the Merkle root.
+message Node {
+  bool left = 1;
+  bytes hash = 2;
+}

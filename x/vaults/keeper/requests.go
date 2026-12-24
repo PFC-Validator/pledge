@@ -231,6 +231,11 @@ func (k *Keeper) Redeem(ctx sdk.Context, msg *types.MsgRedeem) (*types.MsgRedeem
 // RedeemInKind pays an owner's part of every asset. It compares no values, so
 // it cannot be used against a wrong price and needs neither a price nor
 // notice. Loans cannot be handed out, so there may be none.
+//
+// Exits that are due are settled first, as at the end of the block, so that
+// they get the cash that waits for them. Any that still wait, for a price or
+// for more cash, stop nobody. Their shares count like all others, so their part
+// of every asset stays in the pool, whoever goes first.
 func (k *Keeper) RedeemInKind(ctx sdk.Context, msg *types.MsgRedeemInKind) (*types.MsgRedeemInKindResponse, error) {
 	if err := types.ValidateShares(msg.Shares); err != nil {
 		return nil, err
@@ -243,6 +248,12 @@ func (k *Keeper) RedeemInKind(ctx sdk.Context, msg *types.MsgRedeemInKind) (*typ
 		}
 		if !p.Principal.IsZero() {
 			return errorsmod.Wrapf(pledgeway.ErrState, "pool %s has loans", p.Id)
+		}
+		if err := k.settleBefore(ctx, p.Id); err != nil {
+			return err
+		}
+		if p, err = k.pool(ctx, p.Id); err != nil {
+			return err
 		}
 		denoms := p.Terms.Denoms()
 		for i, c := range msg.MinAmounts {
@@ -292,6 +303,22 @@ func (k *Keeper) RedeemInKind(ctx sdk.Context, msg *types.MsgRedeemInKind) (*typ
 		return k.setPool(ctx, p)
 	})
 	return res, err
+}
+
+// settleBefore settles what is due in a pool. A pool that cannot be settled
+// stays as it was, because the way out in kind must not depend on that.
+func (k *Keeper) settleBefore(ctx sdk.Context, id string) error {
+	params, err := k.Params.Get(ctx)
+	if err != nil {
+		return err
+	}
+	if err := atomic(ctx, func(ctx sdk.Context) error {
+		_, err := k.settlePool(ctx, id, int(params.MaxBlockSettlements), params.PaymentGas)
+		return err
+	}); err != nil {
+		ctx.Logger().Error("cannot settle a pool", "pool", id, "error", err)
+	}
+	return nil
 }
 
 // CancelRequest gives back what has not settled. A request that could settle

@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"testing"
 
+	"cosmossdk.io/collections"
 	sdkmath "cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/cosmos/cosmos-sdk/types/query"
@@ -30,7 +31,7 @@ func TestRandomHistory(t *testing.T) {
 	for seed := range runs {
 		history(t, rand.New(rand.NewSource(seed)), blocks, settled)
 	}
-	for _, name := range []string{"deposit", "redeem", "kind", "cancel", "claim", "line", "draw", "repay", "writeoff", "trade", "fund"} {
+	for _, name := range []string{"deposit", "redeem", "kind", "kind past a due exit", "cancel", "claim", "line", "draw", "repay", "writeoff", "trade", "fund"} {
 		require.Positive(t, settled[name], "%s never succeeded", name)
 	}
 	t.Log(settled)
@@ -87,10 +88,22 @@ func history(t *testing.T, r *rand.Rand, blocks int, settled map[string]int) {
 				}
 			case 5:
 				name = "kind"
-				_, err = f.Msg.RedeemInKind(f.Ctx, &types.MsgRedeemInKind{Owner: who, OperationId: op, Pool: PoolID, Shares: f.Shares(who, PoolID).QuoRaw(3)})
+				shares, old, due := f.Shares(who, PoolID).QuoRaw(3), f.Pool(PoolID).Pool, exitDue(f)
+				var res *types.MsgRedeemInKindResponse
+				if res, err = f.Msg.RedeemInKind(f.Ctx, &types.MsgRedeemInKind{Owner: who, OperationId: op, Pool: PoolID, Shares: shares}); err == nil {
+					if exactPart(f, old, shares, res.Amounts) && due {
+						settled["kind past a due exit"]++
+					}
+				}
 			case 6:
 				name = "cancel"
-				_, err = f.Msg.CancelRequest(f.Ctx, &types.MsgCancelRequest{Owner: who, Pool: PoolID, Request: uint64(1 + r.Int63n(1+int64(f.Pool(PoolID).Pool.LastRequest)))})
+				last := f.Pool(PoolID).Pool.LastRequest
+				id := uint64(1 + r.Int63n(1+int64(last)))
+				if r.Intn(2) == 0 {
+					// Most old requests are settled, so look at the new ones.
+					id = max(last, 3) - uint64(r.Intn(3))
+				}
+				_, err = f.Msg.CancelRequest(f.Ctx, &types.MsgCancelRequest{Owner: who, Pool: PoolID, Request: id})
 			case 7:
 				name = "claim"
 				_, err = f.Msg.Claim(f.Ctx, &types.MsgClaim{Signer: who, Pool: PoolID, Request: uint64(1 + r.Int63n(1+int64(f.Pool(PoolID).Pool.LastRequest)))})
@@ -155,6 +168,41 @@ func history(t *testing.T, r *rand.Rand, blocks int, settled map[string]int) {
 	}
 	unwind(f, people)
 }
+
+// exitDue reports whether an exit waits although its notice is over.
+func exitDue(f *suite) (due bool) {
+	require.NoError(f, f.Keeper.Requests.Walk(f.Ctx, nil, func(_ collections.Pair[string, uint64], r types.Request) (bool, error) {
+		due = r.IsPending() && r.Kind == types.RequestKind_REQUEST_KIND_EXIT && r.DueUnixTime <= f.Now()
+		return due, nil
+	}))
+	return due
+}
+
+// exactPart requires that a payment in kind was the shares' part of each asset
+// to the last unit. It reports false when requests were settled before it.
+func exactPart(f *suite, old types.Pool, shares sdkmath.Int, paid []sdk.Coin) bool {
+	f.Helper()
+	p := f.Pool(PoolID).Pool
+	if !p.TotalShares.Equal(old.TotalShares.Sub(shares)) || !p.PendingDeposits.Equal(old.PendingDeposits) || !p.Payable.Equal(old.Payable) {
+		return false
+	}
+	cash, held := zeroInt, zeroInt
+	for _, c := range paid {
+		if c.Denom == USD {
+			cash = c.Amount
+		} else {
+			held = c.Amount
+		}
+	}
+	all := old.TotalShares.Add(types.VirtualShares)
+	require.Equal(f, old.Cash.Mul(shares).Quo(all).String(), cash.String())
+	require.Equal(f, old.Holdings[0].Amount.Mul(shares).Quo(all).String(), held.String())
+	require.Equal(f, old.Cash.Sub(cash).String(), p.Cash.String())
+	require.Equal(f, old.Holdings[0].Amount.Sub(held).String(), p.Holdings[0].Amount.String())
+	return true
+}
+
+var zeroInt = sdkmath.ZeroInt()
 
 func conserved(f *suite, people []string) {
 	f.Helper()

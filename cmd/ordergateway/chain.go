@@ -1,0 +1,274 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"strconv"
+	"strings"
+
+	errorsmod "cosmossdk.io/errors"
+	sdkmath "cosmossdk.io/math"
+	"github.com/cosmos/cosmos-sdk/client/grpc/cmtservice"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
+	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
+	sdk "github.com/cosmos/cosmos-sdk/types"
+	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
+	txtypes "github.com/cosmos/cosmos-sdk/types/tx"
+	"github.com/cosmos/cosmos-sdk/types/tx/signing"
+	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+
+	"github.com/terra-money/core/v2/cmd/ordergateway/entry"
+	intents "github.com/terra-money/core/v2/x/intents/types"
+	market "github.com/terra-money/core/v2/x/marketexecution/types"
+	"github.com/terra-money/core/v2/x/pledgeway"
+	topics "github.com/terra-money/core/v2/x/topics/types"
+)
+
+// node is the gateway's own connection to the chain. Clients never see it.
+type node struct {
+	chainID  string
+	blocks   cmtservice.ServiceClient
+	accounts authtypes.QueryClient
+	txs      txtypes.ServiceClient
+	intents  intents.QueryClient
+	market   market.QueryClient
+	topics   topics.QueryClient
+}
+
+// dial connects with the SDK's encoding. gRPC's default panics on a message
+// with a math.Int of its own.
+func dial(target string, options ...grpc.DialOption) (*grpc.ClientConn, error) {
+	return grpc.NewClient(target, append(options, grpc.WithDefaultCallOptions(grpc.ForceCodec(entry.Codec.GRPCCodec())))...)
+}
+
+func newNode(conn grpc.ClientConnInterface, chainID string) *node {
+	return &node{
+		chainID: chainID, blocks: cmtservice.NewServiceClient(conn), accounts: authtypes.NewQueryClient(conn), txs: txtypes.NewServiceClient(conn),
+		intents: intents.NewQueryClient(conn), market: market.NewQueryClient(conn), topics: topics.NewQueryClient(conn),
+	}
+}
+
+// clock is a committed block.
+type clock struct{ height, unix int64 }
+
+func (c clock) passed(d pledgeway.Deadline) bool {
+	return d.Height > 0 && c.height >= d.Height || d.UnixTime > 0 && c.unix >= d.UnixTime
+}
+
+// head returns the last committed block, and refuses another chain's.
+func (n *node) head(ctx context.Context) (clock, error) {
+	res, err := n.blocks.GetLatestBlock(ctx, &cmtservice.GetLatestBlockRequest{})
+	if err != nil {
+		return clock{}, err
+	}
+	if res.SdkBlock == nil {
+		return clock{}, errors.New("the node has no block")
+	}
+	if h := res.SdkBlock.Header; h.ChainID != n.chainID {
+		return clock{}, fmt.Errorf("the node is on chain %.80q and not %s", h.ChainID, n.chainID)
+	}
+	return clock{res.SdkBlock.Header.Height, res.SdkBlock.Header.Time.Unix()}, nil
+}
+
+// heightOf is the height of the state that answered a query.
+func heightOf(header metadata.MD) (int64, error) {
+	v := header.Get("x-cosmos-block-height")
+	if len(v) != 1 {
+		return 0, errors.New("the node does not say at which height it answered")
+	}
+	return strconv.ParseInt(v[0], 10, 64)
+}
+
+// account is an account and the height at which it was read.
+type account struct {
+	number, sequence uint64
+	height           int64
+}
+
+func (n *node) account(ctx context.Context, address string) (account, error) {
+	var header metadata.MD
+	res, err := n.accounts.AccountInfo(ctx, &authtypes.QueryAccountInfoRequest{Address: address}, grpc.Header(&header))
+	if err != nil {
+		return account{}, err
+	}
+	if res.Info == nil {
+		return account{}, fmt.Errorf("the node knows nothing of %s", address)
+	}
+	height, err := heightOf(header)
+	return account{res.Info.AccountNumber, res.Info.Sequence, height}, err
+}
+
+// result is a committed transaction, or a node's refusal to take one.
+type result struct {
+	height    int64
+	codespace string
+	code      uint32
+	log       string
+	// tx is the committed transaction, with a number of messages.
+	tx       []byte
+	messages int
+}
+
+func (r result) is(errs ...*errorsmod.Error) bool {
+	for _, e := range errs {
+		if r.codespace == e.Codespace() && r.code == e.ABCICode() {
+			return true
+		}
+	}
+	return false
+}
+
+func (r result) String() string { return fmt.Sprintf("%s/%d: %s", r.codespace, r.code, r.log) }
+
+// send offers a transaction to the node. An error leaves it open whether the
+// node has it.
+func (n *node) send(ctx context.Context, tx []byte) (result, error) {
+	res, err := n.txs.BroadcastTx(ctx, &txtypes.BroadcastTxRequest{TxBytes: tx, Mode: txtypes.BroadcastMode_BROADCAST_MODE_SYNC})
+	if err != nil {
+		return result{}, err
+	}
+	if res.TxResponse == nil {
+		return result{}, errors.New("the node gave no answer")
+	}
+	r := result{codespace: res.TxResponse.Codespace, code: res.TxResponse.Code, log: res.TxResponse.RawLog}
+	if r.is(sdkerrors.ErrTxInMempoolCache) {
+		return result{}, nil
+	}
+	return r, nil
+}
+
+// find returns a committed transaction, or nil. The node's index can be
+// behind its state, so nil alone proves nothing.
+func (n *node) find(ctx context.Context, hash string) (*result, error) {
+	res, err := n.txs.GetTx(ctx, &txtypes.GetTxRequest{Hash: hash})
+	if missing(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	r := res.TxResponse
+	if r == nil || r.Height <= 0 {
+		return nil, nil
+	}
+	out := result{height: r.Height, codespace: r.Codespace, code: r.Code, log: r.RawLog}
+	if res.Tx != nil && res.Tx.Body != nil {
+		out.messages = len(res.Tx.Body.Messages)
+		if out.tx, err = res.Tx.Marshal(); err != nil {
+			return nil, err
+		}
+	}
+	return &out, nil
+}
+
+func missing(err error) bool {
+	s, ok := status.FromError(err)
+	return ok && err != nil && (s.Code() == codes.NotFound || strings.Contains(s.Message(), "not found"))
+}
+
+// opened returns the height at which the chain took an intent, or zero with
+// the height of the state that does not have it.
+func (n *node) opened(ctx context.Context, id string) (opened, height int64, err error) {
+	var header metadata.MD
+	res, err := n.intents.Intent(ctx, &intents.QueryIntentRequest{Id: id}, grpc.Header(&header))
+	if err == nil {
+		return res.Intent.OpenedHeight, 0, nil
+	}
+	if !missing(err) {
+		return 0, 0, err
+	}
+	height, err = heightOf(header)
+	return 0, height, err
+}
+
+// command returns a settlement's command, or nil with the height of the state
+// that does not have it.
+func (n *node) command(ctx context.Context, topic, id string) (*topics.Command, int64, error) {
+	var header metadata.MD
+	res, err := n.topics.Command(ctx, &topics.QueryCommandRequest{Topic: topic, CommandId: id}, grpc.Header(&header))
+	if err == nil {
+		return &res.Command, 0, nil
+	}
+	if !missing(err) {
+		return nil, 0, err
+	}
+	height, err := heightOf(header)
+	return nil, height, err
+}
+
+// trade returns the height at which an acceptance was settled, or zero.
+func (n *node) trade(ctx context.Context, accept string) (settled, height int64, err error) {
+	var header metadata.MD
+	res, err := n.market.Trade(ctx, &market.QueryTradeRequest{AcceptId: accept}, grpc.Header(&header))
+	if err == nil {
+		return res.Trade.Height, 0, nil
+	}
+	if !missing(err) {
+		return 0, 0, err
+	}
+	height, err = heightOf(header)
+	return 0, height, err
+}
+
+// envelope is what a relayed transaction has besides its messages.
+type envelope struct {
+	key      *secp256k1.PrivKey
+	account  account
+	gas      uint64
+	fee      sdk.Coins
+	timeout  int64
+	messages []sdk.Msg
+}
+
+func (n *node) build(e envelope) ([]byte, error) {
+	body := txtypes.TxBody{TimeoutHeight: uint64(e.timeout)}
+	for _, m := range e.messages {
+		any, err := codectypes.NewAnyWithValue(m)
+		if err != nil {
+			return nil, err
+		}
+		body.Messages = append(body.Messages, any)
+	}
+	public, err := codectypes.NewAnyWithValue(e.key.PubKey())
+	if err != nil {
+		return nil, err
+	}
+	auth := txtypes.AuthInfo{
+		SignerInfos: []*txtypes.SignerInfo{{
+			PublicKey: public, Sequence: e.account.sequence,
+			ModeInfo: &txtypes.ModeInfo{Sum: &txtypes.ModeInfo_Single_{Single: &txtypes.ModeInfo_Single{Mode: signing.SignMode_SIGN_MODE_DIRECT}}},
+		}},
+		Fee: &txtypes.Fee{Amount: e.fee, GasLimit: e.gas},
+	}
+	raw := txtypes.TxRaw{}
+	if raw.BodyBytes, err = body.Marshal(); err != nil {
+		return nil, err
+	}
+	if raw.AuthInfoBytes, err = auth.Marshal(); err != nil {
+		return nil, err
+	}
+	signed, err := (&txtypes.SignDoc{BodyBytes: raw.BodyBytes, AuthInfoBytes: raw.AuthInfoBytes, ChainId: n.chainID, AccountNumber: e.account.number}).Marshal()
+	if err != nil {
+		return nil, err
+	}
+	signature, err := e.key.Sign(signed)
+	if err != nil {
+		return nil, err
+	}
+	raw.Signatures = [][]byte{signature}
+	return raw.Marshal()
+}
+
+func hashOf(tx []byte) string { return strings.ToUpper(pledgeway.HashHex(tx)) }
+
+func addressOf(key *secp256k1.PrivKey) string { return sdk.AccAddress(key.PubKey().Address()).String() }
+
+// feeFor is the fee of a transaction at a gas price, rounded up.
+func feeFor(price sdk.DecCoin, gas uint64) sdk.Coins {
+	return sdk.NewCoins(sdk.NewCoin(price.Denom, price.Amount.MulInt(sdkmath.NewIntFromUint64(gas)).Ceil().TruncateInt()))
+}

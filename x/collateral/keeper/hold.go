@@ -9,6 +9,7 @@ import (
 	corestore "cosmossdk.io/core/store"
 	errorsmod "cosmossdk.io/errors"
 	sdkmath "cosmossdk.io/math"
+	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	sdkerrors "github.com/cosmos/cosmos-sdk/types/errors"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
@@ -260,8 +261,12 @@ func (a holdAccounts) GetAccount(ctx context.Context, address sdk.AccAddress) sd
 	if account == nil {
 		return nil
 	}
+	// The bank asks before every debit. An account without holds pays no gas
+	// for the look, so its payments cost what they did without this module.
+	used := storetypes.NewInfiniteGasMeter()
+	sdkCtx := sdk.UnwrapSDKContext(ctx)
 	var held sdk.Coins
-	if err := a.held.Walk(ctx, collections.NewPrefixedPairRange[sdk.AccAddress, string](address), func(key collections.Pair[sdk.AccAddress, string], amount sdkmath.Int) (bool, error) {
+	if err := a.held.Walk(sdkCtx.WithGasMeter(used), collections.NewPrefixedPairRange[sdk.AccAddress, string](address), func(key collections.Pair[sdk.AccAddress, string], amount sdkmath.Int) (bool, error) {
 		held = append(held, sdk.NewCoin(key.K2(), amount))
 		return false, nil
 	}); err != nil {
@@ -271,6 +276,7 @@ func (a holdAccounts) GetAccount(ctx context.Context, address sdk.AccAddress) sd
 	if len(held) == 0 {
 		return account
 	}
+	sdkCtx.GasMeter().ConsumeGas(used.GasConsumed(), "held funds")
 	vesting, _ := account.(banktypes.VestingAccount)
 	return heldAccount{account, vesting, held.Sort()}
 }

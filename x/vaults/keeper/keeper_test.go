@@ -571,3 +571,125 @@ func TestOnlyGovernanceChangesParams(t *testing.T) {
 	_, err := f.Msg.UpdateParams(f.Ctx, &types.MsgUpdateParams{Authority: Gov, Params: params})
 	require.NoError(t, err)
 }
+
+// due has a pool of 100,000 LUNA at a price of 3. Alice has 200,000 of it.
+// Mallory has the rest in exits whose notice is over, and got all the cash there
+// was. Then some more cash arrives.
+func due(t *testing.T, cash int64) *suite {
+	f := newSuite(t, BasketTerms())
+	params, err := f.Keeper.Params.Get(f.Ctx)
+	require.NoError(t, err)
+	f.Bank.Give(f.Ctx, Bob, luna(1_000_000))
+	f.deposit(Alice, 100_000)
+	f.deposit(Mallory, 100_000)
+	f.Prices.Set(LUNA, USD, 1, 0, f.Now())
+	require.NoError(t, f.trade(usd(100_000), luna(100_000)))
+	shares := f.Shares(Mallory, PoolID)
+	parts := int64(params.MaxOpenRequests)
+	for range parts {
+		f.redeem(Mallory, shares.QuoRaw(parts))
+	}
+	f.EndBlock(100)
+	f.Prices.Set(LUNA, USD, 3, 0, f.Now())
+	f.EndBlock(1)
+	require.Zero(t, f.Pool(PoolID).Pool.Cash.Int64())
+	if cash > 0 {
+		require.NoError(t, f.trade(luna(cash/3), usd(cash)))
+	}
+	return f
+}
+
+func (f *suite) kind(owner, operation string) (cash, held int64) {
+	f.Helper()
+	res, err := f.Msg.RedeemInKind(f.Ctx, &types.MsgRedeemInKind{Owner: owner, OperationId: operation, Pool: PoolID, Shares: f.Shares(owner, PoolID)})
+	require.NoError(f, err)
+	for _, c := range res.Amounts {
+		if c.Denom == USD {
+			cash = c.Amount.Int64()
+		} else {
+			held = c.Amount.Int64()
+		}
+	}
+	f.Sound()
+	return cash, held
+}
+
+// Cash that arrives while an exit is due goes to the exit, also when someone
+// redeems in kind before the block ends.
+func TestDueExitsGetTheCashFirst(t *testing.T) {
+	f := due(t, 39_000)
+	had := f.Balance(Mallory)
+	cash, held := f.kind(Alice, "kind")
+	require.Zero(t, cash)
+	require.InDelta(t, 66_667, held, 2)
+	require.InDelta(t, 39_000, f.Balance(Mallory)-had, 1)
+}
+
+// However many exits someone leaves in the queue, the others can go, with and
+// without a price, and get their part.
+func TestDueExitsBlockNobody(t *testing.T) {
+	for name, outage := range map[string]bool{"no cash": false, "no price": true} {
+		t.Run(name, func(t *testing.T) {
+			f := due(t, 0)
+			if outage {
+				f.EndBlock(10_000)
+			}
+			require.True(t, exitDue(f))
+			cash, held := f.kind(Alice, "kind")
+			require.Zero(t, cash)
+			require.InDelta(t, 66_667, held, 2)
+		})
+	}
+}
+
+// Without a price nobody knows what an exit is owed in cash. Both get the same
+// part of everything, whoever goes first.
+func TestInKindAndExitInEitherOrder(t *testing.T) {
+	const cash = 60_000
+	start := func() *suite {
+		f := newSuite(t, BasketTerms())
+		f.Bank.Give(f.Ctx, Bob, luna(1_000_000))
+		f.deposit(Alice, 100_000)
+		f.deposit(Mallory, 100_000)
+		f.Prices.Set(LUNA, USD, 1, 0, f.Now())
+		require.NoError(t, f.trade(usd(200_000-cash-50_000), luna(90_000)))
+		f.redeem(Mallory, f.Shares(Mallory, PoolID))
+		f.EndBlock(10_000)
+		require.True(t, exitDue(f))
+		return f
+	}
+	for _, price := range []int64{1, 3} {
+		var worth [2]map[string]int64
+		for i, order := range [2][]string{{Alice, Mallory}, {Mallory, Alice}} {
+			f := start()
+			before := map[string]int64{Alice: f.Balance(Alice), Mallory: f.Balance(Mallory)}
+			held := map[string]int64{}
+			for _, who := range order {
+				if who == Alice {
+					_, held[Alice] = f.kind(Alice, "kind")
+					continue
+				}
+				f.Prices.Set(LUNA, USD, price, 0, f.Now())
+				f.EndBlock(1)
+				f.Sound()
+			}
+			worth[i] = map[string]int64{Alice: f.Balance(Alice) - before[Alice] + price*held[Alice]}
+			left, err := f.Query.Requests(f.Ctx, &types.QueryRequestsRequest{Pool: PoolID})
+			require.NoError(t, err)
+			waiting := zeroInt
+			for _, r := range left.Requests {
+				if r.IsPending() {
+					waiting = waiting.Add(r.Remaining)
+				}
+			}
+			p := f.Pool(PoolID).Pool
+			assets := p.Cash.Add(p.Holdings[0].Amount.MulRaw(price))
+			worth[i][Mallory] = f.Balance(Mallory) - before[Mallory] + waiting.Mul(assets).Quo(p.TotalShares.Add(types.VirtualShares)).Int64()
+		}
+		all := int64(110_000 + 90_000*price)
+		for who := range worth[0] {
+			require.InDelta(t, all/2, worth[0][who], 8, "%s at %d", who, price)
+			require.InDelta(t, all/2, worth[1][who], 8, "%s at %d", who, price)
+		}
+	}
+}

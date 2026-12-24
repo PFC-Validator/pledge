@@ -133,7 +133,7 @@ message MsgRedeemResponse {
 }
 
 // MsgRedeemInKind needs no price, so it works while a feed is down. The pool
-// may not have loans or exits that are due.
+// may not have loans. Exits that are due and can be settled are settled first.
 message MsgRedeemInKind {
   option (cosmos.msg.v1.signer) = "owner";
   option (amino.name) = "vaults/MsgRedeemInKind";
