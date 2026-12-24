@@ -13,7 +13,10 @@ def status(endpoint, chain):
     if result["node_info"]["network"] != chain or result["sync_info"]["catching_up"] is not False:
         raise ValueError("wrong network or syncing")
     sync = result["sync_info"]
-    return result["node_info"]["id"], int(sync["latest_block_height"]), block_hash(sync["latest_block_hash"])
+    node = result["node_info"]["id"]
+    if not isinstance(node, str) or not re.fullmatch(r"[a-fA-F0-9]{40}", node):
+        raise ValueError("invalid Comet node ID")
+    return node.lower(), int(sync["latest_block_height"]), block_hash(sync["latest_block_hash"])
 
 
 def block_hash(value):

@@ -9,6 +9,7 @@ from unittest.mock import Mock, patch
 
 check = runpy.run_path(str(Path(__file__).with_name("check-writer")))["check"]
 args = SimpleNamespace(backend="one", reference="two", chain="fixture", interval=0, lag=2)
+NODE_A, NODE_B, NODE_C = (c * 40 for c in "abc")
 A, B = "AA" * 32, "BB" * 32
 
 
@@ -24,7 +25,7 @@ def block(height, digest=A, chain="fixture"):
 
 class WriterAdmission(TestCase):
     def probe(self, current, reference, history=None):
-        values = [status("a", 20), current, reference]
+        values = [status(NODE_A, 20), current, reference]
         if history is not None:
             values.append(history)
         responses = [io.BytesIO(json.dumps(dict(result=v)).encode()) for v in values]
@@ -35,15 +36,15 @@ class WriterAdmission(TestCase):
         return json.loads(out.getvalue())
 
     def test_matching_tips(self):
-        result = self.probe(status("a", 21), status("b", 21, A.lower()))
+        result = self.probe(status(NODE_A, 21), status(NODE_B, 21, A.lower()))
         self.assertEqual(result["block_hash"], A)
         self.assertEqual(len(self.urls), 3)
 
     def test_compare_at_lower_tip(self):
         for ahead in ("one", "two"):
             with self.subTest(ahead=ahead):
-                result = self.probe(status("a", 22, B) if ahead == "one" else status("a", 21),
-                                    status("b", 22, B) if ahead == "two" else status("b", 21),
+                result = self.probe(status(NODE_A, 22, B) if ahead == "one" else status(NODE_A, 21),
+                                    status(NODE_B, 22, B) if ahead == "two" else status(NODE_B, 21),
                                     block(21))
                 self.assertEqual(self.urls[-1], ahead + "/block?height=21")
                 self.assertEqual(result["compared_height"], 21)
@@ -51,23 +52,28 @@ class WriterAdmission(TestCase):
 
     def test_same_chain_id_different_history(self):
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
-            self.probe(status("a", 21), status("b", 21, B))
+            self.probe(status(NODE_A, 21), status(NODE_B, 21, B))
         with self.assertRaisesRegex(ValueError, "hash mismatch"):
-            self.probe(status("a", 21), status("b", 22), block(21, B))
+            self.probe(status(NODE_A, 21), status(NODE_B, 22), block(21, B))
 
     def test_invalid_history(self):
         for history in [block(22), block(21, chain="other"), block(21, ""), {}]:
             with self.subTest(history=history), self.assertRaises((ValueError, KeyError)):
-                self.probe(status("a", 21), status("b", 22), history)
+                self.probe(status(NODE_A, 21), status(NODE_B, 22), history)
+
+    def test_reference_identity(self):
+        for other in (None, "", "invalid", NODE_A.upper()):
+            with self.subTest(other=other), self.assertRaises(ValueError):
+                self.probe(status(NODE_A, 21), status(other, 21))
 
     def test_exclude(self):
-        for current, other in [(status("a", 20), status("b", 20)),
-                               (status("a", 21), status("b", 24)),
-                               (status("c", 21), status("b", 21)),
-                               (status("a", 21), status("a", 21)),
-                               (status("a", 21), status("b", 21, syncing=True)),
-                               (status("a", 21, chain="other"), status("b", 21)),
-                               (status("a", 21, ""), status("b", 21))]:
+        for current, other in [(status(NODE_A, 20), status(NODE_B, 20)),
+                               (status(NODE_A, 21), status(NODE_B, 24)),
+                               (status(NODE_C, 21), status(NODE_B, 21)),
+                               (status(NODE_A, 21), status(NODE_A, 21)),
+                               (status(NODE_A, 21), status(NODE_B, 21, syncing=True)),
+                               (status(NODE_A, 21, chain="other"), status(NODE_B, 21)),
+                               (status(NODE_A, 21, ""), status(NODE_B, 21))]:
             with self.subTest(current=current, other=other), self.assertRaises(ValueError):
                 self.probe(current, other)
 
