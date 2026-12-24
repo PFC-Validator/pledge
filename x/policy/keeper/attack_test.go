@@ -118,3 +118,124 @@ func TestDelayLimit(t *testing.T) {
 	r.RelaxationDelayBlocks = 9
 	f.relax(types.Relaxation{Rules: &r})
 }
+
+func (f *fixture) cancel(signer string, id uint64) error {
+	_, err := f.msg.CancelPendingChange(f.ctx, &types.MsgCancelPendingChange{Signer: signer, ChangeId: id})
+	return err
+}
+
+// TestQuorumReplacesAStolenAdmin lets a thief with the admin's key do all it
+// can, in every block of the delay, to stay in charge.
+func TestQuorumReplacesAStolenAdmin(t *testing.T) {
+	stolen, honest := owner, agent2
+	for name, guarded := range map[string]bool{"with a guardian": true, "without": false} {
+		t.Run(name, func(t *testing.T) {
+			f := newFixture(t)
+			f.with(func(r *types.Rules) {
+				if !guarded {
+					r.Guardian = ""
+				}
+			})
+			f.NoError(f.pause(stolen, "*"))
+			f.NoError(f.block(stolen, supplier, dst))
+			next := rules()
+			next.Admin = honest
+			id, err := f.request(rec1, types.Relaxation{
+				Rules: &next, LiftPauses: []string{"*"},
+				Unblock: []types.BlockedWallet{{Scope: vault, Address: supplier, Direction: dst}},
+			})
+			f.NoError(err)
+
+			tight := rules()
+			if !guarded {
+				tight.Guardian = ""
+			}
+			var own uint64
+			for i := int64(1); i <= 10; i++ {
+				f.advance(1)
+				tight.Budgets[0] = budget(10_000-i, 100)
+				f.NoError(f.setRules(stolen, tight))
+				f.ErrorIs(f.cancel(stolen, id), pledgeway.ErrUnauthorized)
+				f.NoError(f.pause(stolen, "*"))
+				f.NoError(f.block(stolen, supplier, dst))
+				if !guarded {
+					named := tight
+					named.Guardian = stolen
+					f.ErrorIs(f.setRules(stolen, named), pledgeway.ErrUnauthorized)
+				}
+				mine := rules()
+				mine.Recovery, mine.RecoveryThreshold = []string{stolen}, 1
+				own, err = f.request(stolen, types.Relaxation{Rules: &mine})
+				f.NoError(err)
+				_, err = f.approve(stolen, own)
+				f.ErrorIs(err, pledgeway.ErrUnauthorized)
+				if i == 5 {
+					_, err = f.approve(rec1, id)
+					f.NoError(err)
+					f = f.checkExport()
+				}
+			}
+			applied, err := f.approve(rec2, id)
+			f.NoError(err)
+			f.True(applied)
+
+			r, err := f.qry.Rules(f.ctx, &types.QueryRulesRequest{Scope: vault})
+			f.NoError(err)
+			f.Equal(honest, r.Rules.Admin)
+			f.Equal(uint64(12), r.Rules.Version)
+			f.ErrorIs(f.pause(stolen, "*"), pledgeway.ErrUnauthorized)
+			f.expect(action(agent, 1, ""), allow)
+			_, err = f.approve(rec1, own)
+			f.ErrorIs(err, pledgeway.ErrState, "the thief's own request lapsed")
+			f.checkExport()
+		})
+	}
+}
+
+func TestGuardianStillStopsRecovery(t *testing.T) {
+	lift := types.Relaxation{LiftPauses: []string{"*"}, Unblock: []types.BlockedWallet{{Scope: vault, Address: supplier, Direction: dst}}}
+	start := func() (*fixture, uint64) {
+		f := newFixture(t)
+		f.with(nil)
+		f.NoError(f.pause(owner, "*"))
+		f.NoError(f.block(owner, supplier, dst))
+		id, err := f.request(rec1, lift)
+		f.NoError(err)
+		_, err = f.approve(rec1, id)
+		f.NoError(err)
+		f.advance(10)
+		return f, id
+	}
+	f, id := start()
+	f.NoError(f.pause(guardian, "*"))
+	f.ErrorIs(f.pause(owner, "*"), pledgeway.ErrState, "the admin cannot hide the guardian's pause")
+	_, err := f.approve(rec2, id)
+	f.ErrorIs(err, pledgeway.ErrState)
+
+	f, id = start()
+	f.NoError(f.block(guardian, supplier, dst))
+	f.ErrorIs(f.block(owner, supplier, dst), pledgeway.ErrState)
+	_, err = f.approve(rec2, id)
+	f.ErrorIs(err, pledgeway.ErrState)
+
+	for _, who := range []string{guardian, rec3} {
+		f, id = start()
+		f.NoError(f.cancel(who, id))
+	}
+}
+
+// TestQuorumDecisionReplacesOlderRequests keeps a request from undoing what
+// the quorum decided after it.
+func TestQuorumDecisionReplacesOlderRequests(t *testing.T) {
+	f := newFixture(t)
+	f.with(nil)
+	stale := rules()
+	stale.Grants = append(stale.Grants, grant(thief, 0))
+	id, err := f.request(rec1, types.Relaxation{Rules: &stale})
+	f.NoError(err)
+	next := rules()
+	next.Recovery = []string{rec2, rec3, agent}
+	f.relax(types.Relaxation{Rules: &next})
+	_, err = f.approve(rec2, id)
+	f.ErrorIs(err, pledgeway.ErrState)
+}

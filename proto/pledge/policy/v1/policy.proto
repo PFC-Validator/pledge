@@ -61,7 +61,8 @@ message Rules {
   // admin administers the scope. It may tighten the rules at once.
   string admin = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   // guardian may pause and block at once. It can neither relax nor redirect.
-  // It needs recovery members, who alone can undo what it did.
+  // It needs recovery members, who alone can undo what it did, and only a
+  // relaxation can name or replace it.
   string guardian = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   // recovery members approve every relaxation. They, their threshold and the
   // delay change only by a relaxation, in either direction. Rules without
@@ -150,8 +151,9 @@ message PendingChange {
   int64 eligible_height = 6;
   repeated string approvals = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
   ChangeState state = 8;
-  // rules_version is the version the change was written against. The change
-  // cannot apply over later rules.
+  // rules_version is the version the change was written against. A change the
+  // admin requested cannot apply over later rules. One a recovery member
+  // requested can, as long as the admin alone made them.
   uint64 rules_version = 9;
 }
 

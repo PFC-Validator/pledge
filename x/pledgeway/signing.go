@@ -14,11 +14,19 @@ import (
 
 // Signing domains. A signature made for one can never be used for another.
 const (
-	StatementDomain  = "pledge.attestation.v1.Statement"
-	IntentDomain     = "pledge.intents.v1.IntentDoc"
-	ObligationDomain = "pledge.obligations.v1.Terms"
-	MandateDomain    = "pledge.agents.v1.MandateTerms"
-	DelegationDomain = "pledge.agents.v1.DelegatedIntent"
+	StatementDomain    = "pledge.attestation.v1.Statement"
+	IntentDomain       = "pledge.intents.v1.IntentDoc"
+	ObligationDomain   = "pledge.obligations.v1.Terms"
+	MandateDomain      = "pledge.agents.v1.MandateTerms"
+	DelegationDomain   = "pledge.agents.v1.DelegatedIntent"
+	WalletChangeDomain = "pledge.listoracle.v1.ChangeVote"
+)
+
+// Domains of the commitments x/operationalrisk stores. Nobody signs these.
+const (
+	RiskVersionDomain     = "pledge.operationalrisk.v1.VersionBinding"
+	RiskObservationDomain = "pledge.operationalrisk.v1.ObservationBinding"
+	RiskRequestDomain     = "pledge.operationalrisk.v1.RequestBinding"
 )
 
 func hash(b []byte) []byte { h := sha256.Sum256(b); return h[:] }

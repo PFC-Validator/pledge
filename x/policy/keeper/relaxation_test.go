@@ -72,13 +72,17 @@ func TestTighteningAndLoosening(t *testing.T) {
 	}
 }
 
-func TestInitialGrantsAndGuardianAfterwards(t *testing.T) {
-	f := newFixture(t)
-	f.with(func(r *types.Rules) { r.Grants, r.Guardian = nil, "" })
-	next := rules()
-	next.Grants = nil
-	f.NoError(f.setRules(owner, next))
-	f.ErrorIs(f.setRules(owner, rules()), pledgeway.ErrUnauthorized)
+func TestFirstGrantsAndGuardianNeedTheQuorum(t *testing.T) {
+	for _, change := range []func(*types.Rules){
+		func(r *types.Rules) { r.Grants = nil },
+		func(r *types.Rules) { r.Guardian = "" },
+	} {
+		f := newFixture(t)
+		f.with(change)
+		f.ErrorIs(f.setRules(owner, rules()), pledgeway.ErrUnauthorized)
+		next := rules()
+		f.relax(types.Relaxation{Rules: &next})
+	}
 }
 
 func TestInvalidRules(t *testing.T) {

@@ -32,6 +32,15 @@ func (k *Keeper) guarded(ctx sdk.Context, scope, signer string) (types.Rules, ty
 	return rules, params, err
 }
 
+// checkReplace keeps the admin from taking over what the guardian imposed.
+// The record would then no longer show that the guardian stands behind it.
+func checkReplace(rules types.Rules, signer, imposedBy string) error {
+	if imposedBy == rules.Guardian && signer != rules.Guardian {
+		return errorsmod.Wrapf(pledgeway.ErrState, "the guardian of %s has already done this", rules.Scope)
+	}
+	return nil
+}
+
 // ownedNamespace returns a namespace to its owner.
 func (k *Keeper) ownedNamespace(ctx sdk.Context, name, signer string) (types.Namespace, error) {
 	n, err := k.namespace(ctx, name)

@@ -323,6 +323,7 @@ func (m *MsgSetRulesResponse) GetVersion() uint64 {
 
 // MsgPause stops an action. The signer is the scope's guardian or admin. A
 // scope without recovery members cannot be paused, since nobody could resume.
+// The admin cannot replace a pause the guardian made.
 type MsgPause struct {
 	Signer string `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	Scope  string `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
@@ -428,7 +429,8 @@ func (m *MsgPauseResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgPauseResponse proto.InternalMessageInfo
 
-// MsgBlockWallet blocks a wallet. The signer is the guardian or admin.
+// MsgBlockWallet blocks a wallet. The signer is the guardian or admin. The
+// admin cannot replace a block the guardian made.
 type MsgBlockWallet struct {
 	Signer         string    `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	Scope          string    `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
@@ -754,7 +756,9 @@ func (m *MsgRemoveBeneficiaryResponse) XXX_DiscardUnknown() {
 
 var xxx_messageInfo_MsgRemoveBeneficiaryResponse proto.InternalMessageInfo
 
-// MsgRequestRelaxation is signed by the admin or a recovery member.
+// MsgRequestRelaxation is signed by the admin or a recovery member. What the
+// guardian pauses or blocks again after the request stays so. What the admin
+// does afterwards does not stop a change a recovery member requested.
 type MsgRequestRelaxation struct {
 	Signer     string     `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	Scope      string     `protobuf:"bytes,2,opt,name=scope,proto3" json:"scope,omitempty"`
@@ -967,8 +971,9 @@ func (m *MsgApproveRelaxationResponse) GetApplied() bool {
 	return false
 }
 
-// MsgCancelPendingChange is signed by the admin, guardian or a recovery
-// member.
+// MsgCancelPendingChange is signed by the guardian or a recovery member. The
+// admin may also sign, but not for a change a recovery member requested: the
+// recovery quorum outranks the admin.
 type MsgCancelPendingChange struct {
 	Signer   string `protobuf:"bytes,1,opt,name=signer,proto3" json:"signer,omitempty"`
 	ChangeId uint64 `protobuf:"varint,2,opt,name=change_id,json=changeId,proto3" json:"change_id,omitempty"`

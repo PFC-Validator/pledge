@@ -87,6 +87,7 @@ message MsgSetRulesResponse {
 
 // MsgPause stops an action. The signer is the scope's guardian or admin. A
 // scope without recovery members cannot be paused, since nobody could resume.
+// The admin cannot replace a pause the guardian made.
 message MsgPause {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "policy/MsgPause";
@@ -100,7 +101,8 @@ message MsgPause {
 // MsgPauseResponse is the response to MsgPause.
 message MsgPauseResponse {}
 
-// MsgBlockWallet blocks a wallet. The signer is the guardian or admin.
+// MsgBlockWallet blocks a wallet. The signer is the guardian or admin. The
+// admin cannot replace a block the guardian made.
 message MsgBlockWallet {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "policy/MsgBlockWallet";
@@ -144,7 +146,9 @@ message MsgRemoveBeneficiary {
 // MsgRemoveBeneficiaryResponse is the response to MsgRemoveBeneficiary.
 message MsgRemoveBeneficiaryResponse {}
 
-// MsgRequestRelaxation is signed by the admin or a recovery member.
+// MsgRequestRelaxation is signed by the admin or a recovery member. What the
+// guardian pauses or blocks again after the request stays so. What the admin
+// does afterwards does not stop a change a recovery member requested.
 message MsgRequestRelaxation {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "policy/MsgRequestRelaxation";
@@ -175,8 +179,9 @@ message MsgApproveRelaxationResponse {
   bool applied = 1;
 }
 
-// MsgCancelPendingChange is signed by the admin, guardian or a recovery
-// member.
+// MsgCancelPendingChange is signed by the guardian or a recovery member. The
+// admin may also sign, but not for a change a recovery member requested: the
+// recovery quorum outranks the admin.
 message MsgCancelPendingChange {
   option (cosmos.msg.v1.signer) = "signer";
   option (amino.name) = "policy/MsgCancelPendingChange";

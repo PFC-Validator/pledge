@@ -250,7 +250,8 @@ func (r Rules) Budget(denom string) (Budget, bool) {
 //     member removes someone who could cancel a relaxation. A longer delay or
 //     a higher threshold would let a stolen admin key put recovery out of
 //     reach, and a limit on each step would not help, since steps can repeat.
-//   - A guardian can be named where there was none, and not replaced.
+//   - Nor can the guardian, not even where there was none. It can cancel any
+//     relaxation, so a stolen admin key would name its own.
 //   - Grants can shrink, but not to an empty list: a scope that lists none
 //     stops objecting to principals without a grant.
 func (r Rules) Loosens(next Rules) string {
@@ -259,7 +260,7 @@ func (r Rules) Loosens(next Rules) string {
 		return "scope"
 	case next.Admin != r.Admin:
 		return "admin"
-	case r.Guardian != "" && next.Guardian != r.Guardian:
+	case next.Guardian != r.Guardian:
 		return "guardian"
 	case !sameSet(r.Recovery, next.Recovery):
 		return "recovery"

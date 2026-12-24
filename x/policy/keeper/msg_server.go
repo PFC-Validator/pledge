@@ -104,9 +104,14 @@ func (s msgServer) Pause(goCtx context.Context, msg *types.MsgPause) (*types.Msg
 		return nil, err
 	}
 	key := collections.Join(msg.Scope, msg.Action)
-	paused, err := s.k.Pauses.Has(ctx, key)
+	old, paused, err := find(ctx, s.k.Pauses, key)
 	if err != nil {
 		return nil, err
+	}
+	if paused {
+		if err := checkReplace(rules, msg.Signer, old.PausedBy); err != nil {
+			return nil, err
+		}
 	}
 	// The limit never stands in the way of pausing everything.
 	if !paused && msg.Action != types.EveryAction {
@@ -118,8 +123,8 @@ func (s msgServer) Pause(goCtx context.Context, msg *types.MsgPause) (*types.Msg
 			return nil, err
 		}
 	}
-	// Pausing again moves the height, so that a relaxation requested earlier
-	// no longer lifts it.
+	// Pausing again moves the height, which can keep a relaxation requested
+	// earlier from lifting it.
 	pause := types.Pause{Scope: msg.Scope, Action: msg.Action, PausedBy: msg.Signer, Height: ctx.BlockHeight(), Reason: msg.Reason}
 	if err := s.k.Pauses.Set(ctx, key, pause); err != nil {
 		return nil, err
@@ -152,6 +157,13 @@ func (s msgServer) BlockWallet(goCtx context.Context, msg *types.MsgBlockWallet)
 	}
 	if w.ReviewUnixTime < 0 {
 		return nil, errorsmod.Wrap(sdkerrors.ErrInvalidRequest, "review_unix_time cannot be negative")
+	}
+	if old, found, err := find(ctx, s.k.BlockedWallets, blockedKey(w)); err != nil {
+		return nil, err
+	} else if found {
+		if err := checkReplace(rules, msg.Signer, old.BlockedBy); err != nil {
+			return nil, err
+		}
 	}
 	if err := s.k.BlockedWallets.Set(ctx, blockedKey(w), w); err != nil {
 		return nil, err
@@ -267,8 +279,15 @@ func (s msgServer) CancelPendingChange(goCtx context.Context, msg *types.MsgCanc
 	if err != nil {
 		return nil, err
 	}
-	if !administers(rules, msg.Signer) && !isRecovery(rules, msg.Signer) {
-		return nil, errorsmod.Wrapf(pledgeway.ErrUnauthorized, "only the admin, guardian or a recovery member of %s can cancel a change", change.Scope)
+	if msg.Signer != rules.Guardian && !isRecovery(rules, msg.Signer) {
+		base, err := s.k.Rules.Get(ctx, collections.Join(change.Scope, change.RulesVersion))
+		if err != nil {
+			return nil, err
+		}
+		if msg.Signer != rules.Admin || requestedByRecovery(base, change) {
+			return nil, errorsmod.Wrapf(pledgeway.ErrUnauthorized,
+				"only the guardian or a recovery member of %s can cancel change %d, or the admin when recovery did not request it", change.Scope, change.Id)
+		}
 	}
 	change.State = types.ChangeState_CHANGE_STATE_CANCELLED
 	if err := s.k.Changes.Set(ctx, change.Id, change); err != nil {

@@ -432,7 +432,8 @@ type Rules struct {
 	// admin administers the scope. It may tighten the rules at once.
 	Admin string `protobuf:"bytes,4,opt,name=admin,proto3" json:"admin,omitempty"`
 	// guardian may pause and block at once. It can neither relax nor redirect.
-	// It needs recovery members, who alone can undo what it did.
+	// It needs recovery members, who alone can undo what it did, and only a
+	// relaxation can name or replace it.
 	Guardian string `protobuf:"bytes,5,opt,name=guardian,proto3" json:"guardian,omitempty"`
 	// recovery members approve every relaxation. They, their threshold and the
 	// delay change only by a relaxation, in either direction. Rules without
@@ -914,8 +915,9 @@ type PendingChange struct {
 	EligibleHeight  int64       `protobuf:"varint,6,opt,name=eligible_height,json=eligibleHeight,proto3" json:"eligible_height,omitempty"`
 	Approvals       []string    `protobuf:"bytes,7,rep,name=approvals,proto3" json:"approvals,omitempty"`
 	State           ChangeState `protobuf:"varint,8,opt,name=state,proto3,enum=pledge.policy.v1.ChangeState" json:"state,omitempty"`
-	// rules_version is the version the change was written against. The change
-	// cannot apply over later rules.
+	// rules_version is the version the change was written against. A change the
+	// admin requested cannot apply over later rules. One a recovery member
+	// requested can, as long as the admin alone made them.
 	RulesVersion uint64 `protobuf:"varint,9,opt,name=rules_version,json=rulesVersion,proto3" json:"rules_version,omitempty"`
 }
 
