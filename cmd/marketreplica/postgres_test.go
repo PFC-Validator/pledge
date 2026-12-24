@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 )
@@ -132,6 +133,9 @@ func freePort() int {
 	return l.Addr().(*net.TCPAddr).Port
 }
 
+// databases counts the databases of this run, so that no two share a name.
+var databases atomic.Int64
+
 // database makes an empty database and returns how to reach it.
 func database(t *testing.T) string {
 	t.Helper()
@@ -143,7 +147,7 @@ func database(t *testing.T) string {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	name := fmt.Sprintf("replica_%d", freePort())
+	name := fmt.Sprintf("replica_%d", databases.Add(1))
 	if _, err := db.Exec("CREATE DATABASE " + name); err != nil {
 		t.Fatal(err)
 	}
