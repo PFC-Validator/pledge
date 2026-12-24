@@ -99,6 +99,8 @@ def prepare(stage):
     transfer = stage / "ibc11/modules/apps/transfer"
     (transfer / "internal/types/denomtrace.pb.go").rename(transfer / "types/denomtrace.pb.go")
     patch(stage / "ibc11", "ibc-v11-legacy-traces")
+    # Only ibc-go's test simulator needs the SDK 0.55 constructor and fee pool changes.
+    patch(stage / "ibc11", "ibc-v11-simapp-sdk55")
     fee = Path("modules/apps/29-fee")
     overlay(sources["github.com/cosmos/ibc-go/v8@v8.8.0"] / fee, stage / "ibc11" / fee)
     patch(stage / "ibc11" / fee, "ibc-fee-v8-sdk55")
