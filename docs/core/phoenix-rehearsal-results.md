@@ -2,6 +2,8 @@
 
 Local observations on 23 December 2026. Upstream #39 at b759d14 is the development base. The source baseline for the old daemon is Phoenix f139910. This is a pre-release record. Keep the public RC8 build on hold until the unresolved checks in [tracker #70](https://github.com/PFC-Validator/pledge/issues/70) have evidence.
 
+See the [PR #72 rerun](evidence/pr72-8912273/README.md) for the later build, simulator checks, wallet results and replay files. The earlier measurements below describe separate runs.
+
 ## Local verification
 
 The integrated application sweep passed all ten packages containing tests
