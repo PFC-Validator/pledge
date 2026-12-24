@@ -1907,6 +1907,7 @@ class Rehearsal:
         names = {address: name for name, address in self.addresses.items()}
         escrow = next(a for a in state["auth"]["accounts"] if a.get("name") == "collateral")["base_account"]["address"]
         evidence["balances"] = dict(supply=supply)
+        none = "0." + "0" * 18
         for denom, issued, owed in (dollar, dollars, self.owed), (metal, ounces, self.gold):
             check(f"No {denom} was made or lost", supply[denom], sum(issued.values()) * million)
             actual = {names.get(address, address): coins[denom] for address, coins in held.items() if coins.get(denom)}
@@ -1914,8 +1915,8 @@ class Rehearsal:
             rest = {escrow: supply[denom] - sum(owed.values())}
             check(f"Every account has the {denom} that it is owed", actual, {n: a for n, a in (owed | rest).items() if a})
             evidence["balances"][denom] = actual
-            pool = {c["denom"]: Decimal(c["amount"]) for c in state["distribution"]["fee_pool"]["community_pool"]}
-            check(f"The community treasury's ledger has its {denom}", pool.get(denom, 0), owed.get("community pool", 0))
+            pool = {c["denom"]: c["amount"] for c in state["distribution"]["fee_pool"]["community_pool"]}
+            check(f"The community treasury's ledger has its {denom}", pool.get(denom, none), f"{owed.get('community pool', 0)}.{none[2:]}")
 
     def unused(self, state):
         fresh = self.work / "fresh"
