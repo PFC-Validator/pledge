@@ -30,6 +30,7 @@ var (
 	bucketPlaces = []byte("places")
 
 	keyHeight = []byte("height")
+	keyFormat = []byte("format")
 	// keyGenesis binds the file to one network.
 	keyGenesis = []byte("genesis")
 	// keyCertified is the last batch with a certificate, and all before it.
@@ -72,6 +73,9 @@ type ledger struct {
 	room    int
 }
 
+// ledgerFormat changes with the meaning of what the file has.
+const ledgerFormat = "2"
+
 func openLedger(path string, n Network, c feed.Committee, key ed25519.PrivateKey, room int) (*ledger, error) {
 	doc, err := n.genesis()
 	if err != nil {
@@ -98,8 +102,12 @@ func openLedger(path string, n Network, c feed.Committee, key ed25519.PrivateKey
 			}
 		}
 		meta := tx.Bucket(bucketMeta)
+		if was := meta.Get(keyFormat); meta.Get(keyGenesis) != nil && string(was) != ledgerFormat {
+			// Members that know other orders would not agree on a proposal.
+			return fmt.Errorf("%s was written by another version of this program: its format is %q and not %q. End the epoch with the version that wrote it, and begin the next one with empty ledgers", path, was, ledgerFormat)
+		}
 		if was := meta.Get(keyGenesis); was == nil {
-			if err := errors.Join(meta.Put(keyGenesis, []byte(doc.ChainID)), meta.Put(keyCertified, number(n.Batch))); err != nil {
+			if err := errors.Join(meta.Put(keyFormat, []byte(ledgerFormat)), meta.Put(keyGenesis, []byte(doc.ChainID)), meta.Put(keyCertified, number(n.Batch))); err != nil {
 				return err
 			}
 		} else if string(was) != doc.ChainID {

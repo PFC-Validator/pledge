@@ -100,12 +100,27 @@ func ordersLike(t *testing.T, r entry.Rules, mandate string, first []byte) (good
 	good = append(good, first, with(again(t, alice, signed)), with(signAgain(t, alice, signed, 11)),
 		limited(t, r, alice, first, 900), limited(t, r, alice, with(again(t, alice, signed)), 901),
 		underMandate(t, bob, mandate, doc, sign), underMandate(t, bob, mandate, doc, again),
-		underMandate(t, bob, "m-1", doc, sign), underMandate(t, alice, mandate, doc, sign))
+		underMandate(t, bob, "m-1", doc, sign), underMandate(t, alice, mandate, doc, sign),
+		limited(t, r, bob, underMandate(t, bob, mandate, doc, sign), 900), limited(t, r, bob, underMandate(t, bob, mandate, doc, again), 901))
 	for _, change := range []func(*intents.IntentDoc){
 		func(d *intents.IntentDoc) { d.Deadline.Height++ },
 		func(d *intents.IntentDoc) { d.Deadline = pledgeway.Deadline{UnixTime: 1_800_100_000} },
 		func(d *intents.IntentDoc) { d.Nonce += "x" },
 		func(d *intents.IntentDoc) { d.Quantity = d.Quantity.AddRaw(1) },
+		func(d *intents.IntentDoc) {
+			o, err := market.DecodeOrder(*d)
+			require.NoError(t, err)
+			o.Price++
+			d.Payload, err = o.Marshal()
+			require.NoError(t, err)
+		},
+		func(d *intents.IntentDoc) { d.NotBeforeUnixTime = 1_700_000_000 },
+		func(d *intents.IntentDoc) { d.NotBeforeUnixTime = 1_900_000_000 },
+		func(d *intents.IntentDoc) { d.Executors = []string{relays[0].Addr} },
+		func(d *intents.IntentDoc) { d.Executors = []string{nobody.Addr} },
+		func(d *intents.IntentDoc) { d.SchemaHash = pledgeway.Hash([]byte("x")) },
+		func(d *intents.IntentDoc) { d.TypeVersion++ },
+		func(d *intents.IntentDoc) { d.Denom = luna },
 	} {
 		other := doc
 		change(&other)
@@ -121,7 +136,7 @@ func misshapen(raw []byte) [][]byte {
 
 // cancelsLike is all that alice can sign for one cancel.
 func cancelsLike(t *testing.T, r entry.Rules, first []byte) (good, bad [][]byte) {
-	version := func(sign func(testing.TB, wallet, []byte) []byte, change func(*txtypes.TxBody, *txtypes.AuthInfo), more []byte) []byte {
+	version := func(sign func(testing.TB, wallet, []byte) []byte, change func(*txtypes.TxBody, *txtypes.AuthInfo), more, moreAuth []byte) []byte {
 		q := decodeRequest(t, first)
 		var tx txtypes.TxRaw
 		require.NoError(t, tx.Unmarshal(q.Cancel.Tx))
@@ -138,6 +153,7 @@ func cancelsLike(t *testing.T, r entry.Rules, first []byte) (good, bad [][]byte)
 		tx.BodyBytes = append(tx.BodyBytes, more...)
 		tx.AuthInfoBytes, err = auth.Marshal()
 		require.NoError(t, err)
+		tx.AuthInfoBytes = append(tx.AuthInfoBytes, moreAuth...)
 		b, err := (&txtypes.SignDoc{BodyBytes: tx.BodyBytes, AuthInfoBytes: tx.AuthInfoBytes, ChainId: chainID, AccountNumber: q.Cancel.AccountNumber}).Marshal()
 		require.NoError(t, err)
 		tx.Signatures = [][]byte{sign(t, alice, b)}
@@ -146,16 +162,22 @@ func cancelsLike(t *testing.T, r entry.Rules, first []byte) (good, bad [][]byte)
 		return encodeRequest(t, q)
 	}
 	stamp := time.Unix(1_900_000_000, 0).UTC()
-	good = append(good, first, version(again, nil, nil), version(func(t testing.TB, w wallet, b []byte) []byte { return signAgain(t, w, b, 11) }, nil, nil),
-		limited(t, r, alice, first, 900), limited(t, r, alice, version(again, nil, nil), 901),
+	good = append(good, first, version(again, nil, nil, nil), version(func(t testing.TB, w wallet, b []byte) []byte { return signAgain(t, w, b, 11) }, nil, nil, nil),
+		limited(t, r, alice, first, 900), limited(t, r, alice, version(again, nil, nil, nil), 901),
 		// A decoder that skips it finds the same message.
-		version(sign, nil, unknown),
-		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.Memo = "m" }, nil),
-		version(again, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.Memo = "m" }, nil),
-		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.TimeoutHeight++ }, nil),
-		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.TimeoutTimestamp = &stamp }, nil),
-		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.Fee.GasLimit++ }, nil),
-		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.SignerInfos[0].Sequence++ }, nil))
+		version(sign, nil, unknown, nil),
+		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.Memo = "m" }, nil, nil),
+		version(again, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.Memo = "m" }, nil, nil),
+		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.TimeoutHeight++ }, nil, nil),
+		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.TimeoutTimestamp = &stamp }, nil, nil),
+		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.Fee.GasLimit++ }, nil, nil),
+		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.SignerInfos[0].Sequence++ }, nil, nil),
+		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.Fee.Amount = a.Fee.Amount.Add(a.Fee.Amount[0]) }, nil, nil),
+		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.Fee.Payer = alice.Addr }, nil, nil),
+		version(sign, func(_ *txtypes.TxBody, a *txtypes.AuthInfo) { a.Fee.Granter = bob.Addr }, nil, nil),
+		version(sign, nil, nil, unknown),
+		// The memo twice, of which a decoder takes the last one.
+		version(sign, func(b *txtypes.TxBody, _ *txtypes.AuthInfo) { b.Memo = "a" }, []byte{0x12, 0x01, 'b'}, nil))
 	half, number := decodeRequest(t, first), decodeRequest(t, first)
 	var tx txtypes.TxRaw
 	require.NoError(t, tx.Unmarshal(half.Cancel.Tx))
@@ -188,6 +210,20 @@ func settlementsLike(t *testing.T, r entry.Rules, first []byte) (good, bad [][]b
 	half := decodeRequest(t, first)
 	half.Settle.Signature = otherHalf(half.Settle.Signature)
 	return good, append(misshapen(first), encodeRequest(t, half))
+}
+
+// settlementsBetween are settlements that mix a batch's and a trade's.
+func settlementsBetween(t *testing.T, batch, trade []byte) (out [][]byte) {
+	a, b := decodeRequest(t, batch).Settle.Terms, decodeRequest(t, trade).Settle.Terms
+	one, two, three, four := a, b, a, b
+	one.Number, one.Digest, one.QuoteId, one.AcceptId = 0, nil, b.QuoteId, b.AcceptId
+	two.Number, two.Digest, two.QuoteId, two.AcceptId = a.Number, a.Digest, "", ""
+	three.Number, three.Id = a.Number+1, "s-9"
+	four.QuoteId, four.AcceptId, four.Id = b.AcceptId, b.QuoteId, "t-9"
+	for _, terms := range []entry.SettleTerms{one, two, three, four} {
+		out = append(out, signSettle(t, matcher, terms))
+	}
+	return out
 }
 
 func provedKinds(found []finding) (out []string) {
@@ -238,6 +274,7 @@ func TestNoVersionOfARequestIsProof(t *testing.T) {
 			kinds[1], bad[1] = cancelsLike(t, g.rules(), c.cancel(alice, digestOf(t, g.rules(), book[2]), 0, 500))
 			kinds[2], bad[2] = settlementsLike(t, g.rules(), c.settle(matcher, "s-1", 500))
 			kinds[3], bad[3] = settlementsLike(t, g.rules(), trade)
+			kinds[3] = append(kinds[3], settlementsBetween(t, kinds[2][0], trade)...)
 			all := slices.Concat(kinds[:]...)
 			for _, raw := range slices.Concat(bad[:]...) {
 				code, _, err := g.submit(raw)

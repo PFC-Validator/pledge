@@ -15,6 +15,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/crypto/keys/secp256k1"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
+	bolt "go.etcd.io/bbolt"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/status"
@@ -151,6 +152,23 @@ func TestLedgers(t *testing.T) {
 	_, err = openLedger(paths[1], other, committee, checkpoint, 5_000)
 	require.ErrorContains(t, err, "another network")
 	require.NoError(t, members[0].db.Close())
+
+	// Nor is one that another version of the program wrote.
+	for _, format := range []string{"", "1", "3"} {
+		db, err := bolt.Open(paths[0], 0o600, nil)
+		require.NoError(t, err)
+		require.NoError(t, db.Update(func(tx *bolt.Tx) error {
+			if format == "" {
+				return tx.Bucket(bucketMeta).Delete(keyFormat)
+			}
+			return tx.Bucket(bucketMeta).Put(keyFormat, []byte(format))
+		}))
+		require.NoError(t, db.Close())
+		for range 2 {
+			_, err = openLedger(paths[0], n, committee, checkpoint, 5_000)
+			require.ErrorContains(t, err, "another version of this program")
+		}
+	}
 }
 
 // peer is another member as this one calls it.
