@@ -1,15 +1,12 @@
 # Pledge v2.24 RPC events
 
-A v2.24 non-validating node can follow validators running the same v2.23 application. These changes affect the RPC server only. They require no new upgrade height, validator rollout, store migration or reindex. A network still running the v2.22.1 application needs its existing software until it completes the v2.23 upgrade.
+These changes affect the RPC server only. They come with the [v2.24 upgrade](core/v2.24-pledgeway.md), which adds modules to the chain. So a v2.24 node cannot run next to v2.23 validators before the upgrade height: it stops at the start with `new stores should be added using StoreUpgrades` and changes nothing. Keep RPC nodes on v2.23 until the chain upgrades, and replace their binary at the upgrade height like every other node.
 
-## Deploy on one RPC node
+## Turn on compression
 
-1. Build from a clean v2.24 checkout. Run `make network-daemon` for `build/terrad` or `make build` for `build/pledged`. Keep the matching `build/lib` directory with the binary. Verify the version is `v2.24.0-dev`.
-2. Stop the existing v2.23 RPC process and replace its executable using the same daemon name, home, genesis and peers. Keep its previous binary for rollback. A fresh full node should use its own node and signing keys.
-3. To enable compression, set `websocket_compression = true` in the existing `[rpc]` section of `config/config.toml` before restarting. The default is false. Only clients that offer `permessage-deflate` negotiate compression. Monitor RPC CPU and bandwidth under load.
-4. Start the node. Check `/status` for the expected chain ID, zero voting power and completed sync. Compare `/block?height=H` and `/block_results?height=H` with a known v2.23 peer at a common recent height. The block IDs and application hashes should agree.
+Compact responses need no setting. To enable compression, set `websocket_compression = true` in the `[rpc]` section of `config/config.toml` and restart the node. Add the line if the file was made by v2.23. The default is false. Only clients that offer `permessage-deflate` negotiate compression. Monitor RPC CPU and bandwidth under load.
 
-Compression and compact responses work independently. To revert compression, set the option to false and restart. To revert the RPC changes, stop the service and restore the matching v2.23 executable and configuration.
+Compression and compact responses work independently. To revert compression, set the option to false and restart.
 
 ## Subscribe over /websocket
 
