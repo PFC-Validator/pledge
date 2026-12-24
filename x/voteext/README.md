@@ -87,8 +87,31 @@ A live provider needs a new `observe.Reader`.
 `voteexttest` runs several validators in one process, over ABCI or as real
 CometBFT nodes.
 
-## Known limit
+## What a minority can do to a price
 
-Validators with less than a third of the power who report false observation
-times can hold a price still for up to three blocks. They cannot move it past
-the median of all votes, and the price goes on when the times agree again.
+Prices follow the heights that they were signed at. The time in a report only
+decides whether that report is too old or too far ahead to count. So when more
+than two thirds report a price and the block shows their votes, there is a new
+price, whatever the others say about times or prices. It is a value between
+honest reports.
+
+Known limits, for validators with less than a third of the power:
+
+- A proposer among them can hide votes. The last price then stays for its own
+  block, or does not count in it (`hidden_move_bps`). Several in a row do this
+  for as many blocks.
+- When they are absent, the block looks as if votes were hidden. If honest
+  reports are further apart than `hidden_move_bps` too, the price can be held
+  for as long as that lasts. It is new, but nobody can use it. Readers with
+  quotes of about the same age prevent this.
+- They can move the median within the honest reports, so it can be off by as much
+  as those differ. `max_age_seconds` limits how old a quote can be.
+- They can make `observed_at` as young as the youngest honest quote.
+
+With a third or more silent, the last price counts until `stale_after_blocks`,
+at most 20 for a real feed, or `stale_after_seconds`.
+
+A node does not report an observation that is older than its last one, so a
+reader that restarts with old quotes does not bring back an old price. A node
+forgets that when it restarts itself. Do not restart it together with a reader
+that starts from old quotes.

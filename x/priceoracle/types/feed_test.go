@@ -103,7 +103,8 @@ func TestFeedValidate(t *testing.T) {
 		"bounds": func(f *Feed) { f.MaxValue = sdkmath.ZeroInt() }, "huge": func(f *Feed) { f.MaxValue = maxValue.AddRaw(1) },
 		"age": func(f *Feed) { f.MaxAgeSeconds = 0 }, "ahead": func(f *Feed) { f.MaxAheadSeconds = maxSeconds + 1 },
 		"stale blocks": func(f *Feed) { f.StaleAfterBlocks = 0 }, "stale seconds": func(f *Feed) { f.StaleAfterSeconds = 0 },
-		"hidden move": func(f *Feed) { f.HiddenMoveBps = maxHiddenMove + 1 },
+		"too many stale blocks": func(f *Feed) { f.StaleAfterBlocks = maxStaleBlocks + 1 },
+		"hidden move":           func(f *Feed) { f.HiddenMoveBps = maxHiddenMove + 1 },
 	} {
 		f := feed()
 		change(&f)

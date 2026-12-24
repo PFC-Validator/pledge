@@ -4,6 +4,7 @@ package keeper
 import (
 	"errors"
 	"strconv"
+	"sync"
 
 	"cosmossdk.io/collections"
 	corestore "cosmossdk.io/core/store"
@@ -23,6 +24,9 @@ type Keeper struct {
 	cdc          codec.BinaryCodec
 	authority    string
 	observations observe.Source
+	// reported has the youngest observation that this validator reported for
+	// each feed. It is this node's own memory and no part of the state.
+	reported sync.Map
 
 	Schema collections.Schema
 	Params collections.Item[types.Params]
@@ -56,7 +60,26 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, authority 
 
 // SetObservations gives a validator its local source. It affects only what
 // this validator reports, never what the node accepts.
-func (k *Keeper) SetObservations(s observe.Source) { k.observations = s }
+func (k *Keeper) SetObservations(s observe.Source) {
+	k.observations = s
+	k.reported.Clear()
+}
+
+type reported struct {
+	version    uint64
+	observedAt int64
+}
+
+// wentBack reports whether this validator already reported a younger
+// observation. A reader that restarts can still hold what it read before.
+func (k *Keeper) wentBack(r types.Report) bool {
+	last, ok := k.reported.Load(r.Feed)
+	if ok && last.(reported).version == r.Version && r.ObservedAt < last.(reported).observedAt {
+		return true
+	}
+	k.reported.Store(r.Feed, reported{r.Version, r.ObservedAt})
+	return false
+}
 
 func (k *Keeper) feed(ctx sdk.Context, id string) (types.Feed, error) {
 	f, err := k.Feeds.Get(ctx, id)

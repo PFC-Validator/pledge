@@ -82,7 +82,8 @@ type Feed struct {
 	// honest report can be ahead of it. The least is 3 seconds.
 	MaxAgeSeconds   uint32 `protobuf:"varint,8,opt,name=max_age_seconds,json=maxAgeSeconds,proto3" json:"max_age_seconds,omitempty"`
 	MaxAheadSeconds uint32 `protobuf:"varint,9,opt,name=max_ahead_seconds,json=maxAheadSeconds,proto3" json:"max_ahead_seconds,omitempty"`
-	// The price is stale when either limit is reached.
+	// The price is stale when either limit is reached. stale_after_blocks is at
+	// most 20, except for a simulated feed.
 	StaleAfterBlocks  uint32 `protobuf:"varint,10,opt,name=stale_after_blocks,json=staleAfterBlocks,proto3" json:"stale_after_blocks,omitempty"`
 	StaleAfterSeconds uint32 `protobuf:"varint,11,opt,name=stale_after_seconds,json=staleAfterSeconds,proto3" json:"stale_after_seconds,omitempty"`
 	// activation_height is the first height whose precommits count. Zero turns
@@ -360,7 +361,8 @@ type Price struct {
 	AppliedHeight int64 `protobuf:"varint,8,opt,name=applied_height,json=appliedHeight,proto3" json:"applied_height,omitempty"`
 	// observed_at is the weighted median of the reports' observation times. When
 	// votes are missing from the block, it is the oldest that the median of all
-	// votes can be, so the price never looks younger than it is.
+	// votes can be. It never goes back: a minority can report old times after young
+	// ones, and then it stays while newer prices replace the value.
 	ObservedAt int64 `protobuf:"varint,9,opt,name=observed_at,json=observedAt,proto3" json:"observed_at,omitempty"`
 	// power is the voting power of the valid reports, out of total_power.
 	Power      int64 `protobuf:"varint,10,opt,name=power,proto3" json:"power,omitempty"`

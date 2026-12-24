@@ -228,7 +228,7 @@ func TestMD2ContractReadsTheNativeObservation(t *testing.T) {
 
 	d.do(&priceoracle.MsgSetFeed{Authority: d.gov(), Feed: priceoracle.Feed{
 		Id: "luna-usd", Version: 1, Base: "LUNA", Quote: "USD", Decimals: 6, MinValue: math.OneInt(), MaxValue: math.NewInt(10_000_000),
-		MaxAgeSeconds: 3600, MaxAheadSeconds: 5, StaleAfterBlocks: 50, StaleAfterSeconds: 3600, ActivationHeight: d.LastBlockHeight() + 2, Source: "fixture"}}, nil)
+		MaxAgeSeconds: 3600, MaxAheadSeconds: 5, StaleAfterBlocks: 20, StaleAfterSeconds: 3600, ActivationHeight: d.LastBlockHeight() + 2, Source: "fixture"}}, nil)
 	asset := func(a marketdata.Asset) marketdata.Ref {
 		var res marketdata.MsgSetAssetResponse
 		d.do(&marketdata.MsgSetAsset{Authority: d.gov(), Asset: a}, &res)

@@ -55,7 +55,14 @@ func (o ordinary) run(t *testing.T, seed int64, blocks int) shares {
 	keys := storetypes.NewKVStoreKeys(pricetypes.StoreKey, listtypes.StoreKey)
 	ctx := testutil.DefaultContextWithKeys(keys, storetypes.NewTransientStoreKeys("t"), nil).WithBlockHeight(1).WithBlockTime(voteexttest.Time(1))
 	cdc := codec.NewProtoCodec(codectypes.NewInterfaceRegistry())
-	prices := pricekeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[pricetypes.StoreKey]), voteexttest.Authority)
+	// Each validator remembers what it reported, so each has its own keeper.
+	validators, sources := make([]*pricekeeper.Keeper, len(o.powers)), make([]*voteexttest.Observed, len(o.powers))
+	for i := range validators {
+		validators[i] = pricekeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[pricetypes.StoreKey]), voteexttest.Authority)
+		sources[i] = &voteexttest.Observed{}
+		validators[i].SetObservations(sources[i])
+	}
+	prices := validators[0]
 	lists := listkeeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[listtypes.StoreKey]), voteexttest.Authority)
 	f := pricetypes.Feed{
 		Id: feed, Version: 1, Base: "LUNA", Quote: "USD", Decimals: 6, MinValue: sdkmath.NewInt(1), MaxValue: sdkmath.NewInt(1_000_000_000_000),
@@ -138,10 +145,10 @@ func (o ordinary) run(t *testing.T, seed int64, blocks int) shares {
 				Lists: []observe.List{{Source: source, Parser: "test/1", Publication: seen, Digest: digest[:], ReadAt: at, Simulated: true,
 					Records: []observe.Record{{Network: network, Address: address[:20], ID: name, Category: "c"}}}},
 			}}
-			prices.SetObservations(seenBy)
+			sources[i].Observations = seenBy.Observations
 			lists.SetObservations(seenBy)
 			validator := []byte{byte(i >> 8), byte(i)}
-			data, err := prices.Slot().Extend(ctx)
+			data, err := validators[i].Slot().Extend(ctx)
 			require.NoError(t, err)
 			priceVotes.Votes = append(priceVotes.Votes, types.Vote{Validator: validator, Power: power, Data: data})
 			// Readers of the same list say the same.

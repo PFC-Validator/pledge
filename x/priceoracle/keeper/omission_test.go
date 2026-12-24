@@ -188,31 +188,34 @@ func TestHiddenVotesWithAQuorum(t *testing.T) {
 	}
 }
 
-// By hiding what is new, a proposer can make the reports look older than the
-// last price. That one does not count then if the hidden votes are far from it.
-func TestHiddenVotesMakeReportsLookOld(t *testing.T) {
-	n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
-	for range 3 {
-		for _, v := range n.Validators {
-			see(v, "LUNA", "10000", n.Height+1)
+// A reader that fell back does not replace what its validator reported before.
+// With a third of them the price ages until they caught up.
+func TestReadersThatFellBack(t *testing.T) {
+	for back, updates := range map[int]bool{2: true, 3: false, 7: false} {
+		n := network(t, []int64{10, 10, 10, 10, 10, 10, 10}, feed("LUNA"))
+		for h := int64(1); h <= 11; h++ {
+			for i, v := range n.Validators {
+				if h > 6 && i < back {
+					see(v, "LUNA", "9000", h-4)
+				} else {
+					see(v, "LUNA", "10000", h)
+				}
+			}
+			n.Next()
+			if h != 10 {
+				continue
+			}
+			// This block has the reports of height 9, where they are still behind.
+			p, state := price(t, n, "LUNA")
+			require.Equal(t, "10000", p.Value.String())
+			if updates {
+				require.Equal(t, h, p.AppliedHeight, "%d of 7 fell back", back)
+			} else {
+				require.EqualValues(t, 7, p.AppliedHeight, "%d of 7 fell back", back)
+				require.Equal(t, types.PriceState_PRICE_STATE_FRESH, state)
+			}
 		}
-		n.Next()
+		p, _ := price(t, n, "LUNA")
+		require.EqualValues(t, 11, p.AppliedHeight, "%d of 7 caught up", back)
 	}
-	for i, v := range n.Validators {
-		if i < 3 {
-			see(v, "LUNA", "10000", n.Height-2)
-		} else {
-			see(v, "LUNA", "10200", n.Height+1)
-		}
-	}
-	n.Next()
-	hide(t, n, n.Validators[5:]...)
-	n.Next()
-	p, state := price(t, n, "LUNA")
-	require.Equal(t, "10000", p.Value.String())
-	require.Equal(t, types.PriceState_PRICE_STATE_STALE, state)
-	n.Next()
-	p, state = price(t, n, "LUNA")
-	require.Equal(t, "10200", p.Value.String())
-	require.Equal(t, types.PriceState_PRICE_STATE_FRESH, state)
 }

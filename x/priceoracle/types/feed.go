@@ -27,6 +27,9 @@ const (
 	// maxSeconds and maxBlocks bound ages and delays.
 	maxSeconds = 1 << 24
 	maxBlocks  = 1 << 24
+	// maxStaleBlocks bounds how long a real price counts after a third of the
+	// power stopped reporting. With blocks of 5 seconds it is 100 seconds.
+	maxStaleBlocks = 20
 	// minAheadSeconds covers the time from a proposal to the precommits. With
 	// less, a feed whose readers are quick would never have a price.
 	minAheadSeconds = 3
@@ -89,16 +92,28 @@ func (f Feed) Validate() error {
 		min   uint32
 	}{
 		{"max_age_seconds", f.MaxAgeSeconds, 1}, {"max_ahead_seconds", f.MaxAheadSeconds, minAheadSeconds},
-		{"stale_after_seconds", f.StaleAfterSeconds, 1}, {"stale_after_blocks", f.StaleAfterBlocks, 1},
+		{"stale_after_seconds", f.StaleAfterSeconds, 1},
 	} {
 		if l.value < l.min || l.value > maxSeconds {
 			return invalid("%s of feed %s must be %d to %d", l.name, f.Id, l.min, maxSeconds)
 		}
 	}
+	if most := f.maxStaleBlocks(); f.StaleAfterBlocks == 0 || f.StaleAfterBlocks > most {
+		return invalid("stale_after_blocks of feed %s must be 1 to %d", f.Id, most)
+	}
 	if f.HiddenMoveBps > maxHiddenMove {
 		return invalid("hidden_move_bps of feed %s must be at most %d", f.Id, maxHiddenMove)
 	}
 	return nil
+}
+
+// maxStaleBlocks is the most for stale_after_blocks. No real money depends on a
+// simulated feed.
+func (f Feed) maxStaleBlocks() uint32 {
+	if f.Simulated {
+		return maxBlocks
+	}
+	return maxStaleBlocks
 }
 
 // ActiveAt reports whether precommits of a height count.

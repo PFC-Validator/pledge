@@ -2,6 +2,7 @@ package keeper
 
 import (
 	"cmp"
+	"errors"
 	"slices"
 
 	sdkmath "cosmossdk.io/math"
@@ -45,6 +46,9 @@ func (s slot) Extend(ctx sdk.Context) ([]byte, error) {
 			if err == nil {
 				err = f.Check(r, ctx.BlockTime().Unix())
 			}
+			if err == nil && s.k.wentBack(r) {
+				err = errors.New("this validator already reported a younger observation")
+			}
 			if err != nil {
 				ctx.Logger().Info("abstaining from a price", "feed", f.Id, "err", err)
 				continue
@@ -72,6 +76,11 @@ type report struct {
 // one. So it is never past the median of all votes, and hiding votes can delay
 // a move but not make one. When the range is too wide, the price does not count
 // in this block. The next proposer can show the votes.
+//
+// Prices are in the order of the heights that they were signed at, which nobody
+// can fake. An observation time decides only whether its own report counts, so
+// a minority with false times cannot keep out what the others agree on. That
+// readers do not go back is up to each validator, in Extend.
 func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 	feeds, err := s.k.feeds(ctx)
 	if err != nil {
@@ -109,15 +118,12 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 		if !votes.Quorum(power) {
 			ctx.EventManager().EmitEvent(newEvent("PriceQuorumMissed", f.Id,
 				number("signed_height", votes.Height), number("power", power), number("unseen_power", votes.Unseen), number("total_power", votes.TotalPower)))
-		} else if observed := oldestMedian(reports[i], power, votes.Unseen); known && observed < last.ObservedAt {
-			// Restarted readers may still hold what they read before. The price
-			// in force is newer, and it ages until they catch up.
-			ctx.EventManager().EmitEvent(newEvent("PriceWentBack", f.Id,
-				number("signed_height", votes.Height), number("observed_at", observed), number("last_observed_at", last.ObservedAt)))
 		} else {
 			value := weightedMedian(reports[i], power, func(r report) sdkmath.Int { return r.Value }, compareInt)
+			observed := oldestMedian(reports[i], power, votes.Unseen)
 			if known {
 				value = sdkmath.MaxInt(low, sdkmath.MinInt(high, last.Value))
+				observed = max(observed, last.ObservedAt)
 			}
 			last, known = types.Price{
 				Feed: f.Id, Version: f.Version, Decimals: f.Decimals, Base: f.Base, Quote: f.Quote,
@@ -132,8 +138,7 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 				number("signed_height", last.SignedHeight), number("observed_at", last.ObservedAt),
 				number("power", last.Power), number("total_power", last.TotalPower)))
 		}
-		nothingHidden := votes.TotalPower > 0 && votes.Unseen == 0
-		if nothingHidden || !known || !votes.Possible(power) || bounded && f.Near(last, low) && f.Near(last, high) {
+		if !known || !votes.Possible(power) || bounded && f.Near(last, low) && f.Near(last, high) {
 			continue
 		}
 		if err := s.k.Held.Set(ctx, f.Id, ctx.BlockHeight()); err != nil {
@@ -158,8 +163,8 @@ func medianRange(reports []report, power, unseen int64) (low, high sdkmath.Int, 
 }
 
 // oldestMedian returns the oldest median of the observation times that the
-// reports can have after the unseen validators add theirs. A price that looked
-// younger than the median of all votes would keep the next blocks' prices out.
+// reports can have after the unseen validators add theirs, so that hiding votes
+// does not make a price look younger.
 func oldestMedian(reports []report, power, unseen int64) int64 {
 	return weightedMedian(reports, power-unseen, func(r report) int64 { return r.ObservedAt }, cmp.Compare[int64])
 }

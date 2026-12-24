@@ -1,6 +1,8 @@
 package keeper
 
 import (
+	"fmt"
+	"math"
 	"math/rand"
 	"slices"
 	"testing"
@@ -63,160 +65,177 @@ func TestMedianRange(t *testing.T) {
 	require.Positive(t, unbounded)
 }
 
-// Two chains get the same votes for a long time, and on one of them a proposer
-// now and then hides some. A minority below a third, the same all the time,
-// reports false prices and times to help it. The price moves fast in one
-// direction, and the readers' quotes have different ages. In every block that
-// shows all votes that were sent, the attacked chain has the new price if the
-// other one has it. So a bad proposer costs its own block and no more.
-func TestHidingCostsOneBlock(t *testing.T) {
-	const blocks, seconds = 400, 5
+// A third of the power less one unit works together against everyone else. It
+// reports false times and prices, is silent or absent, and hides votes when it
+// proposes. The price moves fast in one direction, and honest quotes have
+// different ages. Whatever it does, every block that hides nothing has a new
+// price that lies between honest reports. So the longest time without one is the
+// longest run of its own blocks.
+func TestMinorityCannotHoldBackThePrice(t *testing.T) {
+	const rounds, blocks, seconds = 72, 600, 5
 	start := time.Unix(1_700_000_000, 0).UTC()
 	feed := types.Feed{
 		Id: "LUNA", Version: 1, Base: "LUNA", Quote: "USD", MinValue: sdkmath.NewInt(1), MaxValue: sdkmath.NewInt(1_000_000_000_000),
 		MaxAgeSeconds: 60, MaxAheadSeconds: 5, StaleAfterBlocks: 12, StaleAfterSeconds: 60, ActivationHeight: 1, Source: "test", Simulated: true,
 	}
-	type chain struct {
-		k    *Keeper
-		ctx  sdk.Context
-		last types.Price
+	r := rand.New(rand.NewSource(1))
+	type result struct {
+		blocks, hidden, held, heldInFull int
+		stall, usedOld, ownRun           int
+		worst, sum, worstInFull          float64
+		used                             int
 	}
-	open := func() *chain {
+	results := map[int64]*result{0: {}, 20: {}, 50: {}}
+	for round := range rounds {
+		apart := []int64{0, 20, 50}[round%3]
+		out := results[apart]
+		size := []int{4, 7, 10, 25}[round/3%4]
+		powers, total := make([]int64, size), int64(0)
+		for i := range powers {
+			powers[i] = []int64{10, 1 + r.Int63n(40)}[round/12%2]
+			total += powers[i]
+		}
+		liar, bad := make([]bool, size), int64(0)
+		for _, i := range r.Perm(size) {
+			if (bad+powers[i])*3 < total {
+				liar[i], bad = true, bad+powers[i]
+			}
+		}
+		age, every := make([]int64, size), make([]int64, size)
+		for i := range age {
+			age[i] = []int64{0, r.Int63n(apart + 1), apart}[r.Intn(3)]
+			every[i] = []int64{1, 5, max(1, apart/2)}[r.Intn(3)]
+		}
 		key := storetypes.NewKVStoreKey(types.StoreKey)
 		ctx := testutil.DefaultContext(key, storetypes.NewTransientStoreKey("t")).WithBlockHeight(1).WithBlockTime(start)
 		k := NewKeeper(codec.NewProtoCodec(codectypes.NewInterfaceRegistry()), runtime.NewKVStoreService(key), "authority")
 		require.NoError(t, k.InitGenesis(ctx, types.GenesisState{Params: types.DefaultParams(), Feeds: []types.Feed{feed}}))
-		return &chain{k: k, ctx: ctx}
-	}
-	r := rand.New(rand.NewSource(1))
-	attacked, held, newer := 0, 0, 0
-	for round := range 60 {
-		size := []int{4, 7, 10, 25}[round%4]
-		powers, order, total := make([]int64, size), r.Perm(size), int64(0)
-		for i := range powers {
-			powers[i] = []int64{10, 1 + r.Int63n(40)}[round/4%2]
-			total += powers[i]
-		}
-		// In some rounds a part of the minority is honest and offline for good.
-		liar, offline, minority, away := make([]bool, size), make([]bool, size), int64(0), int64(0)
-		for _, i := range order {
-			if (minority+powers[i])*3 >= total {
-				continue
+		up := round/3%2 == 0
+		value := func(at int64) sdkmath.Int {
+			// 0.3% a block, one way.
+			steps := float64(at-start.Unix()+100) * 0.0006
+			if up {
+				return sdkmath.NewInt(int64(1e6 * math.Exp(steps)))
 			}
-			minority += powers[i]
-			if offline[i] = round%3 == 0 && r.Intn(2) == 0; offline[i] {
-				away += powers[i]
-			}
-			liar[i] = !offline[i]
+			return sdkmath.NewInt(int64(1e11 * math.Exp(-steps/4)))
 		}
-		age := make([]int64, size)
-		for i := range age {
-			age[i] = []int64{0, r.Int63n(20), 20 * r.Int63n(2)}[r.Intn(3)]
-		}
-		honest, victim := open(), open()
-		value := func(at int64) int64 {
-			step := (at - start.Unix() + 100) * 60
-			if round%2 == 0 {
-				return 1_000_000 + step
-			}
-			return 1_000_000_000 - step*300
-		}
+		var last types.Price
+		youngest, stall, usedOld, ownRun := int64(0), 0, 0, 0
+		tactic := 0
 		for h := int64(1); h < blocks; h++ {
 			now := start.Unix() + h*seconds
-			attack := h > 1 && r.Intn(5) == 0
-			lie := r.Intn(5)
-			reports := make([]report, size)
-			for i := range reports {
-				at := now - age[i] - r.Int63n(3)
-				reports[i] = report{types.Report{Feed: feed.Id, Version: 1, Value: sdkmath.NewInt(value(at)), ObservedAt: at}, powers[i]}
-				if !liar[i] {
-					continue
-				}
-				switch {
-				case attack:
-					// The youngest time that counts, with an old price.
-					reports[i].ObservedAt, reports[i].Value = now+seconds+5, sdkmath.NewInt(value(now-60))
-				case lie == 0:
-					reports[i].ObservedAt = now - 50
-				case lie == 1:
-					reports[i].Value = sdkmath.NewInt(1 + r.Int63n(2_000_000_000))
-				case lie == 2:
-					reports[i].ObservedAt, reports[i].Value = now-50+r.Int63n(60), sdkmath.NewInt(value(now)*2)
-				}
+			if h%20 == 1 {
+				tactic = r.Intn(6)
 			}
-			votes := func(hidden func(int) bool) voteext.Votes {
-				out := voteext.Votes{Height: h, SignedTime: now, TotalPower: total}
-				for i, p := range reports {
-					if offline[i] || hidden(i) {
-						out.Unseen += p.power
+			lie := tactic
+			if tactic == 5 {
+				lie = r.Intn(5)
+			}
+			hides := h > 1 && r.Int63n(total) < bad
+			var honest, shown []report
+			votes := voteext.Votes{Height: h, SignedTime: now, TotalPower: total}
+			honestPower, hiddenPower := int64(0), int64(0)
+			hideAll := r.Intn(4) == 0
+			for _, i := range r.Perm(size) {
+				at := now - age[i]
+				// An older quote would not count any more.
+				at = max(at-at%every[i], now-54)
+				p := report{types.Report{Feed: feed.Id, Version: 1, Value: value(at), ObservedAt: at}, powers[i]}
+				if !liar[i] {
+					honest, honestPower = append(honest, p), honestPower+p.power
+					youngest = max(youngest, at)
+					if hides && (hideAll || (hiddenPower+p.power)*3 < total && r.Intn(3) > 0) {
+						hiddenPower += p.power
+						votes.Unseen += p.power
 						continue
 					}
-					data, err := (&types.PriceSlot{Reports: []types.Report{p.Report}}).Marshal()
-					require.NoError(t, err)
-					out.Votes = append(out.Votes, voteext.Vote{Validator: []byte{byte(i)}, Power: p.power, Data: data})
-				}
-				return out
-			}
-			hide := make([]bool, size)
-			if attack {
-				attacked++
-				// It hides the oldest quotes, the youngest or any, and mostly
-				// leaves a quorum.
-				pick, kind, power := r.Perm(size), r.Intn(4), away
-				if kind < 3 {
-					slices.SortStableFunc(pick, func(a, b int) int { return int(reports[a].ObservedAt - reports[b].ObservedAt) })
-				}
-				if kind == 2 {
-					slices.Reverse(pick)
-				}
-				enough := r.Intn(8) > 0
-				for _, i := range pick {
-					if !liar[i] && !offline[i] && (!enough || (power+powers[i])*3 < total) {
-						hide[i], power = true, power+powers[i]
-					}
-				}
-			}
-			for _, c := range []*chain{honest, victim} {
-				c.ctx = c.ctx.WithBlockHeight(h + 1).WithBlockTime(start.Add(time.Duration(h+1) * seconds * time.Second)).WithEventManager(sdk.NewEventManager())
-				before := c.last
-				require.NoError(t, c.k.Slot().Apply(c.ctx, votes(func(i int) bool { return c == victim && hide[i] })))
-				var err error
-				c.last, _, err = c.k.lastPrice(c.ctx, feed.Id, h+1)
-				require.NoError(t, err)
-				require.GreaterOrEqual(t, c.last.ObservedAt, before.ObservedAt)
-				if c.last.AppliedHeight == h+1 {
-					// Nobody can make a price look younger than the votes that were sent.
-					var sent []report
-					power := int64(0)
-					for i, p := range reports {
-						if !offline[i] {
-							sent, power = append(sent, p), power+p.power
+				} else {
+					old := value(now - 60)
+					switch lie {
+					case 0:
+						// Young and old times in turn, always with an old price.
+						p.Value, p.ObservedAt = old, now+seconds+5
+						if h%int64(2+round%9) != 0 {
+							p.ObservedAt = now - 50
 						}
+					case 1:
+						p.Value = []sdkmath.Int{sdkmath.OneInt(), sdkmath.NewInt(1_000_000_000_000)}[r.Intn(2)]
+					case 2:
+						// Absent, which looks like a hidden vote.
+						votes.Unseen += p.power
+						continue
+					case 3:
+						votes.Votes = append(votes.Votes, voteext.Vote{Validator: []byte{byte(i)}, Power: p.power})
+						continue
+					case 4:
+						p.ObservedAt = now - 100 + r.Int63n(150)
+						if last.Value.IsNil() {
+							break
+						}
+						p.Value = last.Value
 					}
-					require.LessOrEqual(t, c.last.ObservedAt, oldestMedian(sent, power, 0), "round %d, height %d", round, h+1)
 				}
+				shown = append(shown, p)
+				data, err := (&types.PriceSlot{Reports: []types.Report{p.Report}}).Marshal()
+				require.NoError(t, err)
+				votes.Votes = append(votes.Votes, voteext.Vote{Validator: []byte{byte(i)}, Power: p.power, Data: data})
 			}
-			_, state, err := victim.k.Price(victim.ctx, feed.Id)
+			ctx = ctx.WithBlockHeight(h + 1).WithBlockTime(start.Add(time.Duration(h+1) * seconds * time.Second)).WithEventManager(sdk.NewEventManager())
+			require.NoError(t, k.Slot().Apply(ctx, votes))
+			before := last
+			var state types.PriceState
+			var err error
+			last, state, err = k.Price(ctx, feed.Id)
 			require.NoError(t, err)
-			if attack {
-				if state != types.PriceState_PRICE_STATE_FRESH {
-					held++
+			fresh := state == types.PriceState_PRICE_STATE_FRESH
+			what := fmt.Sprintf("round %d, height %d, reports %v", round, h+1, shown)
+
+			out.blocks++
+			byValue := func(r report) sdkmath.Int { return r.Value }
+			slices.SortFunc(honest, func(a, b report) int { return compareInt(a.Value, b.Value) })
+			if hides {
+				out.hidden++
+				ownRun++
+			} else {
+				ownRun = 0
+				require.Equal(t, h+1, last.AppliedHeight, what)
+				require.True(t, last.Value.GTE(honest[0].Value) && last.Value.LTE(honest[len(honest)-1].Value), what)
+				if votes.Unseen == 0 {
+					require.True(t, fresh, what)
+				}
+			}
+			require.GreaterOrEqual(t, last.ObservedAt, before.ObservedAt, what)
+			require.LessOrEqual(t, last.ObservedAt, youngest, what)
+			if last.AppliedHeight == h+1 {
+				stall, usedOld = 0, 0
+			} else {
+				stall++
+				if fresh {
+					usedOld++
+				}
+			}
+			require.LessOrEqual(t, stall, ownRun, what)
+			out.stall, out.usedOld, out.ownRun = max(out.stall, stall), max(out.usedOld, usedOld), max(out.ownRun, ownRun)
+			if !fresh {
+				out.held++
+				if !hides {
+					out.heldInFull++
 				}
 				continue
 			}
-			if honest.last.AppliedHeight != h+1 {
-				continue
-			}
-			newer++
-			require.Equal(t, h+1, victim.last.AppliedHeight, "round %d, height %d has no new price", round, h+1)
-			require.Equal(t, honest.last.ObservedAt, victim.last.ObservedAt, "round %d, height %d", round, h+1)
-			if away == 0 {
-				require.Equal(t, honest.last.Value, victim.last.Value, "round %d, height %d", round, h+1)
-				require.Equal(t, types.PriceState_PRICE_STATE_FRESH, state, "round %d, height %d", round, h+1)
+			right := weightedMedian(honest, honestPower, byValue, compareInt)
+			lag := math.Abs(float64(last.Value.Int64())/float64(right.Int64())-1) * 100
+			out.used++
+			out.sum += lag
+			out.worst = max(out.worst, lag)
+			if !hides && votes.Unseen == 0 {
+				out.worstInFull = max(out.worstInFull, lag)
 			}
 		}
 	}
-	t.Logf("%d blocks hid votes, and in %d of them no price counted. In %d others both chains had the same new price", attacked, held, newer)
-	require.Positive(t, held)
-	require.Greater(t, newer, 60*blocks/2)
+	for _, apart := range []int64{0, 20, 50} {
+		o := results[apart]
+		t.Logf("honest quotes up to %d seconds apart: %d blocks, %d hide votes. At most %d blocks in a row without a new price, %d of them with the old one in use, in a run of %d of the minority's own blocks. %d blocks without a usable price, %d of them hide nothing. Off the honest median by %.2f%% on average, %.2f%% at most, and %.2f%% when every vote is there",
+			apart, o.blocks, o.hidden, o.stall, o.usedOld, o.ownRun, o.held, o.heldInFull, o.sum/float64(o.used), o.worst, o.worstInFull)
+	}
 }
