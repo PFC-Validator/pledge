@@ -3,7 +3,6 @@
 package keeper
 
 import (
-	"context"
 	"errors"
 	"strconv"
 
@@ -13,7 +12,6 @@ import (
 	sdkmath "cosmossdk.io/math"
 	"github.com/cosmos/cosmos-sdk/codec"
 	sdk "github.com/cosmos/cosmos-sdk/types"
-	distrkeeper "github.com/cosmos/cosmos-sdk/x/distribution/keeper"
 
 	"github.com/terra-money/core/v2/x/fees/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
@@ -96,19 +94,6 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expec
 	}
 	k.Schema = schema
 	return k
-}
-
-// Distribution is the community pool of x/distribution.
-type Distribution struct{ Keeper *distrkeeper.Keeper }
-
-// Balance reads the pool's ledger and not the account that backs it.
-func (d Distribution) Balance(ctx context.Context, denom string) (sdkmath.LegacyDec, error) {
-	pool, err := d.Keeper.FeePool.Get(ctx)
-	return pool.CommunityPool.AmountOf(denom), err
-}
-
-func (d Distribution) FundCommunityPool(ctx context.Context, amount sdk.Coins, sender sdk.AccAddress) error {
-	return d.Keeper.FundCommunityPool(ctx, amount, sender)
 }
 
 func find[K, V any](ctx sdk.Context, m collections.Map[K, V], key K) (V, bool, error) {

@@ -103,6 +103,7 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 	// The bank hooks are attached to keepers.BankKeeper later. The pointer
 	// makes the modules' payments run them.
 	bank := &keepers.BankKeeper
+	pool := communityPool{&keepers.DistrKeeper, bank}
 
 	keepers.PolicyKeeper = policykeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[policytypes.StoreKey]), authority)
@@ -121,7 +122,7 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 		cdc, runtime.NewKVStoreService(keepers.keys[collateraltypes.StoreKey]), bank, paying,
 		keepers.OperationalRiskKeeper.For(collateraltypes.ModuleName, 1), authority)
 	keepers.ObligationsKeeper = obligationskeeper.NewKeeper(
-		cdc, runtime.NewKVStoreService(keepers.keys[obligationstypes.StoreKey]), bank, &keepers.DistrKeeper, paying,
+		cdc, runtime.NewKVStoreService(keepers.keys[obligationstypes.StoreKey]), bank, pool, paying,
 		keepers.AttestationKeeper, keepers.CollateralKeeper, authority)
 	keepers.TopicsKeeper = topicskeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[topicstypes.StoreKey]), keepers.PolicyKeeper, authority)
@@ -138,7 +139,7 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 			"liquidstaking": marketdatakeeper.LiquidStakingRate{Query: liquidstakingkeeper.NewQueryServerImpl(keepers.LiquidStakingKeeper)},
 		}, nil, authority)
 	keepers.FeesKeeper = feeskeeper.NewKeeper(
-		cdc, runtime.NewKVStoreService(keepers.keys[feestypes.StoreKey]), bank, feeskeeper.Distribution{Keeper: &keepers.DistrKeeper}, authority)
+		cdc, runtime.NewKVStoreService(keepers.keys[feestypes.StoreKey]), bank, pool, authority)
 	// The wasm keeper is built later. The pointer finds it then.
 	keepers.TickerKeeper = tickerkeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[tickertypes.StoreKey]), &keepers.WasmKeeper, authority)
@@ -173,7 +174,7 @@ func (keepers *TerraAppKeepers) setPledgewayKeepers(cdc codec.Codec, router disp
 	keepers.OperationalRiskKeeper.SetContracts(operationalriskkeeper.WasmContracts(&keepers.WasmKeeper))
 	keepers.OperationalRiskKeeper.RegisterSubjects(operationalrisktypes.TypeVault, operationalriskkeeper.VaultSubjects(keepers.CollateralKeeper))
 
-	keepers.setMarketKeepers(cdc, bank, paying, chainID, authority)
+	keepers.setMarketKeepers(cdc, bank, pool, paying, chainID, authority)
 
 	// A revoked approval or receipt opens an exception on its obligation.
 	keepers.AttestationKeeper.SetHooks(keepers.ObligationsKeeper)

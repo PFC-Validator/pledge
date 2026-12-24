@@ -14,6 +14,7 @@ import (
 
 	obligations "github.com/terra-money/core/v2/x/obligations/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
+	tokenfactory "github.com/terra-money/core/v2/x/tokenfactory/types"
 )
 
 const feeBps = 10 // 0.10%
@@ -147,6 +148,34 @@ func TestFee_IsTheCommunityPools(t *testing.T) {
 	after := bSnap(c)
 	c.OK(&distrtypes.MsgCommunityPoolSpend{Authority: c.Gov(), Recipient: c.Actor("grantee").String(), Amount: sdk.NewCoins(sdk.NewInt64Coin(Denom, 100))})
 	bMoved(c, after, map[string]int64{bPool: -100, "grantee": 100})
+}
+
+// The issuer of a denom can have a contract refuse some sends of it. The pool is
+// no way around that. This contract refuses to send exactly 100.
+func TestFee_SendHooksRun(t *testing.T) {
+	c := New(t)
+	issuer := c.Actor("funder")
+	hook := cDeploy(c, "../../x/tokenfactory/keeper/testdata/no100.wasm", "{}")
+	denom := Must[tokenfactory.MsgCreateDenomResponse](c, tokenfactory.NewMsgCreateDenom(issuer.String(), "dollar")).NewTokenDenom
+	c.OK(tokenfactory.NewMsgMint(issuer.String(), sdk.NewInt64Coin(denom, 1_000)))
+	info := c.App.Keepers.WasmKeeper.GetContractInfo(c.Ctx, sdk.MustAccAddressFromBech32(hook))
+	params := c.App.Keepers.TokenFactoryKeeper.GetParams(c.Ctx)
+	params.WhitelistedHooks = []*tokenfactory.WhitelistedHook{{CodeID: info.CodeID, DenomCreator: issuer.String()}}
+	c.OK(&tokenfactory.MsgUpdateParams{Authority: c.Gov(), Params: params})
+	c.OK(tokenfactory.NewMsgSetBeforeSendHook(issuer.String(), denom, hook))
+
+	pay := func(op string, amount int64) *obligations.MsgTransfer {
+		m := bTransferMsg(c, "funder", op, bPool, amount)
+		m.Amount.Denom = denom
+		return m
+	}
+	bRefused(c, pay("refused", 100), nil, "the hook was skipped")
+	c.OK(pay("paid", 99))
+	p, err := c.App.Keepers.DistrKeeper.FeePool.Get(c.Ctx)
+	require.NoError(t, err)
+	require.Equal(t, "99", p.CommunityPool.AmountOf(denom).TruncateInt().String())
+	text, broken := distrkeeper.ModuleAccountInvariant(c.App.Keepers.DistrKeeper)(c.Ctx)
+	require.False(t, broken, text)
 }
 
 // The fee is a share of all that was collected so far, rounded down, so it

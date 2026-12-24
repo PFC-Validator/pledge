@@ -37,7 +37,7 @@ const HandlerLiquidityTick = "liquidity.tick"
 
 // setMarketKeepers builds the modules for loans, pools, perpetual markets and
 // treasury liquidity. None has a market, pool or program to begin with.
-func (keepers *TerraAppKeepers) setMarketKeepers(cdc codec.Codec, bank *custombankkeeper.Keeper, paying expected.Policy, chainID, authority string) {
+func (keepers *TerraAppKeepers) setMarketKeepers(cdc codec.Codec, bank *custombankkeeper.Keeper, pool expected.CommunityPool, paying expected.Policy, chainID, authority string) {
 	risk := keepers.OperationalRiskKeeper
 	keepers.LiquidationQueueKeeper = liquidationqueuekeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[liquidationqueuetypes.StoreKey]), bank, keepers.PolicyKeeper, authority)
@@ -53,10 +53,10 @@ func (keepers *TerraAppKeepers) setMarketKeepers(cdc codec.Codec, bank *customba
 		risk.For(perpetualstypes.ModuleName, 1), keepers.MarketDataKeeper, keepers.FeesKeeper.TradeFees(), authority)
 
 	keepers.AllianceLPKeeper = alliancelpkeeper.NewKeeper(
-		cdc, runtime.NewKVStoreService(keepers.keys[alliancelptypes.StoreKey]), bank, &keepers.DistrKeeper, paying,
+		cdc, runtime.NewKVStoreService(keepers.keys[alliancelptypes.StoreKey]), bank, pool, paying,
 		risk.For(alliancelptypes.ModuleName, 1), authority)
 	keepers.IncentivesKeeper = incentiveskeeper.NewKeeper(
-		cdc, runtime.NewKVStoreService(keepers.keys[incentivestypes.StoreKey]), bank, &keepers.DistrKeeper, paying,
+		cdc, runtime.NewKVStoreService(keepers.keys[incentivestypes.StoreKey]), bank, pool, paying,
 		keepers.AllianceLPKeeper, authority)
 	keepers.AllianceLPKeeper.SetIncentives(keepers.IncentivesKeeper)
 	if isTestChain(chainID) {

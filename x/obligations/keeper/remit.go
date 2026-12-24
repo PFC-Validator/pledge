@@ -85,7 +85,7 @@ func (k *Keeper) pay(ctx sdk.Context, payer, beneficiary sdk.AccAddress, amount 
 	if err := k.pool.FundCommunityPool(ctx, sdk.NewCoins(amount), payer); err != nil {
 		return err
 	}
-	if arrived := k.bank.GetBalance(ctx, beneficiary, amount.Denom).Amount.Sub(before); arrived.LT(amount.Amount) {
+	if arrived := k.bank.GetBalance(ctx, beneficiary, amount.Denom).Amount.Sub(before); !arrived.Equal(amount.Amount) {
 		return errorsmod.Wrapf(sdkerrors.ErrLogic, "the community pool received %s instead of %s", arrived, amount)
 	}
 	return nil
