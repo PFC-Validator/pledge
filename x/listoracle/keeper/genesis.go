@@ -44,6 +44,14 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 			return err
 		}
 	}
+	for _, l := range g.Loads {
+		if err := past(ctx, l.Source, l.SignedHeight+1); err != nil {
+			return err
+		}
+		if err := k.Loads.Set(ctx, l.Source, l); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -72,7 +80,10 @@ func (k *Keeper) ExportGenesis(ctx sdk.Context) (*types.GenesisState, error) {
 	if g.Indexes, err = values(ctx, k.Indexes); err != nil {
 		return nil, err
 	}
-	g.Checkpoints, err = values(ctx, k.Checkpoints)
+	if g.Checkpoints, err = values(ctx, k.Checkpoints); err != nil {
+		return nil, err
+	}
+	g.Loads, err = values(ctx, k.Loads)
 	return g, err
 }
 

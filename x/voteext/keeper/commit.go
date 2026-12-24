@@ -24,12 +24,12 @@ func carries(ctx sdk.Context) bool {
 		ctx.HeaderInfo().Height > params.VoteExtensionsEnableHeight
 }
 
-// collect puts the proposer's view of the last commit into a transaction. It
+// collect puts the proposer's view of the last commit into a message. It
 // leaves out what the other validators would refuse, so that one bad
 // extension costs only its sender's part. An oversized one can get this far:
 // CometBFT does not ask the application about a precommit that arrives after
 // its block was decided.
-func (k *Keeper) collect(ctx sdk.Context, last abci.ExtendedCommitInfo) ([]byte, error) {
+func (k *Keeper) collect(ctx sdk.Context, last abci.ExtendedCommitInfo) types.CommittedExtensions {
 	c := types.CommittedExtensions{
 		Version: types.CommittedVersion, Height: ctx.HeaderInfo().Height - 1,
 		Votes: make([]types.CommittedExtension, len(last.Votes)),
@@ -45,7 +45,54 @@ func (k *Keeper) collect(ctx sdk.Context, last abci.ExtendedCommitInfo) ([]byte,
 		}
 		c.Votes[i] = e
 	}
-	return types.EncodeCommitted(c)
+	return c
+}
+
+// carry returns what this proposer's modules bring in at most limit bytes. A
+// module that fails brings nothing.
+func (k *Keeper) carry(ctx sdk.Context, limit int) (out []types.SlotData) {
+	for _, s := range k.slots {
+		carrier, ok := s.(types.Carrier)
+		if !ok {
+			continue
+		}
+		p := types.SlotData{Slot: s.Info().Slot, Version: s.Info().Version}
+		err := recovered(func() (err error) {
+			if p.Data, err = carrier.Carry(ctx, limit); err != nil || len(p.Data) == 0 {
+				return err
+			}
+			if len(p.Data) > limit {
+				return errorsmod.Wrapf(pledgeway.ErrLimit, "%d bytes are over %d", len(p.Data), limit)
+			}
+			return k.checkPayload(ctx, p)
+		})
+		if err != nil {
+			ctx.Logger().Error("leaving out a payload", "slot", s.Info().Name, "err", err)
+			continue
+		}
+		if len(p.Data) > 0 {
+			out, limit = append(out, p), limit-len(p.Data)
+		}
+	}
+	return out
+}
+
+// carrier returns the slot that a payload is for.
+func (k *Keeper) carrier(p types.SlotData) (types.Carrier, error) {
+	for _, s := range k.slots {
+		if c, ok := s.(types.Carrier); ok && s.Info().Slot == p.Slot && s.Info().Version == p.Version {
+			return c, nil
+		}
+	}
+	return nil, errorsmod.Wrapf(pledgeway.ErrState, "slot %d takes no payload of version %d", p.Slot, p.Version)
+}
+
+func (k *Keeper) checkPayload(ctx sdk.Context, p types.SlotData) error {
+	c, err := k.carrier(p)
+	if err != nil {
+		return err
+	}
+	return c.CheckPayload(ctx, p.Data)
 }
 
 // verify checks an injected transaction against the last commit. CometBFT
@@ -70,6 +117,11 @@ func (k *Keeper) verify(ctx sdk.Context, tx []byte) (types.CommittedExtensions, 
 			return c, errorsmod.Wrapf(pledgeway.ErrState, "vote %d has an extension without a vote for the block", i)
 		}
 		if err := k.verifyExtension(ctx, v.Validator().Address(), last.Round(), e); err != nil {
+			return c, err
+		}
+	}
+	for _, p := range c.Payloads {
+		if err := k.checkPayload(ctx, p); err != nil {
 			return c, err
 		}
 	}

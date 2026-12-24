@@ -26,10 +26,31 @@ type Slot interface {
 	Apply(ctx sdk.Context, votes Votes) error
 }
 
+// Carrier is a slot that also takes data from the proposer of a block. A vote
+// extension is too small for a long list, so validators first agree on its
+// hash, and any proposer that has it brings the rest.
+type Carrier interface {
+	Slot
+	// Carry returns up to limit bytes that the state asks for, or nothing. Only
+	// a proposer calls it, on the state the block builds on. Like Extend, it
+	// must neither wait nor read a clock.
+	Carry(ctx sdk.Context, limit int) ([]byte, error)
+	// CheckPayload refuses everything but what validators agreed on before. It
+	// decides whether validators accept a block, so it must be deterministic,
+	// and its cost must have a bound for any data.
+	CheckPayload(ctx sdk.Context, data []byte) error
+	// ApplyPayload uses data that passed CheckPayload. An upgrade in the same
+	// block may have changed the state since, so it checks again.
+	ApplyPayload(ctx sdk.Context, data []byte) error
+}
+
 // Votes is what one slot received from one height.
 type Votes struct {
 	// Height is the height the data was signed at.
 	Height int64
+	// SignedTime is the time of the block at that height, in Unix seconds. It
+	// is zero for the first height with extensions.
+	SignedTime int64
 	// TotalPower is the power of the whole validator set at that height,
 	// including validators that were absent or sent nothing.
 	TotalPower int64

@@ -20,6 +20,8 @@ const (
 	MaxExtensionBytes = 4096
 	// MaxSlots bounds the slots in one envelope.
 	MaxSlots = 8
+	// MaxPayloadBytes bounds what a proposer brings for all slots together.
+	MaxPayloadBytes = 128 << 10
 
 	// maxSignatureBytes and maxVoteOverhead bound the rest of a
 	// CommittedExtension.
@@ -89,10 +91,21 @@ func DecodeCommitted(tx []byte, votes int) (CommittedExtensions, error) {
 	if len(c.Votes) != votes {
 		return c, invalid("there are %d extensions for %d votes", len(c.Votes), votes)
 	}
+	last, size := uint32(0), 0
+	for _, p := range c.Payloads {
+		if p.Slot <= last || len(p.Data) == 0 {
+			return c, invalid("the payload of slot %d is empty, repeated or out of order", p.Slot)
+		}
+		last, size = p.Slot, size+len(p.Data)
+	}
+	if len(c.Payloads) > MaxSlots || size > MaxPayloadBytes {
+		return c, errorsmod.Wrapf(pledgeway.ErrLimit, "%d payloads of %d bytes are over %d or %d", len(c.Payloads), size, MaxSlots, MaxPayloadBytes)
+	}
 	return c, nil
 }
 
 // MaxCommittedBytes bounds the injected transaction for a validator set.
 func MaxCommittedBytes(validators int) int {
-	return len(committedPrefix) + 32 + validators*(MaxExtensionBytes+maxSignatureBytes+maxVoteOverhead)
+	return len(committedPrefix) + 32 + validators*(MaxExtensionBytes+maxSignatureBytes+maxVoteOverhead) +
+		MaxPayloadBytes + MaxSlots*maxVoteOverhead
 }

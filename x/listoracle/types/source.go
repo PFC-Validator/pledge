@@ -20,6 +20,8 @@ const (
 	MaxSources   = 8
 	MaxSlotBytes = 2048
 	SlotVersion  = 1
+	// MaxPayloadChanges bounds the changes that one block takes from batches.
+	MaxPayloadChanges = 2048
 
 	// changeVoteSchema is the version of ChangeVote.
 	changeVoteSchema = 1
@@ -32,8 +34,13 @@ const (
 	maxAddress    = 64
 	maxChanges    = 32
 	maxListed     = 20_000
+	maxBatch      = 2 * maxListed
+	chunkChanges  = 128
 	maxBlocks     = 1 << 24
 	maxSeconds    = 1 << 24
+
+	defaultStaleSeconds = 3600
+	minStaleSeconds     = 30
 
 	ceilPageSize = 1000
 )
@@ -104,6 +111,9 @@ func (s Source) Validate() error {
 	if s.StaleAfterBlocks < 2 || s.StaleAfterBlocks > maxBlocks || s.MaxReadAgeSeconds == 0 || s.MaxReadAgeSeconds > maxSeconds {
 		return invalid("source %s needs stale_after_blocks of 2 to %d and max_read_age_seconds of 1 to %d", s.Id, maxBlocks, maxSeconds)
 	}
+	if s.StaleAfterSeconds != 0 && (s.StaleAfterSeconds < minStaleSeconds || s.StaleAfterSeconds > maxSeconds) {
+		return invalid("source %s needs stale_after_seconds of %d to %d, or 0 for %d", s.Id, minStaleSeconds, maxSeconds, defaultStaleSeconds)
+	}
 	return nil
 }
 
@@ -125,10 +135,11 @@ func (s Source) VerdictOf(category string) policy.Verdict {
 	return policy.Verdict_VERDICT_REVIEW
 }
 
-// Newer reports whether a publication read under a source version comes after
-// another. A new version may read the same publication differently.
-func Newer(version, publication, oldVersion, oldPublication uint64) bool {
-	return publication > oldPublication || publication == oldPublication && version > oldVersion
+// ComparePublications orders publications by the source version they were read
+// under, and then by their number. A new version thus replaces everything from
+// before it, also a publication whose number was wrong.
+func ComparePublications(version, publication, otherVersion, otherPublication uint64) int {
+	return cmp.Or(cmp.Compare(version, otherVersion), cmp.Compare(publication, otherPublication))
 }
 
 // CompareChanges orders changes by the membership they are for.
@@ -168,8 +179,11 @@ func (r SourceReport) Validate() error {
 	if len(r.Source) == 0 || len(r.Source) > maxSourceID || r.Publication == 0 || len(r.Evidence) != sha256.Size {
 		return invalid("a report needs a source, a publication and its digest")
 	}
-	if r.Complete == (len(r.Changes) > 0) || !r.Complete && r.ConfirmedIndex != 0 || len(r.Changes) > maxChanges {
-		return invalid("a report either confirms the stored list or has 1 to %d changes", maxChanges)
+	if r.Complete && (len(r.Changes) > 0 || r.Batch != nil) || !r.Complete && r.ConfirmedIndex != 0 || len(r.Changes) > maxChanges || r.Batch != nil && len(r.Changes) > 0 {
+		return invalid("a report confirms the stored list, or has at most %d changes or a batch", maxChanges)
+	}
+	if b := r.Batch; b != nil && (b.Changes == 0 || b.Changes > maxBatch || len(b.Hash) != sha256.Size) {
+		return invalid("a batch needs a hash and 1 to %d changes", maxBatch)
 	}
 	for i, c := range r.Changes {
 		if err := c.Validate(); err != nil {
@@ -220,7 +234,16 @@ func (v ChangeVote) Digest() ([]byte, error) {
 }
 
 // FreshAt reports whether the confirmation is recent. It is stale at the exact
-// limit.
-func (c Checkpoint) FreshAt(height int64, staleAfter uint32) bool {
-	return height >= c.SignedHeight && height-c.SignedHeight < int64(staleAfter)
+// limit. blockTime is zero when the time of the height is not known.
+func (c Checkpoint) FreshAt(s Source, height, blockTime int64) bool {
+	return height >= c.SignedHeight && height-c.SignedHeight < int64(s.StaleAfterBlocks) &&
+		(blockTime == 0 || blockTime-c.ConfirmedAt < s.StaleSeconds())
+}
+
+// StaleSeconds is how long a confirmation counts, in block time.
+func (s Source) StaleSeconds() int64 {
+	if s.StaleAfterSeconds == 0 {
+		return defaultStaleSeconds
+	}
+	return int64(s.StaleAfterSeconds)
 }

@@ -98,20 +98,33 @@ func (k *Keeper) PrepareProposalHandler(next sdk.PrepareProposalHandler) sdk.Pre
 
 func (k *Keeper) injected(ctx sdk.Context, req *abci.RequestPrepareProposal) (tx []byte, err error) {
 	defer recoverTo(&err)
-	if tx, err = k.collect(ctx, req.LocalLastCommit); err != nil {
+	c := k.collect(ctx, req.LocalLastCommit)
+	if tx, err = types.EncodeCommitted(c); err != nil {
 		return nil, err
 	}
-	if size := txSize(tx); size > req.MaxTxBytes {
-		return nil, errorsmod.Wrapf(pledgeway.ErrLimit, "%d bytes of extensions do not fit into %d", size, req.MaxTxBytes)
+	room := req.MaxTxBytes - txSize(tx)
+	if room < 0 {
+		return nil, errorsmod.Wrapf(pledgeway.ErrLimit, "%d bytes of extensions do not fit into %d", txSize(tx), req.MaxTxBytes)
 	}
-	_, err = k.verify(ctx, tx)
-	return tx, err
+	if _, err = k.verify(ctx, tx); err != nil {
+		return nil, err
+	}
+	// Leave at least half of the block to the transactions.
+	limit := int(min(room/2, types.MaxPayloadBytes))
+	if c.Payloads = k.carry(ctx, limit); len(c.Payloads) == 0 {
+		return tx, nil
+	}
+	with, err := types.EncodeCommitted(c)
+	if err != nil || txSize(with) > req.MaxTxBytes {
+		return tx, err
+	}
+	return with, nil
 }
 
 func txSize(tx []byte) int64 { return cmttypes.ComputeProtoSizeForTxs([]cmttypes.Tx{tx}) }
 
 // ProcessProposalHandler refuses a block whose extensions are not exactly what
-// the validators signed. A block without any is accepted, because waiting for
+// the validators signed, or whose payloads they did not agree on before. A block without any is accepted, because waiting for
 // a proposer that has them could stop the chain. next does not see the
 // injected transaction.
 func (k *Keeper) ProcessProposalHandler(next sdk.ProcessProposalHandler) sdk.ProcessProposalHandler {
@@ -163,9 +176,10 @@ func (k *Keeper) PreBlocker(next sdk.PreBlocker) sdk.PreBlocker {
 			status.AbsentBlocks++
 			status.LastAbsentHeight, status.LastAbsentProposer = req.Height, req.ProposerAddress
 		} else {
-			status.Last = k.apply(ctx, committed)
+			status.Last = k.apply(ctx, committed, status.LastBlockTime)
 			status.Last.Bytes = uint32(size)
 		}
+		status.LastBlockTime = ctx.BlockTime().Unix()
 		return res, k.Status.Set(ctx, status)
 	}
 }
@@ -176,8 +190,25 @@ func (k *Keeper) verifyRecovered(ctx sdk.Context, tx []byte) (c types.CommittedE
 }
 
 // apply sorts the verified data by slot and runs each module on its part.
-func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions) types.Tally {
+func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions, signedTime int64) types.Tally {
 	tally := types.Tally{SignedHeight: c.Height, AppliedHeight: c.Height + 1}
+	// The proposer made the payloads on the state before this block, so they go
+	// first.
+	failed := map[uint32]bool{}
+	for _, p := range c.Payloads {
+		tally.PayloadBytes += uint32(len(p.Data))
+		err := inCache(ctx, func(ctx sdk.Context) error {
+			carrier, err := k.carrier(p)
+			if err != nil {
+				return err
+			}
+			return carrier.ApplyPayload(ctx, p.Data)
+		})
+		if err != nil {
+			ctx.Logger().Error("a payload was not applied", "slot", p.Slot, "height", ctx.BlockHeight(), "err", err)
+			failed[p.Slot] = true
+		}
+	}
 	votes := make([]types.Votes, len(k.slots))
 	last := ctx.CometInfo().GetLastCommit().Votes()
 	for i, e := range c.Votes {
@@ -213,13 +244,13 @@ func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions) types.Tally
 	}
 	for j, s := range k.slots {
 		info := s.Info()
-		votes[j].Height, votes[j].TotalPower = c.Height, tally.TotalPower
-		t := types.SlotTally{Slot: info.Slot, Name: info.Name, Validators: uint32(len(votes[j].Votes))}
+		votes[j].Height, votes[j].SignedTime, votes[j].TotalPower = c.Height, signedTime, tally.TotalPower
+		t := types.SlotTally{Slot: info.Slot, Name: info.Name, Validators: uint32(len(votes[j].Votes)), Failed: failed[info.Slot]}
 		for _, v := range votes[j].Votes {
 			t.Power += v.Power
 		}
 		if len(votes[j].Votes) > 0 {
-			if err := applySlot(ctx, s, votes[j]); err != nil {
+			if err := inCache(ctx, func(ctx sdk.Context) error { return s.Apply(ctx, votes[j]) }); err != nil {
 				ctx.Logger().Error("a vote extension slot was not applied", "slot", info.Name, "height", ctx.BlockHeight(), "err", err)
 				t.Failed = true
 			}
@@ -229,14 +260,19 @@ func (k *Keeper) apply(ctx sdk.Context, c types.CommittedExtensions) types.Tally
 	return tally
 }
 
-func applySlot(ctx sdk.Context, s types.Slot, votes types.Votes) (err error) {
-	defer recoverTo(&err)
+// inCache runs a module and drops its writes and events when it fails.
+func inCache(ctx sdk.Context, run func(sdk.Context) error) error {
 	cached, write := ctx.CacheContext()
-	if err := s.Apply(cached, votes); err != nil {
+	if err := recovered(func() error { return run(cached) }); err != nil {
 		return err
 	}
 	write()
 	return nil
+}
+
+func recovered(run func() error) (err error) {
+	defer recoverTo(&err)
+	return run()
 }
 
 func recoverTo(err *error) {

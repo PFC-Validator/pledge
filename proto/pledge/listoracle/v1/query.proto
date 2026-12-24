@@ -55,7 +55,8 @@ message QueryLookupWalletRequest {
   // address is the wallet's canonical bytes, in hex with an optional "0x".
   // A wallet on the local network may also be given in bech32.
   string address = 2;
-  // height asks for the answer after that block. Zero asks for now.
+  // height asks for the answer after that block. Zero asks for now. The time
+  // of a past block is not known, so its coverage does not judge seconds.
   int64 height = 3;
 }
 
@@ -91,6 +92,8 @@ message QueryGetSourceStatusResponse {
   // stored counts what is listed now. Its index differs from last_complete
   // while a newer publication is being applied.
   SourceIndex stored = 4 [(gogoproto.nullable) = false];
+  // load is the agreed batch that is being stored, if there is one.
+  Load load = 5;
 }
 
 // QueryMembershipsRequest is the request of Query/Memberships.

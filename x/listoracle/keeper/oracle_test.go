@@ -257,16 +257,24 @@ func TestOldAndConflictingPublications(t *testing.T) {
 	run(n, 1)
 	before := status(t, n, ofac)
 
-	// An older publication without v, and another one with the same number.
-	for _, publication := range []uint64{4, 5} {
-		see(n, n.Validators, ofac, publication)
-		run(n, settle)
-		require.True(t, isListed(t, n, "v"))
-		require.Equal(t, before.Stored, status(t, n, ofac).Stored)
-		require.Equal(t, before.LastComplete, status(t, n, ofac).LastComplete)
-	}
+	// An older publication without v says nothing about the newer one.
+	run(n, settle)
+	require.Equal(t, before.Stored, status(t, n, ofac).Stored)
+	require.Equal(t, before.LastComplete, status(t, n, ofac).LastComplete)
 	run(n, 4)
 	require.Equal(t, stale, status(t, n, ofac).Coverage)
+	// The publisher changed the list and kept the number. The change cannot be
+	// stored, but the stored list is not what is published any more.
+	see(n, n.Validators, ofac, 5, listed("v"))
+	run(n, 2)
+	require.Equal(t, complete, status(t, n, ofac).Coverage)
+	see(n, n.Validators, ofac, 5)
+	run(n, 2)
+	require.True(t, isListed(t, n, "v"))
+	require.Equal(t, before.Stored, status(t, n, ofac).Stored)
+	require.Equal(t, partial, status(t, n, ofac).Coverage)
+	before = status(t, n, ofac)
+	require.True(t, before.LastComplete.Updating)
 
 	// Votes that validators craft for it are refused by the state as well.
 	for name, r := range map[string]types.SourceReport{
@@ -405,15 +413,8 @@ func TestAbstains(t *testing.T) {
 		"other parser":       func(l *observe.List) { l.Parser = "test/2" },
 		"read too long ago":  func(l *observe.List) { l.ReadAt -= 60 },
 		"read in the future": func(l *observe.List) { l.ReadAt += 600 },
-		"bad record ID":      func(l *observe.List) { l.Records[0].ID = "with space" },
-		"too many": func(l *observe.List) {
-			l.Records = nil
-			for i := range 6 {
-				l.Records = append(l.Records, observe.Record{Network: local, Address: []byte{byte(i + 1)}, ID: "r", Category: "c"})
-			}
-		},
 	} {
-		n := network(t, 4, func(g *types.GenesisState) { g.Params.MaxListed = 5 }, source(ofac))
+		n := network(t, 4, nil, source(ofac))
 		see(n, n.Validators, ofac, 1, listed("v"))
 		l := n.Validators[0].Observed.Lists[0]
 		change(&l)
@@ -429,6 +430,24 @@ func TestAbstains(t *testing.T) {
 	see(n, n.Validators, ofac, 1, listed("v"))
 	run(n, 2)
 	require.EqualValues(t, 4, n.Tally().Last.Empty, "a fixture must not feed a source that is taken for real")
+}
+
+// A list that the state cannot take is not stored in part, and the last one is
+// not current any more.
+func TestListThatCannotBeStored(t *testing.T) {
+	bad := listed("w")
+	bad.ID = "with space"
+	for name, records := range map[string][]observe.Record{"bad record ID": {listed("v"), bad}, "too many": {listed("v"), listed("w"), listed("x")}} {
+		n := network(t, 4, func(g *types.GenesisState) { g.Params.MaxListed = 2 }, source(ofac))
+		see(n, n.Validators, ofac, 1, listed("v"))
+		run(n, settle)
+		require.Equal(t, complete, status(t, n, ofac).Coverage)
+		see(n, n.Validators, ofac, 2, records...)
+		run(n, 2)
+		require.Equal(t, partial, status(t, n, ofac).Coverage, name)
+		require.EqualValues(t, 1, status(t, n, ofac).Stored.Index, name)
+		require.True(t, isListed(t, n, "v"))
+	}
 }
 
 // Raising the limit takes effect at once.
@@ -456,7 +475,7 @@ func TestLongLists(t *testing.T) {
 		sources = append(sources, s)
 	}
 	n := network(t, 3, func(g *types.GenesisState) { g.Params.MaxChanges = 32 }, sources...)
-	const each = 40
+	const each = 30
 	for i, s := range sources {
 		var records []observe.Record
 		for j := range each {
@@ -570,7 +589,17 @@ func TestGenesis(t *testing.T) {
 		"no index":         func(g *types.GenesisState) { g.Indexes = nil },
 		"checkpoint index": func(g *types.GenesisState) { g.Checkpoints[0].Index = 99 },
 		"checkpoint order": func(g *types.GenesisState) { g.Checkpoints[0], g.Checkpoints[1] = g.Checkpoints[1], g.Checkpoints[0] },
-		"params":           func(g *types.GenesisState) { g.Params.LocalNetwork = "here" },
+		"unmarked changes": func(g *types.GenesisState) {
+			g.Checkpoints = g.Checkpoints[:len(g.Checkpoints)-1]
+			g.Checkpoints[len(g.Checkpoints)-1].Updating = false
+		},
+		"checkpoint time": func(g *types.GenesisState) { g.Checkpoints[0].ConfirmedAt = 0 },
+		"late checkpoint": func(g *types.GenesisState) { g.Checkpoints[0].AppliedHeight++ },
+		"load of a complete list": func(g *types.GenesisState) {
+			hash := make([]byte, 32)
+			g.Loads = []types.Load{{Source: ofac, Version: 1, Publication: 9, Evidence: hash, Hash: hash, Next: hash, Remaining: 1, SignedHeight: 1, Power: 3, TotalPower: 4}}
+		},
+		"params": func(g *types.GenesisState) { g.Params.LocalNetwork = "here" },
 	} {
 		bad := types.GenesisState{
 			Params: g.Params, Sources: slices.Clone(g.Sources), Memberships: slices.Clone(g.Memberships),

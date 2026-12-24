@@ -29,7 +29,9 @@ message Feed {
     (gogoproto.nullable) = false
   ];
   // A report counts while the block time is less than max_age_seconds after
-  // its observation and at most max_ahead_seconds before it.
+  // its observation and at most max_ahead_seconds before it. The block time is
+  // the median of the validators' clocks when they signed, so an
+  // honest report can be ahead of it. The least is 3 seconds.
   uint32 max_age_seconds = 8;
   uint32 max_ahead_seconds = 9;
   // The price is stale when either limit is reached.

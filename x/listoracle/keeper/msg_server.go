@@ -56,6 +56,10 @@ func (s msgServer) SetSource(goCtx context.Context, msg *types.MsgSetSource) (*t
 	if err := s.k.Sources.Set(ctx, next.Id, next); err != nil {
 		return nil, err
 	}
+	// Validators agreed on the batch under the old version.
+	if err := s.k.Loads.Remove(ctx, next.Id); err != nil {
+		return nil, err
+	}
 	ctx.EventManager().EmitEvent(newEvent("WalletSourceChanged", next.Id,
 		number("source_version", next.Version), number("activation_height", next.ActivationHeight)))
 	return &types.MsgSetSourceResponse{}, nil

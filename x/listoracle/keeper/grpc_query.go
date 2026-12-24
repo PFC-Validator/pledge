@@ -96,6 +96,13 @@ func (q queryServer) GetSourceStatus(goCtx context.Context, req *types.QueryGetS
 	if last.AppliedHeight > 0 {
 		res.LastComplete = &last
 	}
+	if err != nil {
+		return nil, err
+	}
+	load, ok, err := q.k.load(ctx, source.Id)
+	if ok {
+		res.Load = &load
+	}
 	return res, err
 }
 

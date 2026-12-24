@@ -24,6 +24,7 @@ import (
 	cmttypes "github.com/cometbft/cometbft/types"
 	dbm "github.com/cosmos/cosmos-db"
 	"github.com/cosmos/cosmos-sdk/server"
+	servertypes "github.com/cosmos/cosmos-sdk/server/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
@@ -79,10 +80,15 @@ type cometNode struct {
 }
 
 func (c *cometNode) start(t *testing.T, genesis *cmttypes.GenesisDoc, updates map[int64][]abci.ValidatorUpdate) {
+	c.startWith(t, genesis, updates, func(a servertypes.ABCI) servertypes.ABCI { return a })
+}
+
+// startWith lets a test change what CometBFT gets from the application.
+func (c *cometNode) startWith(t *testing.T, genesis *cmttypes.GenesisDoc, updates map[int64][]abci.ValidatorUpdate, wrap func(servertypes.ABCI) servertypes.ABCI) {
 	c.slot = &marker{seen: map[int64][]string{}, total: map[int64]int64{}}
 	c.app = voteexttest.NewApp(t, c.appDB, validators(genesis), c.slot)
 	c.app.Updates = updates
-	n, err := node.NewNode(c.config, c.key, c.id, proxy.NewLocalClientCreator(server.NewCometABCIWrapper(c.app)),
+	n, err := node.NewNode(c.config, c.key, c.id, proxy.NewLocalClientCreator(server.NewCometABCIWrapper(wrap(c.app))),
 		func() (*cmttypes.GenesisDoc, error) { return genesis, nil },
 		c.dbs, node.DefaultMetricsProvider(c.config.Instrumentation), cmtlog.NewNopLogger())
 	require.NoError(t, err)
@@ -120,13 +126,9 @@ func freeAddress(t *testing.T) string {
 	return l.Addr().String()
 }
 
-// Four CometBFT nodes on this machine cross the enable height, change a
-// validator's power, lose and restart one validator, and agree throughout.
-func TestFourCometNodes(t *testing.T) {
-	const (
-		enable = 5
-		change = 8
-	)
+// cometNodes prepares four validators with the same power that know each
+// other, and the genesis they share.
+func cometNodes(t *testing.T, name string, enable int64) ([]*cometNode, *cmttypes.GenesisDoc) {
 	genesis := &cmttypes.GenesisDoc{
 		ChainID: voteexttest.ChainID, GenesisTime: time.Now(), InitialHeight: 1, ConsensusParams: cmttypes.DefaultConsensusParams(),
 	}
@@ -144,7 +146,7 @@ func TestFourCometNodes(t *testing.T) {
 		c.P2P.AllowDuplicateIP, c.P2P.AddrBookStrict, c.P2P.PexReactor = true, false, false
 		c.RPC.ListenAddress = ""
 		c.Consensus.SetWalFile(c.RootDir + "/wal")
-		key := privval.NewFilePV(ed25519.GenPrivKeyFromSecret([]byte(fmt.Sprint("comet", i))), c.PrivValidatorKeyFile(), c.PrivValidatorStateFile())
+		key := privval.NewFilePV(ed25519.GenPrivKeyFromSecret([]byte(fmt.Sprint(name, i))), c.PrivValidatorKeyFile(), c.PrivValidatorStateFile())
 		key.Save()
 		id := &p2p.NodeKey{PrivKey: ed25519.GenPrivKey()}
 		nodes[i] = &cometNode{config: c, key: key, id: id, appDB: dbm.NewMemDB(), dbs: kept(cfg.DefaultDBProvider)}
@@ -154,10 +156,23 @@ func TestFourCometNodes(t *testing.T) {
 		genesis.Validators = append(genesis.Validators, cmttypes.GenesisValidator{PubKey: public, Address: public.Address(), Power: 10})
 	}
 	require.NoError(t, genesis.ValidateAndComplete())
-	heavier := cmttypes.TM2PB.ValidatorUpdate(cmttypes.NewValidator(genesis.Validators[2].PubKey, 13))
-	updates := map[int64][]abci.ValidatorUpdate{change: {heavier}}
 	for i, n := range nodes {
 		n.config.P2P.PersistentPeers = strings.Join(append(append([]string{}, peers[:i]...), peers[i+1:]...), ",")
+	}
+	return nodes, genesis
+}
+
+// Four CometBFT nodes on this machine cross the enable height, change a
+// validator's power, lose and restart one validator, and agree throughout.
+func TestFourCometNodes(t *testing.T) {
+	const (
+		enable = 5
+		change = 8
+	)
+	nodes, genesis := cometNodes(t, "comet", enable)
+	heavier := cmttypes.TM2PB.ValidatorUpdate(cmttypes.NewValidator(genesis.Validators[2].PubKey, 13))
+	updates := map[int64][]abci.ValidatorUpdate{change: {heavier}}
+	for _, n := range nodes {
 		n.start(t, genesis, updates)
 	}
 	defer func() {

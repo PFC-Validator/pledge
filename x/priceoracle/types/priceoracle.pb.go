@@ -74,7 +74,9 @@ type Feed struct {
 	MinValue cosmossdk_io_math.Int `protobuf:"bytes,6,opt,name=min_value,json=minValue,proto3,customtype=cosmossdk.io/math.Int" json:"min_value"`
 	MaxValue cosmossdk_io_math.Int `protobuf:"bytes,7,opt,name=max_value,json=maxValue,proto3,customtype=cosmossdk.io/math.Int" json:"max_value"`
 	// A report counts while the block time is less than max_age_seconds after
-	// its observation and at most max_ahead_seconds before it.
+	// its observation and at most max_ahead_seconds before it. The block time is
+	// the median of the validators' clocks when they signed, so an
+	// honest report can be ahead of it. The least is 3 seconds.
 	MaxAgeSeconds   uint32 `protobuf:"varint,8,opt,name=max_age_seconds,json=maxAgeSeconds,proto3" json:"max_age_seconds,omitempty"`
 	MaxAheadSeconds uint32 `protobuf:"varint,9,opt,name=max_ahead_seconds,json=maxAheadSeconds,proto3" json:"max_ahead_seconds,omitempty"`
 	// The price is stale when either limit is reached.

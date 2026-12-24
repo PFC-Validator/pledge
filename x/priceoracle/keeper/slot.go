@@ -106,6 +106,17 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 			SignedHeight: votes.Height, AppliedHeight: ctx.BlockHeight(),
 			Power: power, TotalPower: votes.TotalPower, Simulated: f.Simulated, Shadow: f.Shadow,
 		}
+		last, ok, err := s.k.lastPrice(ctx, f.Id, ctx.BlockHeight())
+		if err != nil {
+			return err
+		}
+		if ok && last.Version == p.Version && p.ObservedAt < last.ObservedAt {
+			// Restarted readers may still hold what they read before. The price
+			// in force is newer, and it ages until they catch up.
+			ctx.EventManager().EmitEvent(newEvent("PriceWentBack", f.Id,
+				number("signed_height", votes.Height), number("observed_at", p.ObservedAt), number("last_observed_at", last.ObservedAt)))
+			continue
+		}
 		if err := s.k.record(ctx, p); err != nil {
 			return err
 		}

@@ -27,7 +27,7 @@ func TestSourceValidate(t *testing.T) {
 		"network twice":  func(s *Source) { s.Networks = []string{"eip155:1", "eip155:1"} },
 		"allow verdict":  func(s *Source) { s.Verdicts[0].Verdict = policy.Verdict_VERDICT_UNSPECIFIED },
 		"category twice": func(s *Source) { s.Verdicts = append(s.Verdicts, s.Verdicts[0]) },
-		"stale at once":  func(s *Source) { s.StaleAfterBlocks = 1 }, "read age": func(s *Source) { s.MaxReadAgeSeconds = 0 },
+		"stale at once":  func(s *Source) { s.StaleAfterBlocks = 1 }, "stale seconds": func(s *Source) { s.StaleAfterSeconds = minStaleSeconds - 1 }, "read age": func(s *Source) { s.MaxReadAgeSeconds = 0 },
 	} {
 		s := validSource()
 		change(&s)
@@ -44,11 +44,20 @@ func TestReportValidate(t *testing.T) {
 	}
 	require.NoError(t, valid().Validate())
 	require.NoError(t, SourceReport{Source: "a/b", Publication: 1, Evidence: make([]byte, 32), Complete: true, ConfirmedIndex: 4}.Validate())
+	require.NoError(t, SourceReport{Source: "a/b", Publication: 1, Evidence: make([]byte, 32)}.Validate(), "it says that the list is out of date")
+	require.NoError(t, SourceReport{Source: "a/b", Publication: 1, Evidence: make([]byte, 32), Batch: &Batch{Changes: 1, Hash: make([]byte, 32)}}.Validate())
 	for name, spoil := range map[string]func(*SourceReport){
 		"no source": func(r *SourceReport) { r.Source = "" }, "no publication": func(r *SourceReport) { r.Publication = 0 },
 		"short evidence": func(r *SourceReport) { r.Evidence = r.Evidence[1:] }, "complete with changes": func(r *SourceReport) { r.Complete = true },
-		"nothing": func(r *SourceReport) { r.Changes = nil }, "index without complete": func(r *SourceReport) { r.ConfirmedIndex = 1 },
-		"twice": func(r *SourceReport) { r.Changes[1] = r.Changes[0] }, "order": func(r *SourceReport) { r.Changes[0], r.Changes[1] = r.Changes[1], r.Changes[0] },
+		"complete with a batch": func(r *SourceReport) {
+			*r = SourceReport{Source: "a/b", Publication: 1, Evidence: make([]byte, 32), Complete: true, Batch: &Batch{Changes: 1, Hash: make([]byte, 32)}}
+		},
+		"batch and changes":      func(r *SourceReport) { r.Batch = &Batch{Changes: 1, Hash: make([]byte, 32)} },
+		"empty batch":            func(r *SourceReport) { r.Changes, r.Batch = nil, &Batch{Hash: make([]byte, 32)} },
+		"batch without a hash":   func(r *SourceReport) { r.Changes, r.Batch = nil, &Batch{Changes: 1} },
+		"batch over the limit":   func(r *SourceReport) { r.Changes, r.Batch = nil, &Batch{Changes: maxBatch + 1, Hash: make([]byte, 32)} },
+		"index without complete": func(r *SourceReport) { r.ConfirmedIndex = 1 },
+		"twice":                  func(r *SourceReport) { r.Changes[1] = r.Changes[0] }, "order": func(r *SourceReport) { r.Changes[0], r.Changes[1] = r.Changes[1], r.Changes[0] },
 		"operation": func(r *SourceReport) { r.Changes[0].Operation = 9 }, "removal with a category": func(r *SourceReport) { r.Changes[0].Operation = Operation_OPERATION_REMOVE },
 		"no category": func(r *SourceReport) { r.Changes[0].Category = "" }, "no address": func(r *SourceReport) { r.Changes[0].Address = nil },
 		"long address": func(r *SourceReport) { r.Changes[0].Address = make([]byte, 65) }, "network": func(r *SourceReport) { r.Changes[0].Network = "x" },

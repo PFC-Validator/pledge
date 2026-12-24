@@ -15,4 +15,5 @@ message GenesisState {
   repeated SourceIndex indexes = 4 [(gogoproto.nullable) = false];
   // checkpoints holds the retained confirmations of every source.
   repeated Checkpoint checkpoints = 5 [(gogoproto.nullable) = false];
+  repeated Load loads = 6 [(gogoproto.nullable) = false];
 }

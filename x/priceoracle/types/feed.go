@@ -27,6 +27,9 @@ const (
 	// maxSeconds and maxBlocks bound ages and delays.
 	maxSeconds = 1 << 24
 	maxBlocks  = 1 << 24
+	// minAheadSeconds covers the time from a proposal to the precommits. With
+	// less, a feed whose readers are quick would never have a price.
+	minAheadSeconds = 3
 
 	ceilPageSize = 1000
 )
@@ -79,7 +82,7 @@ func (f Feed) Validate() error {
 		value uint32
 		min   uint32
 	}{
-		{"max_age_seconds", f.MaxAgeSeconds, 1}, {"max_ahead_seconds", f.MaxAheadSeconds, 0},
+		{"max_age_seconds", f.MaxAgeSeconds, 1}, {"max_ahead_seconds", f.MaxAheadSeconds, minAheadSeconds},
 		{"stale_after_seconds", f.StaleAfterSeconds, 1}, {"stale_after_blocks", f.StaleAfterBlocks, 1},
 	} {
 		if l.value < l.min || l.value > maxSeconds {

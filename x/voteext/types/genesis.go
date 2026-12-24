@@ -18,7 +18,7 @@ func (g GenesisState) Validate() error {
 	if len(last.Slots) > MaxSlots {
 		return invalid("the last tally has over %d slots", MaxSlots)
 	}
-	if s.LastAbsentHeight < 0 || (s.AbsentBlocks == 0) != (s.LastAbsentHeight == 0) ||
+	if s.LastBlockTime < 0 || s.LastAbsentHeight < 0 || (s.AbsentBlocks == 0) != (s.LastAbsentHeight == 0) ||
 		len(s.LastAbsentProposer) != 0 && len(s.LastAbsentProposer) != crypto.AddressSize {
 		return invalid("the record of absent extensions is inconsistent")
 	}

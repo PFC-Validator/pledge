@@ -1,6 +1,7 @@
 package keeper
 
 import (
+	"bytes"
 	"cmp"
 	"encoding/hex"
 	"errors"
@@ -15,35 +16,45 @@ import (
 	voteext "github.com/terra-money/core/v2/x/voteext/types"
 )
 
-// agreed is one statement and the power of the validators that made it. A
-// statement is a confirmation when it has no change.
+// agreed is one statement and the power of the validators that made it. The
+// report has at most the one change that the statement is about.
 type agreed struct {
 	report types.SourceReport
-	change *types.Change
 	power  int64
+}
+
+// kind orders the statements about one source.
+func (a agreed) kind() int {
+	switch {
+	case a.report.Complete:
+		return 0
+	case a.report.Batch != nil:
+		return 1
+	}
+	return 2
 }
 
 // Apply accepts each statement that more than two thirds of the voting power
 // made in the same words. Every change is counted by itself, so disagreement
 // about one wallet does not hold up another.
+//
+// It also ends the completeness of a list as soon as more than two thirds say
+// that it is out of date, even if they do not agree on what is missing.
 func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 	sources, err := s.k.sources(ctx)
 	if err != nil {
 		return err
 	}
+	outdated := make([]int64, len(sources))
 	counted := map[string]*agreed{}
-	count := func(r types.SourceReport, c *types.Change, power int64) error {
-		r.Changes = nil
-		if c != nil {
-			r.Changes = []types.Change{*c}
-		}
+	count := func(r types.SourceReport, power int64) error {
 		key, err := r.Marshal()
 		if err != nil {
 			return err
 		}
 		a, ok := counted[string(key)]
 		if !ok {
-			a = &agreed{report: r, change: c}
+			a = &agreed{report: r}
 			counted[string(key)] = a
 		}
 		a.power += power
@@ -58,20 +69,33 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 			continue
 		}
 		for _, r := range reports {
-			if !slices.ContainsFunc(sources, func(src types.Source) bool {
+			i := slices.IndexFunc(sources, func(src types.Source) bool {
 				return src.Id == r.Source && src.Version == r.Version && src.ActiveAt(votes.Height)
-			}) {
+			})
+			if i < 0 {
 				continue
 			}
-			if r.Complete {
-				if err := count(r, nil, v.Power); err != nil {
+			if !r.Complete {
+				outdated[i] += v.Power
+			}
+			if r.Complete || r.Batch != nil {
+				if err := count(r, v.Power); err != nil {
 					return err
 				}
 			}
-			for i := range r.Changes {
-				if err := count(r, &r.Changes[i], v.Power); err != nil {
+			for _, c := range r.Changes {
+				one := r
+				one.Changes = []types.Change{c}
+				if err := count(one, v.Power); err != nil {
 					return err
 				}
+			}
+		}
+	}
+	for i, src := range sources {
+		if votes.Quorum(outdated[i]) {
+			if err := s.k.markUpdating(ctx, src.Id); err != nil {
+				return err
 			}
 		}
 	}
@@ -81,18 +105,21 @@ func (s slot) Apply(ctx sdk.Context, votes voteext.Votes) error {
 			accepted = append(accepted, *a)
 		}
 	}
-	// At most one statement about a membership, and at most one confirmation
-	// of a source, can have two thirds. That makes the order total.
+	// At most one statement about a membership, one batch of a source and one
+	// confirmation of it can have two thirds. That makes the order total.
 	slices.SortFunc(accepted, func(a, b agreed) int {
-		if order := cmp.Or(strings.Compare(a.report.Source, b.report.Source), cmp.Compare(len(a.report.Changes), len(b.report.Changes))); order != 0 || a.change == nil {
+		if order := cmp.Or(strings.Compare(a.report.Source, b.report.Source), cmp.Compare(a.kind(), b.kind())); order != 0 || a.kind() < 2 {
 			return order
 		}
-		return types.CompareChanges(*a.change, *b.change)
+		return types.CompareChanges(a.report.Changes[0], b.report.Changes[0])
 	})
 	for _, a := range accepted {
-		if a.change == nil {
+		switch a.kind() {
+		case 0:
 			err = s.k.confirm(ctx, votes, a)
-		} else {
+		case 1:
+			err = s.k.agree(ctx, votes, a)
+		default:
 			err = s.k.change(ctx, votes, a)
 		}
 		if errors.Is(err, errNotApplied) {
@@ -111,21 +138,56 @@ func notApplied(format string, args ...any) error {
 	return errorsmod.Wrapf(errNotApplied, format, args...)
 }
 
-// change applies one difference. Validators sign a difference again until they
-// see it in the state, so an exact repeat is normal and has no effect.
-func (k *Keeper) change(ctx sdk.Context, votes voteext.Votes, a agreed) error {
-	r, c := a.report, *a.change
-	source, err := k.source(ctx, r.Source)
-	if err != nil {
+// markUpdating ends the completeness of a source's list until its next
+// confirmation.
+func (k *Keeper) markUpdating(ctx sdk.Context, source string) error {
+	c, err := k.checkpoint(ctx, source, ctx.BlockHeight())
+	if err != nil || c.AppliedHeight == 0 || c.Updating {
 		return err
 	}
+	c.Updating, c.AppliedHeight = true, ctx.BlockHeight()
+	if err := k.setCheckpoint(ctx, c); err != nil {
+		return err
+	}
+	ctx.EventManager().EmitEvent(newEvent("WalletSourceOutdated", source,
+		number("source_version", c.Version), number("last_publication", c.Publication), number("index", c.Index)))
+	return nil
+}
+
+// update stores changes of one publication. It keeps what they have in common.
+type update struct {
+	k          *Keeper
+	source     types.Source
+	index      types.SourceIndex
+	checkpoint types.Checkpoint
+	// common has the publication and the votes.
+	common    types.Membership
+	maxListed uint64
+}
+
+func (k *Keeper) newUpdate(ctx sdk.Context, common types.Membership) (*update, error) {
+	u := &update{k: k, common: common}
 	params, err := k.Params.Get(ctx)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	u.maxListed = uint64(params.MaxListed)
+	if u.source, err = k.source(ctx, common.Source); err != nil {
+		return nil, err
+	}
+	if u.index, err = k.index(ctx, common.Source); err != nil {
+		return nil, err
+	}
+	u.checkpoint, err = k.checkpoint(ctx, common.Source, ctx.BlockHeight())
+	return u, err
+}
+
+// set stores one change. A change that the state already has does nothing.
+func (u *update) set(ctx sdk.Context, c types.Change) error {
+	m := u.common
 	var last types.Membership
 	wallet := types.WalletKey(c.Network, c.Address)
-	err = k.walkCurrent(ctx, collections.NewSuperPrefixedQuadRange3[string, string, string, int64](r.Source, wallet, c.Record), ctx.BlockHeight(),
+	err := u.k.walkCurrent(ctx, collections.NewSuperPrefixedQuadRange3[string, string, string, int64](m.Source, wallet, c.Record), ctx.BlockHeight(),
 		func(m types.Membership) { last = m })
 	if err != nil {
 		return err
@@ -133,43 +195,28 @@ func (k *Keeper) change(ctx sdk.Context, votes voteext.Votes, a agreed) error {
 	if last.Same(c) {
 		return nil
 	}
-	checkpoint, err := k.checkpoint(ctx, r.Source, ctx.BlockHeight())
-	if err != nil {
-		return err
-	}
-	if !types.Newer(r.Version, r.Publication, last.Version, last.Publication) ||
-		!types.Newer(r.Version, r.Publication, checkpoint.Version, checkpoint.Publication) {
-		return notApplied("publication %d is not newer than what is stored for record %s", r.Publication, c.Record)
-	}
-	index, err := k.index(ctx, r.Source)
-	if err != nil {
-		return err
+	if types.ComparePublications(m.Version, m.Publication, last.Version, last.Publication) <= 0 ||
+		types.ComparePublications(m.Version, m.Publication, u.checkpoint.Version, u.checkpoint.Publication) <= 0 {
+		return notApplied("publication %d is not newer than what is stored for record %s", m.Publication, c.Record)
 	}
 	add := c.Operation == types.Operation_OPERATION_ADD
 	switch {
-	case add && !source.Covers(c.Network):
-		return notApplied("source %s does not cover network %s", r.Source, c.Network)
-	case add && !last.Listed && index.Listed >= uint64(params.MaxListed):
-		return notApplied("source %s already lists %d wallets", r.Source, index.Listed)
+	case last.AppliedHeight == ctx.BlockHeight():
+		// The history has room for one change in a block.
+		return notApplied("record %s already changed in this block", c.Record)
+	case add && !u.source.Covers(c.Network):
+		return notApplied("source %s does not cover network %s", m.Source, c.Network)
+	case add && !last.Listed && u.index.Listed >= u.maxListed:
+		return notApplied("source %s already lists %d wallets", m.Source, u.index.Listed)
 	case add && !last.Listed:
-		index.Listed++
+		u.index.Listed++
 	case !add:
-		index.Listed--
+		u.index.Listed--
 	}
-	index.Index++
-	digest, err := types.VoteFor(ctx.ChainID(), votes.Height, r, c).Digest()
-	if err != nil {
-		return err
-	}
-	m := types.Membership{
-		Source: r.Source, Network: c.Network, Address: c.Address, Record: c.Record, Category: c.Category, Listed: add,
-		Version: r.Version, Publication: r.Publication, Evidence: r.Evidence, VoteDigest: digest,
-		SignedHeight: votes.Height, AppliedHeight: ctx.BlockHeight(), Power: a.power, TotalPower: votes.TotalPower,
-	}
-	if err := k.Memberships.Set(ctx, collections.Join4(m.Source, wallet, m.Record, m.AppliedHeight), m); err != nil {
-		return err
-	}
-	if err := k.Indexes.Set(ctx, m.Source, index); err != nil {
+	u.index.Index++
+	m.Network, m.Address, m.Record, m.Category = c.Network, c.Address, c.Record, c.Category
+	m.Listed, m.AppliedHeight = add, ctx.BlockHeight()
+	if err := u.k.Memberships.Set(ctx, collections.Join4(m.Source, wallet, m.Record, m.AppliedHeight), m); err != nil {
 		return err
 	}
 	operation := "remove"
@@ -180,8 +227,72 @@ func (k *Keeper) change(ctx sdk.Context, votes voteext.Votes, a agreed) error {
 		sdk.NewAttribute("network", m.Network), sdk.NewAttribute("address", hex.EncodeToString(m.Address)),
 		sdk.NewAttribute("record", m.Record), sdk.NewAttribute("category", m.Category), sdk.NewAttribute("operation", operation),
 		number("publication", m.Publication), sdk.NewAttribute("evidence", hex.EncodeToString(m.Evidence)),
-		number("index", index.Index), number("signed_height", m.SignedHeight),
+		number("index", u.index.Index), number("signed_height", m.SignedHeight),
 		number("power", m.Power), number("total_power", m.TotalPower)))
+	return nil
+}
+
+// change applies one difference. Validators sign a difference again until they
+// see it in the state, so an exact repeat is normal and has no effect.
+func (k *Keeper) change(ctx sdk.Context, votes voteext.Votes, a agreed) error {
+	r, c := a.report, a.report.Changes[0]
+	digest, err := types.VoteFor(ctx.ChainID(), votes.Height, r, c).Digest()
+	if err != nil {
+		return err
+	}
+	u, err := k.newUpdate(ctx, types.Membership{
+		Source: r.Source, Version: r.Version, Publication: r.Publication, Evidence: r.Evidence, VoteDigest: digest,
+		SignedHeight: votes.Height, Power: a.power, TotalPower: votes.TotalPower,
+	})
+	if err != nil {
+		return err
+	}
+	before := u.index.Index
+	if err := u.set(ctx, c); err != nil || u.index.Index == before {
+		return err
+	}
+	// Validators would have abstained if a batch had this change to come.
+	if err := k.Loads.Remove(ctx, r.Source); err != nil {
+		return err
+	}
+	return k.Indexes.Set(ctx, r.Source, u.index)
+}
+
+// agree records the hash of a batch, so that proposers can bring its chunks.
+// It replaces a batch that was not finished: its proposers may all be gone, or
+// there is a newer publication.
+func (k *Keeper) agree(ctx sdk.Context, votes voteext.Votes, a agreed) error {
+	r := a.report
+	index, err := k.index(ctx, r.Source)
+	if err != nil {
+		return err
+	}
+	if index.Index != r.Batch.Index {
+		return notApplied("the stored list is at %d and validators compared %d", index.Index, r.Batch.Index)
+	}
+	last, err := k.checkpoint(ctx, r.Source, ctx.BlockHeight())
+	if err != nil {
+		return err
+	}
+	if types.ComparePublications(r.Version, r.Publication, last.Version, last.Publication) <= 0 {
+		return notApplied("publication %d is not newer than the confirmed %d", r.Publication, last.Publication)
+	}
+	old, _, err := k.load(ctx, r.Source)
+	if err != nil || bytes.Equal(old.Next, r.Batch.Hash) {
+		return err
+	}
+	l := types.Load{
+		Source: r.Source, Version: r.Version, Publication: r.Publication, Evidence: r.Evidence,
+		Hash: r.Batch.Hash, Next: r.Batch.Hash, Remaining: r.Batch.Changes,
+		SignedHeight: votes.Height, Power: a.power, TotalPower: votes.TotalPower,
+	}
+	if err := k.Loads.Set(ctx, l.Source, l); err != nil {
+		return err
+	}
+	ctx.EventManager().EmitEvent(newEvent("WalletBatchAgreed", l.Source,
+		number("source_version", l.Version), number("publication", l.Publication), sdk.NewAttribute("evidence", hex.EncodeToString(l.Evidence)),
+		sdk.NewAttribute("batch", hex.EncodeToString(l.Hash)), number("changes", uint64(l.Remaining)), number("signed_height", l.SignedHeight),
+		number("power", l.Power), number("total_power", l.TotalPower)))
 	return nil
 }
 
@@ -199,17 +310,26 @@ func (k *Keeper) confirm(ctx sdk.Context, votes voteext.Votes, a agreed) error {
 	if err != nil {
 		return err
 	}
-	if r.Publication < last.Publication {
+	if types.ComparePublications(r.Version, r.Publication, last.Version, last.Publication) < 0 {
 		return notApplied("publication %d is older than the confirmed %d", r.Publication, last.Publication)
 	}
 	c := types.Checkpoint{
 		Source: r.Source, Version: r.Version, Publication: r.Publication, Evidence: r.Evidence, Index: index.Index, Listed: index.Listed,
 		SignedHeight: votes.Height, AppliedHeight: ctx.BlockHeight(), Power: a.power, TotalPower: votes.TotalPower,
+		// After a halt the validators may still have signed by what they read
+		// before it, so the time of this block would be too late.
+		ConfirmedAt: votes.SignedTime,
 	}
-	if err := k.pruneCheckpoints(ctx, c); err != nil {
+	if c.ConfirmedAt == 0 {
+		// Only at the first height with extensions, so this block's time is the
+		// nearest that is known.
+		c.ConfirmedAt = ctx.BlockTime().Unix()
+	}
+	// A batch that is left over belongs to a publication that was withdrawn.
+	if err := k.Loads.Remove(ctx, c.Source); err != nil {
 		return err
 	}
-	if err := k.Checkpoints.Set(ctx, collections.Join(c.Source, c.AppliedHeight), c); err != nil {
+	if err := k.setCheckpoint(ctx, c); err != nil {
 		return err
 	}
 	ctx.EventManager().EmitEvent(newEvent("WalletSourceConfirmed", c.Source,
@@ -219,8 +339,8 @@ func (k *Keeper) confirm(ctx sdk.Context, votes voteext.Votes, a agreed) error {
 	return nil
 }
 
-// pruneCheckpoints removes at most two that are past the retention.
-func (k *Keeper) pruneCheckpoints(ctx sdk.Context, next types.Checkpoint) error {
+// setCheckpoint stores one and removes at most two that are past the retention.
+func (k *Keeper) setCheckpoint(ctx sdk.Context, next types.Checkpoint) error {
 	params, err := k.Params.Get(ctx)
 	if err != nil {
 		return err
@@ -239,5 +359,5 @@ func (k *Keeper) pruneCheckpoints(ctx sdk.Context, next types.Checkpoint) error 
 			return err
 		}
 	}
-	return nil
+	return k.Checkpoints.Set(ctx, collections.Join(next.Source, next.AppliedHeight), next)
 }

@@ -36,6 +36,7 @@ type Keeper struct {
 	Indexes     collections.Map[string, types.SourceIndex]
 	// Checkpoints is keyed by source and the height that accepted it.
 	Checkpoints collections.Map[collections.Pair[string, int64], types.Checkpoint]
+	Loads       collections.Map[string, types.Load]
 }
 
 // NewKeeper returns a keeper that abstains until SetObservations is called.
@@ -51,6 +52,7 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, authority 
 		Indexes: collections.NewMap(sb, types.IndexesKey, "indexes", collections.StringKey, codec.CollValue[types.SourceIndex](cdc)),
 		Checkpoints: collections.NewMap(sb, types.CheckpointsKey, "checkpoints",
 			collections.PairKeyCodec(collections.StringKey, collections.Int64Key), codec.CollValue[types.Checkpoint](cdc)),
+		Loads: collections.NewMap(sb, types.LoadsKey, "loads", collections.StringKey, codec.CollValue[types.Load](cdc)),
 	}
 	schema, err := sb.Build()
 	if err != nil {
@@ -88,8 +90,17 @@ func (k *Keeper) index(ctx sdk.Context, source string) (types.SourceIndex, error
 	return n, err
 }
 
-// checkpoint returns the last confirmation in force after a block. The zero
-// checkpoint means that there is none.
+// load returns the batch that a source is storing, if there is one.
+func (k *Keeper) load(ctx sdk.Context, source string) (types.Load, bool, error) {
+	l, err := k.Loads.Get(ctx, source)
+	if errors.Is(err, collections.ErrNotFound) {
+		return l, false, nil
+	}
+	return l, err == nil, err
+}
+
+// checkpoint returns the last confirmation in force after a block, or the mark
+// that ended it. The zero checkpoint means that there is none.
 func (k *Keeper) checkpoint(ctx sdk.Context, source string, height int64) (types.Checkpoint, error) {
 	it, err := k.Checkpoints.Iterate(ctx, collections.NewPrefixedPairRange[string, int64](source).EndInclusive(height).Descending())
 	if err != nil {
@@ -103,18 +114,23 @@ func (k *Keeper) checkpoint(ctx sdk.Context, source string, height int64) (types
 }
 
 // coverage tells how far a source answers for a network after a block. A past
-// height is judged by the source's current configuration.
+// height is judged by the source's current configuration and without its time,
+// which is not known.
 func (k *Keeper) coverage(ctx sdk.Context, s types.Source, network string, height int64) (types.Coverage, error) {
 	if !s.Covers(network) {
 		return types.Coverage_COVERAGE_UNSUPPORTED, nil
+	}
+	now := int64(0)
+	if height == ctx.BlockHeight() {
+		now = ctx.BlockTime().Unix()
 	}
 	c, err := k.checkpoint(ctx, s.Id, height)
 	switch {
 	case err != nil:
 		return types.Coverage_COVERAGE_UNSPECIFIED, err
-	case c.Version != s.Version || !s.ActiveAt(height):
+	case c.Version != s.Version || c.Updating || !s.ActiveAt(height):
 		return types.Coverage_COVERAGE_PARTIAL, nil
-	case !c.FreshAt(height, s.StaleAfterBlocks):
+	case !c.FreshAt(s, height, now):
 		return types.Coverage_COVERAGE_STALE, nil
 	}
 	return types.Coverage_COVERAGE_COMPLETE, nil

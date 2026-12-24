@@ -39,6 +39,10 @@ message CommittedExtensions {
   int64 height = 2;
   // votes has one entry for each vote of the last commit, in its order.
   repeated CommittedExtension votes = 3 [(gogoproto.nullable) = false];
+  // payloads is what the proposer itself brings, in ascending order of slot.
+  // Each must be something that validators agreed on before, so every node can
+  // check it against the state.
+  repeated SlotData payloads = 4 [(gogoproto.nullable) = false];
 }
 
 // CommittedExtension is one validator's extension. Both fields are empty when
@@ -70,6 +74,8 @@ message Tally {
   // bytes is the size of the injected transaction.
   uint32 bytes = 9;
   repeated SlotTally slots = 10 [(gogoproto.nullable) = false];
+  // payload_bytes is the part of bytes that the proposer brought itself.
+  uint32 payload_bytes = 11;
 }
 
 // SlotTally describes one module's part of a tally.
@@ -79,7 +85,8 @@ message SlotTally {
   // validators and power count those with data for this slot.
   uint32 validators = 3;
   int64 power = 4;
-  // failed means that the module returned an error and its writes were dropped.
+  // failed means that the module returned an error for the extensions or for
+  // the proposer's payload, and its writes were dropped.
   bool failed = 5;
 }
 
@@ -91,4 +98,7 @@ message Status {
   uint64 absent_blocks = 2;
   int64 last_absent_height = 3;
   bytes last_absent_proposer = 4;
+  // last_block_time is the time of the last block that could carry extensions,
+  // in Unix seconds. Validators signed the next ones by it.
+  int64 last_block_time = 5;
 }

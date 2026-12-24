@@ -49,7 +49,7 @@ func (g GenesisState) Validate() error {
 		switch {
 		case last == nil && !m.Listed:
 			return invalid("record %s of source %s was removed before it was added", m.Record, m.Source)
-		case last != nil && (m.AppliedHeight <= last.AppliedHeight || !Newer(m.Version, m.Publication, last.Version, last.Publication)):
+		case last != nil && (m.AppliedHeight <= last.AppliedHeight || ComparePublications(m.Version, m.Publication, last.Version, last.Publication) <= 0):
 			return invalid("record %s of source %s has changes out of order", m.Record, m.Source)
 		case last != nil && last.Listed == m.Listed && last.Category == m.Category:
 			return invalid("record %s of source %s has a change that changes nothing", m.Record, m.Source)
@@ -71,19 +71,40 @@ func (g GenesisState) Validate() error {
 	if len(seen) != len(counted) {
 		return invalid("a source with memberships has no index")
 	}
+	current := map[string]Checkpoint{}
 	for i, c := range g.Checkpoints {
 		s, ok := sources[c.Source]
-		if !ok || c.Version == 0 || c.Version > s.Version || c.Publication == 0 || len(c.Evidence) != sha256.Size || c.Index > counted[c.Source].Index {
+		if !ok || c.Version == 0 || c.Version > s.Version || c.Publication == 0 || c.ConfirmedAt <= 0 || len(c.Evidence) != sha256.Size || c.Index > counted[c.Source].Index {
 			return invalid("the checkpoint of source %.80q at %d does not fit its source", c.Source, c.AppliedHeight)
 		}
 		if err := validateVote(c.SignedHeight, c.AppliedHeight, c.Power, c.TotalPower); err != nil {
 			return err
 		}
+		if !c.Updating && c.AppliedHeight != c.SignedHeight+1 {
+			return invalid("the checkpoint of source %s signed at %d was applied at %d", c.Source, c.SignedHeight, c.AppliedHeight)
+		}
 		if i > 0 {
 			if last := g.Checkpoints[i-1]; c.Source < last.Source ||
-				c.Source == last.Source && (c.AppliedHeight <= last.AppliedHeight || c.Publication < last.Publication || c.Index < last.Index) {
+				c.Source == last.Source && (c.AppliedHeight <= last.AppliedHeight || ComparePublications(c.Version, c.Publication, last.Version, last.Publication) < 0 || c.Index < last.Index) {
 				return invalid("the checkpoint of source %s at %d is repeated or out of order", c.Source, c.AppliedHeight)
 			}
+		}
+		current[c.Source] = c
+	}
+	for i, l := range g.Loads {
+		if err := l.validate(sources); err != nil {
+			return err
+		}
+		if i > 0 && l.Source <= g.Loads[i-1].Source {
+			return invalid("the load of source %s is repeated or out of order", l.Source)
+		}
+		if c, ok := current[l.Source]; ok && !c.Updating {
+			return invalid("source %s cannot be complete while a batch is loading", l.Source)
+		}
+	}
+	for _, s := range g.Sources {
+		if c, ok := current[s.Id]; ok && !c.Updating && c.Index != counted[s.Id].Index {
+			return invalid("source %s has changes that its last checkpoint does not cover", s.Id)
 		}
 	}
 	return nil
@@ -117,7 +138,7 @@ func (m Membership) validate(sources map[string]Source) error {
 }
 
 func validateVote(signed, applied, power, total int64) error {
-	if signed <= 0 || applied != signed+1 || power <= 0 || power > total {
+	if signed <= 0 || applied <= signed || power <= 0 || power > total {
 		return invalid("heights %d and %d or powers %d and %d are inconsistent", signed, applied, power, total)
 	}
 	return nil
