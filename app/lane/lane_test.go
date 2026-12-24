@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"slices"
 	"testing"
 	"time"
 
@@ -42,6 +43,8 @@ type world struct {
 	wait  time.Duration
 	// refuse makes the application refuse a transaction.
 	refuse bool
+	// broken makes the state unreadable.
+	broken bool
 	seen   *abci.RequestPrepareProposal
 }
 
@@ -51,12 +54,19 @@ func newWorld(t *testing.T, places, size int64) *world {
 		WithConsensusParams(cmtproto.ConsensusParams{Block: &cmtproto.BlockParams{MaxBytes: 1 << 20, MaxGas: maxGas}})
 	w.lane = lane.New(lane.Options{
 		Decode: w.enc.TxConfig.TxDecoder(), Ante: w.ante, Handler: func(sdk.Msg) baseapp.MsgServiceHandler { return w.run }, Sequence: w.sequence,
+		Value: func(_ sdk.Context, m sdk.Msg, _ *sdk.Result) (sdk.Coin, error) {
+			sale := m.(*perps.MsgLiquidate)
+			return sdk.NewInt64Coin(sale.Market, int64(sale.Lots)), nil
+		},
 		Markets: func(sdk.Context) bool { return w.markets }, Places: places, Bytes: size,
 	})
 	return w
 }
 
 func (w *world) sequence(ctx sdk.Context, a sdk.AccAddress) uint64 {
+	if w.broken {
+		panic("no such version")
+	}
 	if b := ctx.KVStore(w.key).Get(a); b != nil {
 		return sdk.BigEndianToUint64(b)
 	}
@@ -108,6 +118,7 @@ type option struct {
 	gas      uint64
 	memo     int
 	noKey    bool
+	timeout  uint64
 }
 
 func (w *world) tx(sender string, o option, msgs ...func(from string) sdk.Msg) []byte {
@@ -123,6 +134,7 @@ func (w *world) tx(sender string, o option, msgs ...func(from string) sdk.Msg) [
 		o.gas = 400_000
 	}
 	b.SetGasLimit(o.gas)
+	b.SetTimeoutHeight(o.timeout)
 	b.SetFeeAmount(sdk.NewCoins(sdk.NewInt64Coin("uluna", o.fee)))
 	b.SetMemo(string(bytes.Repeat([]byte("m"), o.memo)))
 	signature := signing.SignatureV2{PubKey: key, Sequence: o.sequence, Data: &signing.SingleSignatureData{SignMode: signing.SignMode_SIGN_MODE_DIRECT, Signature: []byte("s")}}
@@ -135,9 +147,11 @@ func (w *world) tx(sender string, o option, msgs ...func(from string) sdk.Msg) [
 	return out
 }
 
-func sell(trader string) func(string) sdk.Msg {
+func sell(trader string) func(string) sdk.Msg { return sale(trader, "usd", 1) }
+
+func sale(trader, coin string, value uint64) func(string) sdk.Msg {
 	return func(from string) sdk.Msg {
-		return &perps.MsgLiquidate{Liquidator: from, OperationId: "1", Market: "m", Trader: trader, OrderId: "o", Lots: 1, Price: 1}
+		return &perps.MsgLiquidate{Liquidator: from, OperationId: "1", Market: coin, Trader: trader, OrderId: "o", Lots: value, Price: 1}
 	}
 }
 
@@ -209,11 +223,6 @@ func TestOthersAreLeftAsTheyAre(t *testing.T) {
 	w.enter(w.tx("mixed", option{}, sell("a"), send), w.tx("long", option{memo: lane.MaxTxBytes}, sell("a")))
 	same()
 	require.Zero(t, w.tried)
-	for i, trader := range []string{"good", "panic", "greedy", "again"} {
-		w.enter(w.tx(trader, option{}, sell(trader)))
-		same()
-		require.Greater(t, w.tried, i)
-	}
 	good := w.tx("keeper", option{}, sell("a"))
 	w.enter(good)
 	w.markets = false
@@ -224,12 +233,62 @@ func TestOthersAreLeftAsTheyAre(t *testing.T) {
 	require.Equal(t, [][]byte{good, flood}, w.propose(flood))
 }
 
+// Whatever goes wrong, the block is as it would be without a lane.
+func TestErrorsLeaveTheUsualProposal(t *testing.T) {
+	w := newWorld(t, 0, 0)
+	w.failing("a")
+	flood, good := w.tx("eve", option{}, send), w.tx("keeper", option{}, sell("a"))
+	w.enter(good)
+	req := &abci.RequestPrepareProposal{Txs: [][]byte{flood}, MaxTxBytes: 1 << 20}
+	for _, fail := range []func(){func() { panic("no room") }, func() {}} {
+		calls := 0
+		res, err := w.lane.PrepareProposalHandler(func(_ sdk.Context, got *abci.RequestPrepareProposal) (*abci.ResponsePrepareProposal, error) {
+			if calls++; got != req {
+				fail()
+				return nil, errors.New("no room")
+			}
+			return &abci.ResponsePrepareProposal{Txs: got.Txs}, nil
+		})(w.ctx, req)
+		require.NoError(t, err)
+		require.Equal(t, 2, calls)
+		require.Equal(t, req.Txs, res.Txs)
+	}
+	w.broken = true
+	require.Equal(t, [][]byte{flood}, w.propose(flood))
+	w.lane = lane.New(lane.Options{Places: 1, Bytes: 1, Decode: w.enc.TxConfig.TxDecoder(), Markets: func(sdk.Context) bool { panic("no state") }})
+	require.False(t, w.check(abci.CheckTxType_New, good))
+}
+
+// What sells nothing goes into the block too, because it has used a try.
+func TestATryIsPaid(t *testing.T) {
+	w := newWorld(t, 0, 0)
+	w.failing("a")
+	var bad [][]byte
+	for i, trader := range []string{"good", "panic", "greedy", "again"} {
+		bad = append(bad, w.tx(trader, option{fee: int64(9 - i)}, sell(trader)))
+	}
+	good := w.tx("keeper", option{fee: 1}, sell("a"))
+	w.enter(append(bad, good)...)
+	require.Equal(t, append(bad, good), w.propose())
+
+	// One payer gets a few tries, and a height that is over none.
+	w = newWorld(t, 0, 0)
+	w.failing("a")
+	var sent [][]byte
+	for i := range 2 * lane.MaxFailures {
+		sent = append(sent, w.tx("eve", option{sequence: uint64(i), fee: 9}, sell("good")))
+	}
+	w.ctx = w.ctx.WithBlockHeight(5)
+	w.enter(append(sent, good, w.tx("late", option{fee: 9, timeout: 4}, sell("good")))...)
+	require.Equal(t, append(sent[:lane.MaxFailures:lane.MaxFailures], good), w.propose())
+}
+
 func TestOnePositionIsSoldOnce(t *testing.T) {
 	w := newWorld(t, 0, 0)
 	w.failing("a")
 	first, second := w.tx("one", option{fee: 2}, sell("a")), w.tx("two", option{fee: 1}, sell("a"))
 	w.enter(second, first)
-	require.Equal(t, [][]byte{first}, w.propose())
+	require.Equal(t, [][]byte{first, second}, w.propose(), "the second one pays for its try")
 }
 
 func TestSequenceOfASender(t *testing.T) {
@@ -280,43 +339,81 @@ func TestTheShareHolds(t *testing.T) {
 	require.NoError(t, err)
 }
 
-func TestTheTriesAreBounded(t *testing.T) {
+// When more works than fits, the largest stay, whatever they bid, and the
+// coins take turns.
+func TestTheLargestStay(t *testing.T) {
 	w := newWorld(t, 0, 0)
-	w.failing("a")
-	for i := range 2 * lane.MaxWaiting {
+	fits := maxGas / lane.Share / 1_000_000
+	enter := func(coin string, count int, fee int64, value func(int) uint64) (txs [][]byte) {
+		for i := range count {
+			name := fmt.Sprint(coin, i)
+			w.failing(name)
+			txs = append(txs, w.tx(name, option{fee: fee, gas: 1_000_000}, sale(name, coin, value(i))))
+		}
+		w.enter(txs...)
+		return txs
+	}
+	enter("usd", 2*fits, 100, func(int) uint64 { return 1 })
+	large := enter("eur", 2, 1, func(i int) uint64 { return uint64(i + 1) })
+	w.failing("first", "whale")
+	before := w.tx("whale", option{fee: 1, gas: 1_000_000}, sale("first", "usd", 1))
+	whale := w.tx("whale", option{fee: 1, sequence: 1, gas: 1_000_000}, sale("whale", "usd", 1_000))
+	w.enter(before, whale)
+	got := w.propose()
+	require.Len(t, got, fits)
+	require.Subset(t, got, append(large, before, whale), "what the sender of a large one sent before it comes along")
+	require.Equal(t, [][]byte{before, whale}, got[len(got)-2:])
+}
+
+// Whoever keeps a liquidation out pays the price that it offers for a whole
+// block.
+func TestStuffingCostsABlock(t *testing.T) {
+	const keeperFee, keeperGas = 6_000, 400_000
+	price := func(gas int) int64 { return keeperFee*int64(max(gas, maxGas/lane.MaxTries))/keeperGas + 1 }
+	for _, gas := range []int{50_000, 1_000_000, maxGas / lane.Share} {
+		w := newWorld(t, 0, 0)
+		w.failing("a")
+		keeper := w.tx("keeper", option{fee: keeperFee, gas: keeperGas}, sell("a"))
+		w.enter(keeper)
+		paid, sent := int64(0), 0
+		for ; slices.ContainsFunc(w.propose(), func(tx []byte) bool { return bytes.Equal(tx, keeper) }); sent++ {
+			require.Less(t, sent, 2*lane.MaxTries)
+			w.enter(w.tx(fmt.Sprint("eve", sent), option{fee: price(gas), gas: uint64(gas)}, sell("good")))
+			paid += price(gas)
+		}
+		require.Len(t, w.propose(), sent, "all of them are in the block")
+		require.LessOrEqual(t, w.tried, lane.MaxTries*(sent+2)*2)
+		t.Logf("%d transactions of %d gas pay %d", sent, gas, paid)
+		// The last one can take only what the others left.
+		require.GreaterOrEqual(t, paid, int64(keeperFee)*(maxGas-keeperGas)/keeperGas)
+	}
+}
+
+func TestTheTimeIsBounded(t *testing.T) {
+	w := newWorld(t, 0, 0)
+	w.wait = lane.MaxTime / 4
+	for i := range lane.MaxTries {
 		w.enter(w.tx(fmt.Sprint("eve", i), option{fee: 10, gas: 100_000}, sell("good")))
 	}
-	keeper := w.tx("keeper", option{fee: 9, gas: 100_000}, sell("a"))
-	w.enter(keeper)
-	require.Empty(t, w.propose())
-	require.LessOrEqual(t, w.tried, lane.MaxTries)
-
-	// Little gas at the same price does not come first, and a keeper who pays
-	// more does, also when the lane is full.
-	better := w.tx("keeper", option{fee: 21, gas: 2 * lane.TryGas}, sell("a"))
-	w.enter(better)
-	require.Equal(t, [][]byte{better}, w.propose())
-
-	// What has failed is behind what has not been tried.
-	w = newWorld(t, 0, 0)
-	w.failing("a")
-	for i := range lane.MaxTries {
-		w.enter(w.tx(fmt.Sprint("eve", i), option{fee: 20}, sell("good")))
-	}
-	w.enter(keeper)
-	w.wait = lane.MaxTime / 4
 	began := time.Now()
-	require.Empty(t, w.propose())
+	require.NotEmpty(t, w.propose())
 	require.LessOrEqual(t, w.tried, 4)
 	require.Less(t, time.Since(began), 4*lane.MaxTime)
-	w.wait = 0
-	var got [][]byte
-	for range 3 {
-		if got = w.propose(); len(got) > 0 {
-			break
+}
+
+// Liquidations that wait for something else of their sender take nothing from
+// others, however many there are and whatever they bid.
+func TestWaitingTakesNoRoom(t *testing.T) {
+	w := newWorld(t, 1000, 1<<30)
+	w.failing("a")
+	for i := range 2 {
+		for j := range lane.MaxWaiting {
+			w.enter(w.tx(fmt.Sprint("eve", i), option{sequence: uint64(j) + 1, fee: 1 << 40}, sell("good")))
 		}
 	}
-	require.Equal(t, [][]byte{keeper}, got)
+	keeper := w.tx("keeper", option{fee: 1}, sell("a"))
+	w.enter(keeper)
+	require.Equal(t, [][]byte{keeper}, w.propose())
 }
 
 func TestLastPlacesAreForLiquidations(t *testing.T) {

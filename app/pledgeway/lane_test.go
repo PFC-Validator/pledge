@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math/rand"
 	"net"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -87,13 +88,17 @@ func (w *laneWorld) do(msg sdk.Msg, res proto.Message) {
 	}
 }
 
-// quote stores a price as the validators' votes would.
+// laneQuote stores a price as the validators' votes would.
+func laneQuote(ctx sdk.Context, app *terra_app.TerraApp, value int64) error {
+	return app.Keepers.PriceOracleKeeper.Prices.Set(ctx, collections.Join("gold-usd", ctx.BlockHeight()), priceoracle.Price{
+		Feed: "gold-usd", Version: 1, Value: sdkmath.NewInt(value), Decimals: 3, Base: "gold", Quote: "USD",
+		SignedHeight: ctx.BlockHeight() - 1, AppliedHeight: ctx.BlockHeight(), ObservedAt: ctx.BlockTime().Unix(), Power: 3, TotalPower: 3,
+	})
+}
+
 func (w *laneWorld) quote(value int64) {
 	w.t.Helper()
-	require.NoError(w.t, w.App.Keepers.PriceOracleKeeper.Prices.Set(w.Ctx, collections.Join("gold-usd", w.Height()), priceoracle.Price{
-		Feed: "gold-usd", Version: 1, Value: sdkmath.NewInt(value), Decimals: 3, Base: "gold", Quote: "USD",
-		SignedHeight: w.Height() - 1, AppliedHeight: w.Height(), ObservedAt: w.Unix(), Power: 3, TotalPower: 3,
-	}))
+	require.NoError(w.t, laneQuote(w.Ctx, w.App, value))
 }
 
 // order signs and submits an order and returns its ID.
@@ -131,7 +136,7 @@ func newLaneWorld(t *testing.T) (w *laneWorld, order string) {
 	}
 	w.do(&priceoracle.MsgSetFeed{Authority: w.Gov(), Feed: priceoracle.Feed{
 		Id: "gold-usd", Version: 1, Base: "gold", Quote: "USD", Decimals: 3, MinValue: sdkmath.OneInt(), MaxValue: sdkmath.NewInt(1_000_000_000),
-		MaxAgeSeconds: 3_600, MaxAheadSeconds: 5, StaleAfterBlocks: 10_000, StaleAfterSeconds: 86_400, ActivationHeight: w.Height() + 1, Source: "fixture",
+		MaxAgeSeconds: 3_600, MaxAheadSeconds: 5, StaleAfterBlocks: 20, StaleAfterSeconds: 86_400, ActivationHeight: w.Height() + 1, Source: "fixture",
 	}}, nil)
 	w.do(&marketdata.MsgSetSource{Authority: w.Gov(), Source: marketdata.Source{
 		Id: "gold-usd", Base: asset(laneMetal), Quote: asset(Denom), Decimals: 3, MaxAgeSeconds: 80_000, MinValue: sdkmath.ZeroInt(), MaxValue: sdkmath.ZeroInt(),
@@ -177,12 +182,16 @@ func newLaneWorld(t *testing.T) (w *laneWorld, order string) {
 }
 
 func (w *laneWorld) tx(name string, sequence uint64, msg sdk.Msg) []byte {
+	return w.bid(name, sequence, laneGas*15/1000, msg)
+}
+
+func (w *laneWorld) bid(name string, sequence uint64, fee int64, msg sdk.Msg) []byte {
 	w.t.Helper()
 	a := w.actor(name)
 	account := w.App.Keepers.AccountKeeper.GetAccount(w.Ctx, a.Acc())
 	require.NotNil(w.t, account)
 	tx, err := simtestutil.GenSignedMockTx(rand.New(rand.NewSource(1)), w.EncodingConfig.TxConfig, []sdk.Msg{msg},
-		sdk.NewCoins(sdk.NewInt64Coin(config.BondDenom, laneGas*15/1000)), laneGas, ChainID, []uint64{account.GetAccountNumber()}, []uint64{sequence}, a.Priv)
+		sdk.NewCoins(sdk.NewInt64Coin(config.BondDenom, fee)), laneGas, ChainID, []uint64{account.GetAccountNumber()}, []uint64{sequence}, a.Priv)
 	require.NoError(w.t, err)
 	raw, err := w.EncodingConfig.TxConfig.TxEncoder()(tx)
 	require.NoError(w.t, err)
@@ -197,9 +206,8 @@ func (w *laneWorld) send(name string) sdk.Msg {
 	return banktypes.NewMsgSend(w.actor(name).Acc(), w.actor("eve").Acc(), sdk.NewCoins(sdk.NewInt64Coin(config.BondDenom, 1)))
 }
 
-// A proposal of the whole application starts with the liquidation that works.
-// The one of a good position and the second one of the same position stay where
-// they are.
+// A proposal of the whole application starts with the liquidations. The one of a
+// good position and the second one of the same position pay for their tries.
 func TestLiquidationsGoFirstInAProposal(t *testing.T) {
 	w, order := newLaneWorld(t)
 	w.importInto(w.Export())
@@ -217,11 +225,11 @@ func TestLiquidationsGoFirstInAProposal(t *testing.T) {
 		require.NoError(t, err)
 		return res.Txs
 	}
-	require.Equal(t, [][]byte{sale, bad}, propose(bad), "CometBFT does not hand over what is behind a full block")
+	require.Equal(t, [][]byte{bad, sale, copied}, propose(bad), "CometBFT does not hand over what is behind a full block")
 	began := time.Now()
 	proposal := propose(txs...)
 	t.Logf("a proposal that tries three liquidations takes %s", time.Since(began))
-	require.Equal(t, [][]byte{sale, bad, last, copied, after}, proposal)
+	require.Equal(t, [][]byte{bad, sale, copied, last, after}, proposal)
 	res, err := w.App.ProcessProposal(&abci.RequestProcessProposal{Height: height, Time: now, Txs: proposal})
 	require.NoError(t, err)
 	require.Equal(t, abci.ResponseProcessProposal_ACCEPT, res.Status)
@@ -229,7 +237,7 @@ func TestLiquidationsGoFirstInAProposal(t *testing.T) {
 	for _, r := range w.block(height, now, proposal...) {
 		codes = append(codes, r.IsOK())
 	}
-	require.Equal(t, []bool{true, false, true, false, true}, codes)
+	require.Equal(t, []bool{false, true, false, true, true}, codes)
 	_, err = w.App.Keepers.PerpetualsKeeper.Liquidations.Get(w.Ctx, collections.Join(laneMarket, uint64(1)))
 	require.NoError(t, err)
 	height++
@@ -325,6 +333,15 @@ func TestALiquidationPassesAFlood(t *testing.T) {
 				name := fmt.Sprint("flood", i)
 				flood = append(flood, w.tx(name, 0, w.send(name)))
 			}
+			// Eve bids for the lane what eve will not have when it is due: a
+			// transfer of all of it waits in front.
+			const bids = 60
+			away := banktypes.NewMsgSend(w.actor("eve").Acc(), w.actor("bob").Acc(), sdk.NewCoins(sdk.NewInt64Coin(config.BondDenom, 1_000_000_000-laneGas*15/1000)))
+			unpaid := [][]byte{w.tx("eve", 0, away)}
+			for i := range bids {
+				unpaid = append(unpaid, w.bid("eve", uint64(i)+1, 10_000_000, w.sale("eve", "carol", order)))
+			}
+			flood = slices.Insert(flood, places/2, unpaid...)
 			sale := w.tx("keeper", 0, w.sale("keeper", "alice", order))
 			w.NextBlock(1)
 
@@ -425,9 +442,17 @@ func laneNodes(t *testing.T, w *laneWorld, genesis *tmtypes.GenesisDoc, keys []c
 	for i, c := range configs {
 		c.P2P.PersistentPeers = strings.Join(append(append([]string{}, peers[:i]...), peers[i+1:]...), ",")
 		n := &laneNode{shift: w.Ctx.BlockTime().Add(5 * time.Second).Sub(genesis.GenesisTime), plain: plain}
-		n.TerraApp = terra_app.NewTerraApp(log.NewNopLogger(), dbm.NewMemDB(), nil, true, map[int64]bool{}, t.TempDir(), 0, w.EncodingConfig,
+		n.TerraApp = terra_app.NewTerraApp(log.NewNopLogger(), dbm.NewMemDB(), nil, false, map[int64]bool{}, t.TempDir(), 0, w.EncodingConfig,
 			simtestutil.AppOptionsMap{"mempool.recheck": c.Mempool.Recheck, "mempool.size": c.Mempool.Size, "mempool.max_txs_bytes": c.Mempool.MaxTxsBytes},
 			wasmtypes.DefaultNodeConfig(), baseapp.SetChainID(ChainID))
+		// Every block has a new price.
+		n.SetBeginBlocker(func(ctx sdk.Context) (sdk.BeginBlock, error) {
+			if err := laneQuote(ctx, n.TerraApp, 91_000); err != nil {
+				return sdk.BeginBlock{}, err
+			}
+			return n.TerraApp.BeginBlocker(ctx)
+		})
+		require.NoError(t, n.LoadLatestVersion())
 		key := privval.NewFilePV(keys[i], c.PrivValidatorKeyFile(), c.PrivValidatorStateFile())
 		key.Save()
 		var err error

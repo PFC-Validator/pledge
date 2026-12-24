@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 
 	"cosmossdk.io/collections"
 	abcitypes "github.com/cometbft/cometbft/abci/types"
@@ -10,6 +11,8 @@ import (
 	"github.com/spf13/cast"
 
 	"github.com/terra-money/core/v2/app/lane"
+	marketrisktypes "github.com/terra-money/core/v2/x/marketrisk/types"
+	perpetualstypes "github.com/terra-money/core/v2/x/perpetuals/types"
 )
 
 func newLane(app *TerraApp, decode sdk.TxDecoder, ante sdk.AnteHandler, appOpts servertypes.AppOptions) *lane.Lane {
@@ -22,6 +25,7 @@ func newLane(app *TerraApp, decode sdk.TxDecoder, ante sdk.AnteHandler, appOpts 
 			}
 			return sequence
 		},
+		Value: app.closed,
 		Markets: func(ctx sdk.Context) bool {
 			return some(ctx, app.Keepers.PerpetualsKeeper.Markets) || some(ctx, app.Keepers.MarketRiskKeeper.Markets)
 		},
@@ -33,6 +37,27 @@ func newLane(app *TerraApp, decode sdk.TxDecoder, ante sdk.AnteHandler, appOpts 
 		options.Bytes = cast.ToInt64(appOpts.Get("mempool.max_txs_bytes"))
 	}
 	return lane.New(options)
+}
+
+// closed is what a liquidation took over, in the coin of its market.
+func (app *TerraApp) closed(ctx sdk.Context, msg sdk.Msg, result *sdk.Result) (sdk.Coin, error) {
+	switch msg := msg.(type) {
+	case *perpetualstypes.MsgLiquidate:
+		var res perpetualstypes.MsgLiquidateResponse
+		if err := res.Unmarshal(result.MsgResponses[0].Value); err != nil {
+			return sdk.Coin{}, err
+		}
+		m, err := app.Keepers.PerpetualsKeeper.Markets.Get(ctx, msg.Market)
+		return sdk.Coin{Denom: m.Terms.QuoteDenom, Amount: m.Terms.Value(res.Liquidation.Lots, res.Liquidation.Price)}, err
+	case *marketrisktypes.MsgLiquidate:
+		var res marketrisktypes.MsgLiquidateResponse
+		if err := res.Unmarshal(result.MsgResponses[0].Value); err != nil {
+			return sdk.Coin{}, err
+		}
+		m, err := app.Keepers.MarketRiskKeeper.Markets.Get(ctx, msg.Market)
+		return sdk.Coin{Denom: m.Terms.DebtDenom, Amount: res.Repaid.Add(res.Deficit)}, err
+	}
+	return sdk.Coin{}, fmt.Errorf("%T is not a liquidation", msg)
 }
 
 func some[V any](ctx context.Context, m collections.Map[string, V]) bool {
