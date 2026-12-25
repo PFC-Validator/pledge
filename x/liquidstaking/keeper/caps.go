@@ -4,10 +4,12 @@ import (
 	"bytes"
 	"context"
 	"math/big"
+	"slices"
 	"sort"
 
 	"cosmossdk.io/math"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	"github.com/terra-money/core/v2/x/liquidstaking/types"
 )
@@ -250,6 +252,20 @@ type plan struct {
 	eligible []weighted
 	gates    gates
 	limits   limits
+	revision types.PolicyRevision
+}
+
+// scoredMovementBps is the most stake that scores move in an epoch, as a share
+// of the module's delegations. Moved stake is owed for its old validator's faults for
+// a while, and the reserve for that would hold up withdrawals if scores that
+// swing could move everything at once.
+const scoredMovementBps = 1_000
+
+// paced says that only the scores move stake away from a source. One that may
+// not have stake at all is left as fast as the parameters allow.
+func (p plan) paced(source stakingtypes.Validator) bool {
+	return p.revision.Scorecard != "" && !slices.Contains(p.revision.Excluded, source.OperatorAddress) &&
+		p.gates.refuse(source, p.gates.size) == ""
 }
 
 // readPlan rechecks eligibility and reads the ceilings from current state.
@@ -261,6 +277,11 @@ func (k *Keeper) readPlan(ctx context.Context, epoch types.EpochState, b backing
 	}
 	if p.eligible, err = k.eligibleWith(ctx, epoch, p.gates); err != nil {
 		return p, err
+	}
+	if epoch.ActiveRevision != 0 {
+		if p.revision, err = k.Revisions.Get(ctx, epoch.ActiveRevision); err != nil {
+			return p, err
+		}
 	}
 	p.limits, err = k.readLimits(ctx, p.gates, b)
 	return p, err

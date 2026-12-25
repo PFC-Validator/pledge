@@ -33,6 +33,7 @@ type Keeper struct {
 	pool      expected.CommunityPool
 	policy    expected.Policy
 	custody   expected.LiquidityCustody
+	scores    expected.Scores
 
 	Schema     collections.Schema
 	Params     collections.Item[types.Params]
@@ -49,14 +50,14 @@ var _ expected.IncentiveFunder = (*Keeper)(nil)
 
 // NewKeeper wires the keeper. custody names the accounts that may not stake.
 func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expected.Bank, pool expected.CommunityPool,
-	policy expected.Policy, custody expected.LiquidityCustody, authority string,
+	policy expected.Policy, custody expected.LiquidityCustody, scores expected.Scores, authority string,
 ) *Keeper {
 	sb := collections.NewSchemaBuilder(store)
 	pairs := collections.PairKeyCodec(collections.StringKey, collections.StringKey)
 	numbers := collections.PairKeyCodec(collections.StringKey, collections.Uint64Key)
 	triples := collections.TripleKeyCodec(collections.StringKey, collections.Uint64Key, collections.StringKey)
 	k := &Keeper{
-		authority: authority, bank: bank, pool: pool, policy: policy, custody: custody,
+		authority: authority, bank: bank, pool: pool, policy: policy, custody: custody, scores: scores,
 		Params:     collections.NewItem(sb, types.ParamsKey, "params", codec.CollValue[types.Params](cdc)),
 		Programs:   collections.NewMap(sb, types.ProgramsKey, "programs", collections.StringKey, codec.CollValue[types.Program](cdc)),
 		Gauges:     collections.NewMap(sb, types.GaugesKey, "gauges", numbers, codec.CollValue[types.Gauge](cdc)),

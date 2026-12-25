@@ -59,6 +59,11 @@ message Plan {
   repeated Weight weights = 3 [(gogoproto.nullable) = false];
   // idle_bps of the emissions stay in the budget.
   uint32 idle_bps = 4;
+  // scorecard is an x/scoring scorecard of pools. When it is set, each cutoff
+  // divides what is not idle by the scores that were published last before it,
+  // and every gauge stays within its min_bps and max_bps. The weights above
+  // are then used only while there are no scores. Their caps always count.
+  string scorecard = 5;
 }
 
 // Weight is a gauge's part of the emissions.
@@ -262,6 +267,9 @@ message EpochReceipt {
     (gogoproto.customtype) = "cosmossdk.io/math.Int",
     (gogoproto.nullable) = false
   ];
+  // score_period is the x/scoring period whose scores divided the emission. It
+  // is zero when the plan's own weights did.
+  uint64 score_period = 9;
 }
 
 // Params bound the module's storage and work.

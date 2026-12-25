@@ -5,6 +5,7 @@ import (
 
 	errorsmod "cosmossdk.io/errors"
 	"cosmossdk.io/math"
+	sdk "github.com/cosmos/cosmos-sdk/types"
 )
 
 // DefaultGenesis is an empty module: no supply, no policy and one open batch.
@@ -65,6 +66,15 @@ func (g GenesisState) Validate() error {
 	}
 	if g.Epoch.ActiveRevision != 0 && !versions[g.Epoch.ActiveRevision] {
 		return errorsmod.Wrapf(ErrInvalidRevision, "active revision %d is missing", g.Epoch.ActiveRevision)
+	}
+	if t := g.Epoch.LastScored; t != nil {
+		seen := make(map[string]bool, len(t.Weights))
+		for _, w := range t.Weights {
+			if _, err := sdk.ValAddressFromBech32(w.Validator); err != nil || w.Weight == 0 || t.Period > 0 && w.Weight > uint64(BasisPoints) || seen[w.Validator] {
+				return errorsmod.Wrapf(ErrInvalidRevision, "the last scored weight of %.80q is not valid", w.Validator)
+			}
+			seen[w.Validator] = true
+		}
 	}
 	batches := make(map[uint64]Batch, len(g.Batches))
 	open := 0

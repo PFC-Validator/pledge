@@ -82,6 +82,13 @@ message Config {
   // related names the venues in which the strategist has an interest. A plan
   // that uses one needs a disclosure and the owner's approval.
   repeated string related = 15;
+  // scorecard is an x/scoring scorecard of pools. When it is set, every epoch
+  // makes its own plan from the scores that were published last, within the
+  // bands above, and the strategist proposes none. There can be no related
+  // venues then. Without scores, positions stay as they are.
+  string scorecard = 16;
+  // score_idle_bps is the share of the value that such a plan leaves idle.
+  uint32 score_idle_bps = 17;
 }
 
 // Asset is a bank denom and its price.
@@ -121,6 +128,9 @@ message Plan {
   // needs the owner's approval.
   string disclosure = 6;
   bool approved = 7;
+  // score_period is the x/scoring period whose scores made the plan. It is
+  // zero for a plan that the strategist proposed.
+  uint64 score_period = 8;
 }
 
 // Target is a position's share of the value, in basis points.

@@ -87,7 +87,7 @@ block_gas = 100 * million
 gold_feed = "gold-usd"
 burnt = b"a dollar of the source chain".rjust(32, b"\0")
 trading = ["fees", "incentives", "liquidationqueue", "liquidity", "lpbook", "marketdata", "marketexecution", "marketprivacy", "marketrisk",
-           "operationalrisk", "perpetuals", "poolguard", "vaults"]
+           "operationalrisk", "perpetuals", "poolguard", "scoring", "vaults"]
 services = ["dispatch", "jobs", "marketapps", "routes", "ticker"]
 
 evidence = dict(passed=False, started=datetime.now(timezone.utc).isoformat(), chain_id=chain,
@@ -1206,6 +1206,82 @@ class Rehearsal:
         self.book("The harvest is shared", dollars={"simulated pool": "-0.1", "treasurer": "0.05", "treasury": "0.02", "reward budget": "0.03"})
         evidence["treasury"] = dict(epochs=[first, second], harvests=self.first.get("/pledge/alliancelp/v1/harvests", account=treasury)["harvests"])
 
+    def scores(self):
+        """The chain scores its validators and the treasury's pool. Governance
+        writes the criteria, a steward sets their weights within the ranges, and
+        the treasury follows the score instead of the strategist's plan."""
+        who, treasury, venue = self.addresses, "bourse/treasury", "bourse/lp"
+        steward, operator = who["strategist"], who["operator"]
+        until = str(self.first.height() + 100_000)
+
+        def criterion(metric, floor, target, weight, least, most):
+            return dict(metric=f"METRIC_{metric}", floor=str(floor), target=str(target), weight_bps=weight, min_weight_bps=least, max_weight_bps=most)
+
+        def published(card, period=None):
+            """The scores of a period, by default the first that begins from now on."""
+            state = self.first.get("/pledge/scoring/v1/status")["state"]
+            period = period or int(state["period"]) + 1
+            wait(f"the scores of period {period}", lambda: int(self.first.get("/pledge/scoring/v1/status")["state"]["period"]) > period)
+            answers = each(lambda v: v.get("/pledge/scoring/v1/scores", scorecard=card, period=period), self.validators)
+            check(f"{everyone} publish the same scores of {card}", all(a == answers[0] for a in answers))
+            return period, {s["subject"]: s for s in answers[0]["scores"]}
+        params = self.first.get("/pledge/scoring/v1/status")["params"] | dict(period_blocks="10", sample_blocks="1")
+        self.govern(("Score validators and pools", [
+            message("scoring.v1.MsgUpdateParams", authority=governance, params=params),
+            message("scoring.v1.MsgSetPools", authority=governance, pools=dict(
+                unit="USD", unit_exponent=6, pools=[dict(id=venue)], assets=[
+                    dict(denom=metal, exponent=6, base="GOLD", feed=gold_feed), dict(denom=dollar, exponent=6, base="USD", feed="")])),
+            message("scoring.v1.MsgSetScorecard", authority=governance, scorecard=dict(
+                id="validators", kind="KIND_VALIDATORS", lookback_periods=2, min_periods=1, neutral_bps=5000,
+                steward=steward, steward_until_height=until, notice_blocks="1", criteria=[
+                    criterion("SIGNING", 0, 1, 6000, 5000, 9000), criterion("COMMISSION", 1, 0, 4000, 1000, 5000)])),
+            message("scoring.v1.MsgSetScorecard", authority=governance, scorecard=dict(
+                id="pools", kind="KIND_POOLS", lookback_periods=1, min_periods=1, neutral_bps=0,
+                criteria=[criterion("DEPTH", 0, 10_000, 10_000, 0, 10_000)]))]))
+        _, found = published("validators")
+        operators = {v["operator_address"]: Decimal(v["commission"]["commission_rates"]["rate"])
+                     for v in self.first.get("/cosmos/staking/v1beta1/validators")["validators"] if v["status"] == "BOND_STATUS_BONDED"}
+        check("Every active validator is scored", set(found), set(operators))
+        check("The scores have the commission rates of the validators",
+              {o: Decimal(next(m["value"] for m in s["marks"] if m["metric"] == "METRIC_COMMISSION")) for o, s in found.items()}, operators)
+
+        def weigh(signer, signing):
+            return message("scoring.v1.MsgSetWeights", signer=who[signer], scorecard="validators", weights=[
+                dict(metric="METRIC_SIGNING", bps=signing), dict(metric="METRIC_COMMISSION", bps=10_000 - signing)])
+        self.refuse("Only the steward sets the weights", "swapper", "not authorized", weigh("swapper", 9000))
+        self.refuse("The steward cannot leave the ranges", "strategist", "METRIC_SIGNING", weigh("strategist", 9001))
+        self.send("The steward gives signatures more weight", "strategist", weigh("strategist", 9000))
+        _, after = published("validators")
+
+        def points(score, metric):
+            return next(int(m["bps"]) for m in score["marks"] if m["metric"] == f"METRIC_{metric}")
+        check("The new weights count", {o: int(s["score"]) for o, s in after.items()},
+              {o: (9000 * points(s, "SIGNING") + 1000 * points(s, "COMMISSION")) // 10_000 for o, s in after.items()})
+
+        # Half of the treasury is in the pool, as the strategist planned.
+        config = self.first.get("/pledge/liquidity/v1/mandate", id=treasury)["mandate"]["config"]
+        self.send("The owner lets the treasury follow the scores with 40% kept aside", "operator", message(
+            "liquidity.v1.MsgScheduleConfig", owner=operator, mandate=treasury, config=config | dict(scorecard="pools", score_idle_bps=4000)))
+        self.blocks(3)
+        # The limits of the mandate allow no money into a pool whose price is over
+        # 3% off. The trader's 700 dollars made it 14%, so it trades them back.
+        parties = ("treasury", "simulated pool", "treasurer", "reward budget", "swapper")
+        before = {(name, denom): self.balance(name, denom=denom) for name in parties for denom in (metal, dollar)}
+        self.send("The trader sells the pool its gold back", "swapper", message(
+            "alliancelp.v1.MsgSimulatedSwap", trader=who["swapper"], pool="gold", input=coin("6.563731", metal), min_output="1"))
+        third = self.tick_epoch(3)
+        plan = self.first.get("/pledge/liquidity/v1/mandate", id=treasury)["mandate"]["plan"]
+        check("The scores made the plan", plan["targets"], [dict(venue=venue, bps=6000)])
+        _, pool = published("pools", int(plan["score_period"]))
+        check("The pool had a score", int(pool[venue]["score"]) > 0)
+        self.book("The treasury has provided more", **{side: {
+            name: Decimal(self.balance(name, denom=denom) - amount) / million for (name, d), amount in before.items() if d == denom}
+            for side, denom in (("dollars", dollar), ("gold", metal))})
+        value = self.first.get("/pledge/liquidity/v1/valuation", mandate=treasury)
+        share = 10_000 * int(value["positions"][0]["value"]) // int(value["value"])
+        check("About 60% of the treasury is in the pool", 5900 <= share <= 6100)
+        evidence["scores"] = dict(validators=after, pools=pool, plan=plan, epoch=third, share_bps=share)
+
     def vault_visit(self):
         """An investor puts 200 in a vault and takes half of it out again."""
         who, vault = self.addresses, "bourse/vault"
@@ -1929,7 +2005,7 @@ class Rehearsal:
     def run(self):
         trades = [
             ("open the markets", self.open_markets), ("trade in a sealed round", self.sealed_round), ("trade through a gateway", self.gateway),
-            ("let the treasury provide and harvest", self.treasury), ("visit a vault", self.vault_visit),
+            ("let the treasury provide and harvest", self.treasury), ("move the treasury by score", self.scores), ("visit a vault", self.vault_visit),
             ("open, fund, liquidate and close a perpetual", self.perpetual), ("liquidate a loan", self.loan), ("trip a pool", self.pool_trip)]
         if options.services:
             trades = trades[:1]

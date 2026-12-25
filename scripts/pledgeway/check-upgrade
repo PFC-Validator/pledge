@@ -26,7 +26,7 @@ here = Path(__file__).resolve().parent
 modules = ["agents", "attestation", "collateral", "dispatch", "fees", "incentives", "intents", "jobs",
            "liquidationqueue", "liquidity", "listoracle", "lpbook", "marketapps", "marketdata", "marketexecution",
            "marketprivacy", "marketrisk", "obligations", "operationalrisk", "payments", "perpetuals", "policy",
-           "poolguard", "priceoracle", "randomness", "routes", "ticker", "topics", "vaults", "voteext"]
+           "poolguard", "priceoracle", "randomness", "routes", "scoring", "ticker", "topics", "vaults", "voteext"]
 governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
 treasury = "terra1jv65s3grqf6v6jl3dp4t6c9t9rk99cd8pm7utl"  # the community pool
 

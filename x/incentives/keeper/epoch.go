@@ -11,6 +11,7 @@ import (
 	lptypes "github.com/terra-money/core/v2/x/alliancelp/types"
 	"github.com/terra-money/core/v2/x/incentives/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 )
 
 // current returns a program after every cutoff that is due. Whatever changes a
@@ -90,16 +91,70 @@ func (k *Keeper) cutoff(ctx sdk.Context, p *types.Program, gauges []types.Gauge)
 	if p.Epoch > p.Epochs {
 		return nil
 	}
+	parts, period := k.weigh(ctx, *p, gauges, height)
 	for d, denom := range p.Denoms {
-		if err := k.reserve(ctx, *p, gauges, d, denom, height); err != nil {
+		if err := k.reserve(ctx, *p, gauges, parts, period, d, denom, height); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
+// weigh returns how a cutoff divides the emissions: a weight for every line of
+// the plan and the idle part after them. With a scorecard the weights follow
+// the scores that were published last at or before the cutoff, so it does not
+// matter when the cutoff is processed as long as x/scoring keeps them. If a
+// gauge was not scored, or none has a score, the plan's own weights are used.
+// The result includes the period of the scores.
+func (k *Keeper) weigh(ctx sdk.Context, p types.Program, gauges []types.Gauge, height int64) ([]uint32, uint64) {
+	if p.Plan == nil {
+		return nil, 0
+	}
+	// The idle part comes last, so that a tie goes to a gauge.
+	fixed := make([]uint32, len(p.Plan.Weights)+1)
+	for i, w := range p.Plan.Weights {
+		fixed[i] = w.Bps
+	}
+	fixed[len(p.Plan.Weights)] = p.Plan.IdleBps
+	if p.Plan.Scorecard == "" {
+		return fixed, 0
+	}
+	published, scores, err := k.scores.ScoresAt(ctx, p.Plan.Scorecard, height)
+	byDenom := make(map[string]uint32, len(scores))
+	for _, s := range scores {
+		if s.LpDenom != "" {
+			byDenom[s.LpDenom] = s.Score
+		}
+	}
+	if err == nil {
+		var denoms []string
+		for _, w := range p.Plan.Weights {
+			if g := gauges[w.Gauge-1]; !g.Retired {
+				denoms = append(denoms, g.LpDenom)
+			}
+		}
+		err = scoringtypes.Usable(byDenom, denoms)
+	}
+	if err != nil {
+		emit(ctx, types.EventScoresNotUsed, p.Id, "epoch", strconv.FormatUint(p.Epoch, 10), "scorecard", p.Plan.Scorecard, "reason", err.Error())
+		return fixed, 0
+	}
+	bands := make([]scoringtypes.Band, len(p.Plan.Weights))
+	for i, w := range p.Plan.Weights {
+		if g := gauges[w.Gauge-1]; !g.Retired {
+			bands[i] = scoringtypes.Band{Score: byDenom[g.LpDenom], Min: g.MinBps, Max: g.MaxBps}
+		}
+	}
+	idle := uint32(types.BasisPoints)
+	parts := scoringtypes.DivideBps(types.BasisPoints-p.Plan.IdleBps, bands)
+	for _, bps := range parts {
+		idle -= bps
+	}
+	return append(parts, idle), published.Period
+}
+
 // reserve sets aside an epoch's reward in one denom, out of what is free.
-func (k *Keeper) reserve(ctx sdk.Context, p types.Program, gauges []types.Gauge, d int, denom string, height int64) error {
+func (k *Keeper) reserve(ctx sdk.Context, p types.Program, gauges []types.Gauge, weights []uint32, period uint64, d int, denom string, height int64) error {
 	emission, reserved, shortfall := sdkmath.ZeroInt(), sdkmath.ZeroInt(), sdkmath.ZeroInt()
 	if p.Plan != nil {
 		emission = p.Plan.Emissions.AmountOf(denom)
@@ -111,12 +166,6 @@ func (k *Keeper) reserve(ctx sdk.Context, p types.Program, gauges []types.Gauge,
 				available = sdkmath.ZeroInt()
 			}
 			shortfall = emission.Sub(available)
-			weights := make([]uint32, len(p.Plan.Weights)+1)
-			for i, w := range p.Plan.Weights {
-				weights[i] = w.Bps
-			}
-			// The idle part comes last, so that a tie goes to a gauge.
-			weights[len(p.Plan.Weights)] = p.Plan.IdleBps
 			parts := lptypes.Apportion(available, weights)
 			for i, w := range p.Plan.Weights {
 				g := &gauges[w.Gauge-1]
@@ -134,10 +183,11 @@ func (k *Keeper) reserve(ctx sdk.Context, p types.Program, gauges []types.Gauge,
 		}
 	}
 	emit(ctx, types.EventEpochOpened, p.Id, "epoch", strconv.FormatUint(p.Epoch, 10), "height", strconv.FormatInt(height, 10),
-		"denom", denom, "emission", emission.String(), "reserved", reserved.String(), "shortfall", shortfall.String())
+		"denom", denom, "emission", emission.String(), "reserved", reserved.String(), "shortfall", shortfall.String(),
+		"score_period", strconv.FormatUint(period, 10))
 	return k.Receipts.Set(ctx, collections.Join3(p.Id, p.Epoch, denom), types.EpochReceipt{
 		Program: p.Id, Epoch: p.Epoch, Denom: denom, Height: height,
-		Emission: emission, Shortfall: shortfall, Reserved: reserved, Refunded: sdkmath.ZeroInt(),
+		Emission: emission, Shortfall: shortfall, Reserved: reserved, Refunded: sdkmath.ZeroInt(), ScorePeriod: period,
 	})
 }
 

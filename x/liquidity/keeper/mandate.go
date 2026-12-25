@@ -12,6 +12,7 @@ import (
 	lptypes "github.com/terra-money/core/v2/x/alliancelp/types"
 	"github.com/terra-money/core/v2/x/liquidity/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 )
 
 // CreateMandate opens an account in the book. Nothing can move before the
@@ -24,7 +25,7 @@ func (k *Keeper) CreateMandate(ctx sdk.Context, msg *types.MsgCreateMandate) (*t
 	if msg.DelayBlocks < params.MinDelayBlocks || msg.DelayBlocks > types.MaxBlocks {
 		return nil, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "delay_blocks must be %d to %d", params.MinDelayBlocks, types.MaxBlocks)
 	}
-	if err := k.checkConfig(ctx, params, msg.Config); err != nil {
+	if err := k.checkNew(ctx, params, msg.Config); err != nil {
 		return nil, err
 	}
 	m := types.Mandate{
@@ -84,6 +85,17 @@ func (k *Keeper) checkConfig(ctx sdk.Context, params types.Params, c types.Confi
 	return nil
 }
 
+// checkNew also requires the scorecard. One that is removed later stops the
+// scored moves and nothing else, so a mandate that names it stays valid.
+func (k *Keeper) checkNew(ctx sdk.Context, params types.Params, c types.Config) error {
+	if c.Scorecard != "" {
+		if err := k.scores.CheckScorecard(ctx, c.Scorecard, scoringtypes.Kind_KIND_POOLS); err != nil {
+			return err
+		}
+	}
+	return k.checkConfig(ctx, params, c)
+}
+
 // owned returns a mandate to its owner.
 func (k *Keeper) owned(ctx sdk.Context, id, signer string) (types.Mandate, error) {
 	m, err := k.GetMandate(ctx, id)
@@ -103,7 +115,7 @@ func (k *Keeper) ScheduleConfig(ctx sdk.Context, msg *types.MsgScheduleConfig) (
 	if err != nil {
 		return nil, err
 	}
-	if err := k.checkConfig(ctx, params, msg.Config); err != nil {
+	if err := k.checkNew(ctx, params, msg.Config); err != nil {
 		return nil, err
 	}
 	m.Pending = &types.PendingConfig{Config: msg.Config, EffectiveHeight: ctx.BlockHeight() + int64(m.DelayBlocks)}
@@ -203,6 +215,9 @@ func (k *Keeper) ProposePlan(ctx sdk.Context, msg *types.MsgProposePlan) (*types
 	}
 	if msg.Strategist != m.Config.Strategist {
 		return nil, unauthorized("%s is not the strategist of %s", msg.Strategist, m.Id)
+	}
+	if m.Config.Scorecard != "" {
+		return nil, state("the scores of %s make the plans of %s", m.Config.Scorecard, m.Id)
 	}
 	if msg.Blocks == 0 || msg.Blocks > m.Config.MaxPlanBlocks {
 		return nil, errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "a plan of %s lasts 1 to %d blocks", m.Id, m.Config.MaxPlanBlocks)

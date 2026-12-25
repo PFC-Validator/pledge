@@ -18,6 +18,7 @@ import (
 	"github.com/terra-money/core/v2/x/incentives/types"
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	"github.com/terra-money/core/v2/x/scoring/scoringtest"
 )
 
 const program = "acme/rewards"
@@ -43,20 +44,21 @@ func (custodies) IsCustody(_ sdk.Context, address string) (bool, error) {
 
 type fixture struct {
 	*testing.T
-	ctx   sdk.Context
-	keys  map[string]*storetypes.KVStoreKey
-	bank  *testutil.Bank
-	pool  *testutil.CommunityPool
-	k     *keeper.Keeper
-	msg   types.MsgServer
-	query types.QueryServer
-	ops   int
+	ctx    sdk.Context
+	keys   map[string]*storetypes.KVStoreKey
+	bank   *testutil.Bank
+	pool   *testutil.CommunityPool
+	scores *scoringtest.Scores
+	k      *keeper.Keeper
+	msg    types.MsgServer
+	query  types.QueryServer
+	ops    int
 }
 
 func bare(t *testing.T) *fixture {
 	t.Helper()
 	keys := storetypes.NewKVStoreKeys(types.StoreKey, "bank", policytypes.StoreKey)
-	f := &fixture{T: t, keys: keys}
+	f := &fixture{T: t, keys: keys, scores: scoringtest.New()}
 	f.ctx = sdktestutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(10).WithBlockTime(time.Unix(1_000, 0))
 	f.bank = testutil.NewBank(runtime.NewKVStoreService(keys["bank"]))
 	f.pool = &testutil.CommunityPool{Bank: f.bank}
@@ -65,7 +67,7 @@ func bare(t *testing.T) *fixture {
 	require.NoError(t, policy.InitGenesis(f.ctx, *policytypes.DefaultGenesis()))
 	_, err := policykeeper.NewMsgServerImpl(policy).CreateNamespace(f.ctx, &policytypes.MsgCreateNamespace{Owner: owner, Name: "acme"})
 	require.NoError(t, err)
-	f.k = keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[types.StoreKey]), f.bank, f.pool, policy, custodies{}, gov)
+	f.k = keeper.NewKeeper(cdc, runtime.NewKVStoreService(keys[types.StoreKey]), f.bank, f.pool, policy, custodies{}, f.scores, gov)
 	f.msg, f.query = keeper.NewMsgServerImpl(f.k), keeper.NewQueryServerImpl(f.k)
 	return f
 }

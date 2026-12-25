@@ -24,6 +24,7 @@ import (
 	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	oracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	"github.com/terra-money/core/v2/x/scoring/scoringtest"
 )
 
 const (
@@ -72,6 +73,7 @@ type fixture struct {
 	lp         lptypes.MsgServer
 	incentives *incentiveskeeper.Keeper
 	feeds      feeds
+	scores     *scoringtest.Scores
 	k          *keeper.Keeper
 	msg        types.MsgServer
 	query      types.QueryServer
@@ -81,7 +83,7 @@ type fixture struct {
 func bare(t *testing.T) *fixture {
 	t.Helper()
 	keys := storetypes.NewKVStoreKeys(types.StoreKey, lptypes.StoreKey, incentivestypes.StoreKey, "bank", policytypes.StoreKey)
-	f := &fixture{T: t, keys: keys, feeds: feeds{}}
+	f := &fixture{T: t, keys: keys, feeds: feeds{}, scores: scoringtest.New()}
 	f.ctx = sdktestutil.DefaultContextWithKeys(keys, nil, nil).WithBlockHeight(10).WithBlockTime(time.Unix(1_000, 0))
 	store := func(name string) *storetypes.KVStoreKey { return keys[name] }
 	cdc := codectestutil.CodecOptions{}.NewCodec()
@@ -90,9 +92,9 @@ func bare(t *testing.T) *fixture {
 	f.policy = policykeeper.NewKeeper(cdc, runtime.NewKVStoreService(store(policytypes.StoreKey)), gov)
 	f.book = lpkeeper.NewKeeper(cdc, runtime.NewKVStoreService(store(lptypes.StoreKey)), f.bank, f.pool, f.policy, &testutil.Risk{}, gov)
 	f.book.EnableSimulatedVenue(f.bank)
-	f.incentives = incentiveskeeper.NewKeeper(cdc, runtime.NewKVStoreService(store(incentivestypes.StoreKey)), f.bank, f.pool, f.policy, f.book, gov)
+	f.incentives = incentiveskeeper.NewKeeper(cdc, runtime.NewKVStoreService(store(incentivestypes.StoreKey)), f.bank, f.pool, f.policy, f.book, nil, gov)
 	f.book.SetIncentives(f.incentives)
-	f.k = keeper.NewKeeper(cdc, runtime.NewKVStoreService(store(types.StoreKey)), f.book, f.policy, f.feeds, gov)
+	f.k = keeper.NewKeeper(cdc, runtime.NewKVStoreService(store(types.StoreKey)), f.book, f.policy, f.feeds, f.scores, gov)
 	f.lp, f.msg, f.query = lpkeeper.NewMsgServerImpl(f.book), keeper.NewMsgServerImpl(f.k), keeper.NewQueryServerImpl(f.k)
 	require.NoError(t, f.policy.InitGenesis(f.ctx, *policytypes.DefaultGenesis()))
 	require.NoError(t, f.book.InitGenesis(f.ctx, *lptypes.DefaultGenesis()))

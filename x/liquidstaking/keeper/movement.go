@@ -434,6 +434,13 @@ func (k *Keeper) executeMove(
 		limit(allowance.Sub(out.Outgoing), "the source's movement budget")
 		limit(allowance.Sub(in.Incoming), "the destination's movement budget")
 	}
+	from, err := k.staking.GetValidator(ctx, src)
+	if err != nil {
+		return moved, false, "", err
+	}
+	if routing.paced(from) {
+		limit(before.floor.MulRaw(scoredMovementBps).QuoRaw(int64(types.BasisPoints)).Sub(state.Moved), "the part that scores move in an epoch")
+	}
 	if params.MaxEpochMovementBps < types.BasisPoints {
 		allowance := state.CutoffBonded.MulRaw(int64(params.MaxEpochMovementBps)).QuoRaw(int64(types.BasisPoints))
 		limit(allowance.Sub(state.Moved), "the epoch's movement budget")

@@ -25,6 +25,7 @@ type Keeper struct {
 	book      expected.LiquidityBook
 	policy    expected.Policy
 	prices    expected.PriceOracle
+	scores    expected.Scores
 
 	Schema   collections.Schema
 	Params   collections.Item[types.Params]
@@ -34,11 +35,11 @@ type Keeper struct {
 
 // NewKeeper wires the keeper.
 func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, book expected.LiquidityBook,
-	policy expected.Policy, prices expected.PriceOracle, authority string,
+	policy expected.Policy, prices expected.PriceOracle, scores expected.Scores, authority string,
 ) *Keeper {
 	sb := collections.NewSchemaBuilder(store)
 	k := &Keeper{
-		authority: authority, book: book, policy: policy, prices: prices,
+		authority: authority, book: book, policy: policy, prices: prices, scores: scores,
 		Params:   collections.NewItem(sb, types.ParamsKey, "params", codec.CollValue[types.Params](cdc)),
 		Mandates: collections.NewMap(sb, types.MandatesKey, "mandates", collections.StringKey, codec.CollValue[types.Mandate](cdc)),
 		Receipts: collections.NewMap(sb, types.ReceiptsKey, "receipts",

@@ -11,7 +11,7 @@ gogo=$(dir github.com/cosmos/gogoproto)
 includes=(-I proto -I "$sdk/proto" -I "$gogo" -I "$gogo/protobuf" -I "$(dir github.com/cosmos/cosmos-proto)/proto" -I "$gateway/third_party/googleapis")
 out=$(mktemp -d)
 trap 'rm -rf "$out"' EXIT
-for name in ${*:-common policy attestation intents collateral obligations topics agents voteext priceoracle listoracle operationalrisk payments jobs randomness routes dispatch vaults marketexecution liquidationqueue marketrisk poolguard ticker fees marketdata marketfeed ordergateway alliancelp liquidity incentives perpetuals marketprivacy marketapps}; do
+for name in ${*:-common policy attestation intents collateral obligations topics agents voteext priceoracle listoracle operationalrisk payments jobs randomness routes dispatch vaults marketexecution liquidationqueue marketrisk poolguard ticker fees marketdata marketfeed ordergateway alliancelp liquidity incentives perpetuals marketprivacy marketapps scoring}; do
   # shellcheck disable=SC2086
   ${PROTOC:-protoc} "${includes[@]}" \
     --gocosmos_out="plugins=grpc,Mgoogle/protobuf/any.proto=github.com/cosmos/cosmos-sdk/codec/types:$out" \

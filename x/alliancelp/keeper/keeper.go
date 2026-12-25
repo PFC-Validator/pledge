@@ -45,7 +45,9 @@ type Keeper struct {
 	Balances  collections.Map[pairKey, types.Balance]
 	Fundings  collections.Map[pairKey, types.Funding]
 	Positions collections.Map[pairKey, types.Position]
-	Lots      collections.Map[lotKey, types.Lot]
+	// VenueShares adds up the shares of every position in a venue.
+	VenueShares collections.Map[string, sdkmath.Int]
+	Lots        collections.Map[lotKey, types.Lot]
 	// OpenLots lists the lots that still have shares, so that a long history
 	// costs an exit nothing.
 	OpenLots   collections.KeySet[lotKey]
@@ -72,19 +74,20 @@ func NewKeeper(cdc codec.BinaryCodec, store corestore.KVStoreService, bank expec
 	lots := collections.TripleKeyCodec(collections.StringKey, collections.StringKey, collections.Uint64Key)
 	k := &Keeper{
 		authority: authority, bank: bank, pool: pool, policy: policy, risk: risk,
-		venues:     make(map[string]expected.LiquidityVenue),
-		Params:     collections.NewItem(sb, types.ParamsKey, "params", codec.CollValue[types.Params](cdc)),
-		Venues:     collections.NewMap(sb, types.VenuesKey, "venues", collections.StringKey, codec.CollValue[types.Venue](cdc)),
-		Accounts:   collections.NewMap(sb, types.AccountsKey, "accounts", collections.StringKey, codec.CollValue[types.Account](cdc)),
-		Terms:      collections.NewMap(sb, types.TermsKey, "terms", numbers, codec.CollValue[types.Terms](cdc)),
-		Balances:   collections.NewMap(sb, types.BalancesKey, "balances", pairs, codec.CollValue[types.Balance](cdc)),
-		Fundings:   collections.NewMap(sb, types.FundingsKey, "fundings", pairs, codec.CollValue[types.Funding](cdc)),
-		Positions:  collections.NewMap(sb, types.PositionsKey, "positions", pairs, codec.CollValue[types.Position](cdc)),
-		Lots:       collections.NewMap(sb, types.LotsKey, "lots", lots, codec.CollValue[types.Lot](cdc)),
-		OpenLots:   collections.NewKeySet(sb, types.OpenLotsKey, "open_lots", lots),
-		Harvests:   collections.NewMap(sb, types.HarvestsKey, "harvests", numbers, codec.CollValue[types.Harvest](cdc)),
-		Operations: pledgeway.NewOperations(sb, types.OperationsKey, cdc),
-		Custodies:  collections.NewMap(sb, types.CustodiesKey, "custodies", collections.StringKey, collections.StringValue),
+		venues:      make(map[string]expected.LiquidityVenue),
+		Params:      collections.NewItem(sb, types.ParamsKey, "params", codec.CollValue[types.Params](cdc)),
+		Venues:      collections.NewMap(sb, types.VenuesKey, "venues", collections.StringKey, codec.CollValue[types.Venue](cdc)),
+		Accounts:    collections.NewMap(sb, types.AccountsKey, "accounts", collections.StringKey, codec.CollValue[types.Account](cdc)),
+		Terms:       collections.NewMap(sb, types.TermsKey, "terms", numbers, codec.CollValue[types.Terms](cdc)),
+		Balances:    collections.NewMap(sb, types.BalancesKey, "balances", pairs, codec.CollValue[types.Balance](cdc)),
+		Fundings:    collections.NewMap(sb, types.FundingsKey, "fundings", pairs, codec.CollValue[types.Funding](cdc)),
+		Positions:   collections.NewMap(sb, types.PositionsKey, "positions", pairs, codec.CollValue[types.Position](cdc)),
+		VenueShares: collections.NewMap(sb, types.VenueSharesKey, "venue_shares", collections.StringKey, sdk.IntValue),
+		Lots:        collections.NewMap(sb, types.LotsKey, "lots", lots, codec.CollValue[types.Lot](cdc)),
+		OpenLots:    collections.NewKeySet(sb, types.OpenLotsKey, "open_lots", lots),
+		Harvests:    collections.NewMap(sb, types.HarvestsKey, "harvests", numbers, codec.CollValue[types.Harvest](cdc)),
+		Operations:  pledgeway.NewOperations(sb, types.OperationsKey, cdc),
+		Custodies:   collections.NewMap(sb, types.CustodiesKey, "custodies", collections.StringKey, collections.StringValue),
 		SimulatedPools: collections.NewMap(sb, types.SimulatedPoolsKey, "simulated_pools",
 			collections.StringKey, codec.CollValue[types.SimulatedPool](cdc)),
 		SimulatedHolders: collections.NewMap(sb, types.SimulatedHoldersKey, "simulated_holders",
@@ -131,6 +134,42 @@ func (k *Keeper) GetVenue(ctx sdk.Context, id string) (types.Venue, error) {
 func (k *Keeper) GetPosition(ctx sdk.Context, account, venue string) (types.Position, error) {
 	p, err := k.Positions.Get(ctx, collections.Join(account, venue))
 	return p, notFound(err, "position", account+" in "+venue)
+}
+
+// setPosition writes a position and keeps the total of its venue.
+func (k *Keeper) setPosition(ctx sdk.Context, p types.Position) error {
+	key := collections.Join(p.Account, p.Venue)
+	old, err := k.Positions.Get(ctx, key)
+	if errors.Is(err, collections.ErrNotFound) {
+		old.Shares, err = sdkmath.ZeroInt(), nil
+	}
+	if err != nil {
+		return err
+	}
+	if !old.Shares.Equal(p.Shares) {
+		total, err := k.ManagedShares(ctx, p.Venue)
+		if err != nil {
+			return err
+		}
+		if total = total.Add(p.Shares).Sub(old.Shares); total.IsZero() {
+			err = k.VenueShares.Remove(ctx, p.Venue)
+		} else {
+			err = k.VenueShares.Set(ctx, p.Venue, total)
+		}
+		if err != nil {
+			return err
+		}
+	}
+	return k.Positions.Set(ctx, key, p)
+}
+
+// ManagedShares is how many shares of a venue the whole book has.
+func (k *Keeper) ManagedShares(ctx sdk.Context, venue string) (sdkmath.Int, error) {
+	total, err := k.VenueShares.Get(ctx, venue)
+	if errors.Is(err, collections.ErrNotFound) {
+		return sdkmath.ZeroInt(), nil
+	}
+	return total, err
 }
 
 // GetBalance returns what an account holds of a denom beside its positions.

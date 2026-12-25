@@ -57,6 +57,7 @@ const (
 	EventPlanScheduled  = "IncentivePlanScheduled"
 	EventBudgetFunded   = "IncentiveBudgetFunded"
 	EventBudgetReturned = "IncentiveBudgetReturned"
+	EventScoresNotUsed  = "IncentiveScoresNotUsed"
 	EventEpochOpened    = "IncentiveEpochOpened"
 	EventStaked         = "IncentiveStaked"
 	EventUnstaked       = "IncentiveUnstaked"

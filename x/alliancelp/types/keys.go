@@ -53,6 +53,7 @@ var (
 	CustodiesKey        = collections.NewPrefix(12)
 	SimulatedPoolsKey   = collections.NewPrefix(13)
 	SimulatedHoldersKey = collections.NewPrefix(14)
+	VenueSharesKey      = collections.NewPrefix(15)
 )
 
 // Event types.

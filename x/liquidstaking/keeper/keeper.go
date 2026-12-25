@@ -14,6 +14,7 @@ import (
 	sdk "github.com/cosmos/cosmos-sdk/types"
 
 	"github.com/terra-money/core/v2/x/liquidstaking/types"
+	"github.com/terra-money/core/v2/x/pledgeway/expected"
 )
 
 // Keeper owns the module state. Backing lives in x/staking and supply in
@@ -82,9 +83,15 @@ type Keeper struct {
 	// The end-block quote is derived and rebuilt after genesis import.
 	committedRate collections.Item[types.QueryCommittedExchangeRateResponse]
 
+	// scores is x/scoring. It is nil where there is none.
+	scores expected.Scores
+
 	// fault lets tests fail a named point. It is nil in a running node.
 	fault func(point string) error
 }
+
+// SetScores connects x/scoring, whose scores a policy revision can follow.
+func (k *Keeper) SetScores(s expected.Scores) { k.scores = s }
 
 // NewKeeper wires the keeper. It panics when a module account is missing
 // from the application's account permissions.

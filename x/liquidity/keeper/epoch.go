@@ -14,6 +14,7 @@ import (
 	"github.com/terra-money/core/v2/x/liquidity/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 )
 
 // Tick does the next step of a mandate's epoch. The caller chooses the
@@ -84,6 +85,9 @@ func (t *tick) open(ctx sdk.Context) {
 			t.k.log(ctx, "a configuration cannot be applied yet", "mandate", m.Id, "error", err)
 		}
 	}
+	if m.Config.Scorecard != "" {
+		m.Plan, m.NextPlan = t.scoredPlan(ctx), nil
+	}
 	if n := m.NextPlan; n != nil && height >= n.EffectiveHeight && n.Usable() {
 		m.Plan, m.NextPlan = n, nil
 	}
@@ -101,6 +105,42 @@ func (t *tick) open(ctx sdk.Context) {
 	m.Epoch = e
 	m.NextEpochHeight = height + int64(m.Config.EpochBlocks)
 	emit(ctx, types.EventEpochOpened, m.Id, "epoch", number(e.Number), "plan", number(e.Plan))
+}
+
+// scoredPlan makes the plan of one epoch out of the scores that were published
+// last. Without scores for the mandate's own venues there is none, and then
+// positions stay as they are.
+func (t *tick) scoredPlan(ctx sdk.Context) *types.Plan {
+	m, height := t.m, ctx.BlockHeight()
+	published, scores, err := t.k.scores.ScoresAt(ctx, m.Config.Scorecard, height)
+	byVenue := make(map[string]uint32, len(scores))
+	for _, s := range scores {
+		byVenue[s.Subject] = s.Score
+	}
+	if err == nil {
+		venues := make([]string, len(m.Config.Positions))
+		for i, p := range m.Config.Positions {
+			venues[i] = p.Venue
+		}
+		err = scoringtypes.Usable(byVenue, venues)
+	}
+	if err != nil {
+		emit(ctx, types.EventScoresNotUsed, m.Id, "scorecard", m.Config.Scorecard, "reason", err.Error())
+		return nil
+	}
+	bands := make([]scoringtypes.Band, len(m.Config.Positions))
+	for i, p := range m.Config.Positions {
+		bands[i] = scoringtypes.Band{Score: byVenue[p.Venue], Min: p.MinBps, Max: p.MaxBps}
+	}
+	plan := &types.Plan{
+		Id: m.NextPlanId, Strategist: m.Config.Strategist, EffectiveHeight: height,
+		ExpiresHeight: height + int64(m.Config.EpochBlocks), ScorePeriod: published.Period,
+	}
+	for i, bps := range scoringtypes.DivideBps(types.BasisPoints-m.Config.ScoreIdleBps, bands) {
+		plan.Targets = append(plan.Targets, types.Target{Venue: m.Config.Positions[i].Venue, Bps: bps})
+	}
+	m.NextPlanId++
+	return plan
 }
 
 func (k *Keeper) log(ctx sdk.Context, msg string, args ...any) {
@@ -379,7 +419,7 @@ func (t *tick) done(ctx sdk.Context, step, venue string, cost sdkmath.Int, attrs
 }
 
 // move names the next effect for the book. The strategist signed for it with
-// the plan. Whoever sends the tick decides nothing, so a restriction on that
+// the plan, or the owner did by letting the scores decide. Whoever sends the tick decides nothing, so a restriction on that
 // wallet must not make a step fail either.
 func (t *tick) move(venue string) expected.LiquidityMove {
 	return expected.LiquidityMove{

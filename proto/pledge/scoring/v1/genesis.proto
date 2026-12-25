@@ -1,0 +1,49 @@
+syntax = "proto3";
+package pledge.scoring.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/scoring/v1/scoring.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/scoring/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  // state is left out on a new chain. The first period then opens at genesis.
+  State state = 2;
+  repeated Scorecard scorecards = 3 [(gogoproto.nullable) = false];
+  repeated Rating ratings = 4 [(gogoproto.nullable) = false];
+  PoolSet pools = 5 [(gogoproto.nullable) = false];
+  AllianceGauge alliance_gauge = 6 [(gogoproto.nullable) = false];
+  repeated ValidatorRecord validators = 7 [(gogoproto.nullable) = false];
+  repeated PoolRecord pool_records = 8 [(gogoproto.nullable) = false];
+  repeated Period periods = 9 [(gogoproto.nullable) = false];
+  repeated ValidatorSnapshot validator_snapshots = 10 [(gogoproto.nullable) = false];
+  repeated PoolSnapshot pool_snapshots = 11 [(gogoproto.nullable) = false];
+  repeated PublishedScores publications = 12 [(gogoproto.nullable) = false];
+  repeated Ballot ballots = 13 [(gogoproto.nullable) = false];
+}
+
+// ValidatorSnapshot is a record as a period closed.
+message ValidatorSnapshot {
+  uint64 period = 1;
+  ValidatorRecord record = 2 [(gogoproto.nullable) = false];
+}
+
+// PoolSnapshot is a record as a period closed.
+message PoolSnapshot {
+  uint64 period = 1;
+  PoolRecord record = 2 [(gogoproto.nullable) = false];
+}
+
+// PublishedScores is a publication with its lines.
+message PublishedScores {
+  Publication publication = 1 [(gogoproto.nullable) = false];
+  repeated Score scores = 2 [(gogoproto.nullable) = false];
+}
+
+// Ballot is an operator's vote on a proposal that is still open.
+message Ballot {
+  uint64 proposal = 1;
+  string validator = 2;
+}

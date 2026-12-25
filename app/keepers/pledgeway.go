@@ -59,6 +59,7 @@ import (
 	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
 	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
 	routestypes "github.com/terra-money/core/v2/x/routes/types"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 	tickerkeeper "github.com/terra-money/core/v2/x/ticker/keeper"
 	tickertypes "github.com/terra-money/core/v2/x/ticker/types"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
@@ -79,7 +80,7 @@ var PledgewayModules = []string{
 	feestypes.ModuleName, marketdatatypes.ModuleName, tickertypes.ModuleName, vaultstypes.ModuleName,
 	marketexecutiontypes.ModuleName, marketprivacytypes.ModuleName, marketappstypes.ModuleName,
 	liquidationqueuetypes.ModuleName, marketrisktypes.ModuleName, poolguardtypes.ModuleName, perpetualstypes.ModuleName,
-	alliancelptypes.ModuleName, incentivestypes.ModuleName, liquiditytypes.ModuleName,
+	alliancelptypes.ModuleName, incentivestypes.ModuleName, liquiditytypes.ModuleName, scoringtypes.ModuleName,
 }
 
 // PledgewayStoreKeys are the stores of these modules. No store's name may

@@ -1,6 +1,7 @@
 package keepers
 
 import (
+	"context"
 	"errors"
 	"strconv"
 
@@ -8,6 +9,7 @@ import (
 	"github.com/cosmos/cosmos-sdk/codec"
 	"github.com/cosmos/cosmos-sdk/runtime"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	govv1 "github.com/cosmos/cosmos-sdk/x/gov/types/v1"
 
 	custombankkeeper "github.com/terra-money/core/v2/x/bank/keeper"
 
@@ -29,6 +31,7 @@ import (
 	"github.com/terra-money/core/v2/x/pledgeway/expected"
 	poolguardkeeper "github.com/terra-money/core/v2/x/poolguard/keeper"
 	poolguardtypes "github.com/terra-money/core/v2/x/poolguard/types"
+	scoringkeeper "github.com/terra-money/core/v2/x/scoring/keeper"
 )
 
 // HandlerLiquidityTick is the x/jobs handler that works through one epoch of a
@@ -57,14 +60,22 @@ func (keepers *TerraAppKeepers) setMarketKeepers(cdc codec.Codec, bank *customba
 		risk.For(alliancelptypes.ModuleName, 1), authority)
 	keepers.IncentivesKeeper = incentiveskeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[incentivestypes.StoreKey]), bank, pool, paying,
-		keepers.AllianceLPKeeper, authority)
+		keepers.AllianceLPKeeper, keepers.ScoringKeeper, authority)
 	keepers.AllianceLPKeeper.SetIncentives(keepers.IncentivesKeeper)
 	if isTestChain(chainID) {
 		keepers.AllianceLPKeeper.EnableSimulatedVenue(bank)
 	}
 	keepers.LiquidityKeeper = liquiditykeeper.NewKeeper(
 		cdc, runtime.NewKVStoreService(keepers.keys[liquiditytypes.StoreKey]), keepers.AllianceLPKeeper, paying,
-		keepers.PriceOracleKeeper, authority)
+		keepers.PriceOracleKeeper, keepers.ScoringKeeper, authority)
+	keepers.ScoringKeeper.SetSources(scoringkeeper.Sources{
+		Proposal: func(ctx context.Context, id uint64) (govv1.Proposal, error) {
+			return keepers.GovKeeper.Proposals.Get(ctx, id)
+		},
+		Prices:   keepers.PriceOracleKeeper,
+		Pools:    scoringkeeper.Pools{Book: keepers.AllianceLPKeeper, Contracts: &keepers.WasmKeeper},
+		Alliance: &keepers.AllianceKeeper,
+	})
 	keepers.JobsKeeper.RegisterHandler(HandlerLiquidityTick, liquidityJob{keepers.LiquidityKeeper})
 
 	risk.RegisterSubjects(operationalrisktypes.TypeMarket, anySubjects{keepers.MarketRiskKeeper, keepers.PerpetualsKeeper})

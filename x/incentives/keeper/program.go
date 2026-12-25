@@ -12,6 +12,7 @@ import (
 
 	"github.com/terra-money/core/v2/x/incentives/types"
 	"github.com/terra-money/core/v2/x/pledgeway"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 )
 
 // CreateProgram opens a program without a budget.
@@ -129,6 +130,11 @@ func (k *Keeper) SchedulePlan(ctx sdk.Context, msg *types.MsgSchedulePlan) (int6
 		plan := msg.Plan
 		if err := plan.Validate(*p, gauges); err != nil {
 			return err
+		}
+		if plan.Scorecard != "" {
+			if err := k.scores.CheckScorecard(ctx, plan.Scorecard, scoringtypes.Kind_KIND_POOLS); err != nil {
+				return err
+			}
 		}
 		plan.EffectiveHeight = ctx.BlockHeight() + int64(p.NoticeBlocks)
 		var ok bool

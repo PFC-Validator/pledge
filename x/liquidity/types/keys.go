@@ -37,6 +37,7 @@ const (
 	EventConfigDropped   = "LiquidityConfigDropped"
 	EventPlanProposed    = "LiquidityPlanProposed"
 	EventPlanApproved    = "LiquidityPlanApproved"
+	EventScoresNotUsed   = "LiquidityScoresNotUsed"
 	EventPlanDropped     = "LiquidityPlanDropped"
 	EventStopped         = "LiquidityStopChanged"
 	EventEpochOpened     = "LiquidityEpochOpened"

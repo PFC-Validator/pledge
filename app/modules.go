@@ -134,6 +134,8 @@ import (
 	randomnesstypes "github.com/terra-money/core/v2/x/randomness/types"
 	"github.com/terra-money/core/v2/x/routes"
 	routestypes "github.com/terra-money/core/v2/x/routes/types"
+	"github.com/terra-money/core/v2/x/scoring"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 	"github.com/terra-money/core/v2/x/ticker"
 	tickertypes "github.com/terra-money/core/v2/x/ticker/types"
 	"github.com/terra-money/core/v2/x/topics"
@@ -188,6 +190,7 @@ var ModuleBasics = module.NewBasicManager(
 	fees.AppModuleBasic{},
 	marketdata.AppModuleBasic{},
 	ticker.AppModuleBasic{},
+	scoring.AppModuleBasic{},
 	vaults.AppModuleBasic{},
 	marketexecution.AppModuleBasic{},
 	marketapps.AppModuleBasic{},
@@ -260,6 +263,7 @@ func appModules(app *TerraApp, encodingConfig terrappsparams.EncodingConfig, ski
 		fees.NewAppModule(app.Keepers.FeesKeeper),
 		marketdata.NewAppModule(app.Keepers.MarketDataKeeper),
 		ticker.NewAppModule(app.Keepers.TickerKeeper),
+		scoring.NewAppModule(app.Keepers.ScoringKeeper),
 		vaults.NewAppModule(app.Keepers.VaultsKeeper),
 		marketexecution.NewAppModule(app.Keepers.MarketExecutionKeeper),
 		marketapps.NewAppModule(app.Keepers.MarketAppsKeeper),
@@ -335,6 +339,7 @@ var initGenesisOrder = []string{
 	feestypes.ModuleName,
 	marketdatatypes.ModuleName,
 	tickertypes.ModuleName,
+	scoringtypes.ModuleName,
 	// The oracles read no other module, and x/policy may ask the lists.
 	voteexttypes.ModuleName,
 	priceoracletypes.ModuleName,
@@ -408,6 +413,9 @@ var beginBlockersOrder = []string{
 	consensusparamtypes.ModuleName,
 	icqtypes.ModuleName,
 	ibcfeetypes.ModuleName,
+	// It counts the last commit, and what allocates funds in this block reads
+	// its scores.
+	scoringtypes.ModuleName,
 	// It writes down the first height of each month.
 	randomnesstypes.ModuleName,
 	// It records trips, so it must come before any module that pays out of a

@@ -53,6 +53,15 @@ type desk struct {
 	chainID string
 	now     time.Time
 	keys    map[string]*secp256k1.PrivKey
+	// votes are in the commit of every block, if a test wants any.
+	votes func() []abci.VoteInfo
+}
+
+func (d *desk) commit() abci.CommitInfo {
+	if d.votes == nil {
+		return abci.CommitInfo{}
+	}
+	return abci.CommitInfo{Votes: d.votes()}
 }
 
 func deskKeys() map[string]*secp256k1.PrivKey {
@@ -101,7 +110,7 @@ func (d *desk) address(name string) string { return d.addr(name).String() }
 func (d *desk) block(height int64) {
 	d.t.Helper()
 	d.now = d.now.Add(time.Second)
-	_, err := d.FinalizeBlock(&abci.RequestFinalizeBlock{Height: height, Time: d.now})
+	_, err := d.FinalizeBlock(&abci.RequestFinalizeBlock{Height: height, Time: d.now, DecidedLastCommit: d.commit()})
 	require.NoError(d.t, err)
 	_, err = d.Commit()
 	require.NoError(d.t, err)

@@ -49,6 +49,7 @@ import (
 	listoracletypes "github.com/terra-money/core/v2/x/listoracle/types"
 	policytypes "github.com/terra-money/core/v2/x/policy/types"
 	priceoracletypes "github.com/terra-money/core/v2/x/priceoracle/types"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 	"github.com/terra-money/core/v2/x/voteext/observe"
 	voteexttypes "github.com/terra-money/core/v2/x/voteext/types"
@@ -249,6 +250,10 @@ func checkUpgrade(t *testing.T, squatted bool) {
 	defaults := c.DefaultGenesis()
 	state, err := c.GetModuleManager().ExportGenesisForModules(ctx, c.GetAppCodec(), keepers.PledgewayModules)
 	require.NoError(t, err)
+	// x/scoring opens its first period, to watch the validators from now on.
+	watch := scoringtypes.DefaultGenesis()
+	watch.State = &scoringtypes.State{Period: 1, NextHeight: height + int64(watch.Params.PeriodBlocks)}
+	defaults[scoringtypes.ModuleName] = c.GetAppCodec().MustMarshalJSON(watch)
 	// The one record: x/vaults takes the namespace of its custody vaults.
 	names := policytypes.DefaultGenesis()
 	names.Namespaces = []policytypes.Namespace{{Name: vaultstypes.ModuleName, Owner: vaultstypes.CustodyAddress().String(), CreatedHeight: height}}

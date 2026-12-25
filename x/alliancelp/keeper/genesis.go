@@ -56,7 +56,7 @@ func (k *Keeper) InitGenesis(ctx sdk.Context, g types.GenesisState) error {
 			}
 		}
 		for _, p := range g.Positions {
-			if err := k.Positions.Set(ctx, collections.Join(p.Account, p.Venue), p); err != nil {
+			if err := k.setPosition(ctx, p); err != nil {
 				return err
 			}
 		}
@@ -176,7 +176,12 @@ func (k *Keeper) checkCustody(ctx sdk.Context, g types.GenesisState) error {
 			return short(b.Denom, b.Account, extra)
 		}
 	}
+	managed := map[string]sdkmath.Int{}
+	for _, v := range g.Venues {
+		managed[v.Id] = sdkmath.ZeroInt()
+	}
 	for _, p := range g.Positions {
+		managed[p.Venue] = managed[p.Venue].Add(p.Shares)
 		v, err := k.GetVenue(ctx, p.Venue)
 		if err != nil {
 			return err
@@ -191,6 +196,15 @@ func (k *Keeper) checkCustody(ctx sdk.Context, g types.GenesisState) error {
 		}
 		if held.LT(p.Shares) {
 			return short("the shares of "+v.Id, p.Account, held.Sub(p.Shares))
+		}
+	}
+	for _, v := range g.Venues {
+		total, err := k.ManagedShares(ctx, v.Id)
+		if err != nil {
+			return err
+		}
+		if !total.Equal(managed[v.Id]) {
+			return errorsmod.Wrapf(sdkerrors.ErrInvalidRequest, "%s counts %s managed shares, and its positions have %s", v.Id, total, managed[v.Id])
 		}
 	}
 	for _, p := range g.SimulatedPools {

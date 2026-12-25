@@ -61,6 +61,15 @@ func (c Config) Validate(limits Params) error {
 	if least > BasisPoints {
 		return invalid("no plan could give every position its min_bps")
 	}
+	if c.Scorecard == "" && c.ScoreIdleBps != 0 {
+		return invalid("score_idle_bps needs a scorecard")
+	}
+	if least+uint64(c.ScoreIdleBps) > BasisPoints {
+		return invalid("score_idle_bps leaves too little for every position's min_bps")
+	}
+	if c.Scorecard != "" && len(c.Related) > 0 {
+		return invalid("nobody approves the plans that scores make, so there can be no related venues")
+	}
 	if len(c.Routes) > int(limits.MaxRoutes) {
 		return over("name at most %d routes", limits.MaxRoutes)
 	}

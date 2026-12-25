@@ -44,7 +44,7 @@ func (k *Keeper) collect(ctx sdk.Context, account, venue string) ([]types.Harves
 	case types.FeeMode_FEE_MODE_CLAIMABLE:
 		if p.FeesOwed {
 			p.FeesOwed = false
-			if err := k.Positions.Set(ctx, collections.Join(account, venue), p); err != nil {
+			if err := k.setPosition(ctx, p); err != nil {
 				return nil, err
 			}
 		}
@@ -92,7 +92,7 @@ func (k *Keeper) burnFees(ctx sdk.Context, p types.Position, v types.Venue, pool
 		}
 	}
 	p.Shares = p.Shares.Sub(burn)
-	if err := k.Positions.Set(ctx, collections.Join(p.Account, p.Venue), p); err != nil {
+	if err := k.setPosition(ctx, p); err != nil {
 		return nil, err
 	}
 	return k.redeem(ctx, p.Account, v, adapter, burn)

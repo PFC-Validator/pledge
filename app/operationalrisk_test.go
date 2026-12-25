@@ -34,7 +34,7 @@ func (d *desk) send(signer string, msgs ...sdk.Msg) *abci.ExecTxResult {
 	body, err := txs.TxEncoder()(tx)
 	require.NoError(d.t, err)
 	d.now = d.now.Add(time.Second)
-	res, err := d.FinalizeBlock(&abci.RequestFinalizeBlock{Height: d.LastBlockHeight() + 1, Time: d.now, Txs: [][]byte{body}})
+	res, err := d.FinalizeBlock(&abci.RequestFinalizeBlock{Height: d.LastBlockHeight() + 1, Time: d.now, Txs: [][]byte{body}, DecidedLastCommit: d.commit()})
 	require.NoError(d.t, err)
 	_, err = d.Commit()
 	require.NoError(d.t, err)

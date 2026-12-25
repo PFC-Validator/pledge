@@ -33,7 +33,7 @@ func (k *Keeper) OpenPosition(ctx sdk.Context, account, venue string) (types.Pos
 		if err := k.policy.ClaimScope(ctx, p.Scope, sdk.MustAccAddressFromBech32(a.Owner)); err != nil {
 			return err
 		}
-		return k.Positions.Set(ctx, collections.Join(account, venue), p)
+		return k.setPosition(ctx, p)
 	})
 }
 
@@ -174,7 +174,7 @@ func (k *Keeper) provide(ctx sdk.Context, move expected.LiquidityMove, max sdk.C
 	}
 	p.NextLot++
 	p.Shares, p.Provided = p.Shares.Add(shares), p.Provided.Add(used...)
-	if err := k.Positions.Set(ctx, collections.Join(a.Id, v.Id), p); err != nil {
+	if err := k.setPosition(ctx, p); err != nil {
 		return fail(err)
 	}
 	if err := k.setLot(ctx, lot); err != nil {
@@ -371,7 +371,7 @@ func (k *Keeper) withdraw(ctx sdk.Context, account, venue string, shares sdkmath
 		return nil, err
 	}
 	p.Shares, p.Withdrawn = p.Shares.Sub(shares), p.Withdrawn.Add(received...)
-	if err := k.Positions.Set(ctx, collections.Join(account, venue), p); err != nil {
+	if err := k.setPosition(ctx, p); err != nil {
 		return nil, err
 	}
 	emit(ctx, types.EventWithdrawn, account, "venue", venue, "shares", shares.String(), "amount", received.String(),

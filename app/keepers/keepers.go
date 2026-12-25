@@ -142,6 +142,8 @@ import (
 	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
 	"github.com/terra-money/core/v2/x/routes"
 	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
+	scoringkeeper "github.com/terra-money/core/v2/x/scoring/keeper"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
 	tickerkeeper "github.com/terra-money/core/v2/x/ticker/keeper"
 	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
 	vaultskeeper "github.com/terra-money/core/v2/x/vaults/keeper"
@@ -249,6 +251,7 @@ type TerraAppKeepers struct {
 	FeesKeeper             *feeskeeper.Keeper
 	MarketDataKeeper       *marketdatakeeper.Keeper
 	TickerKeeper           *tickerkeeper.Keeper
+	ScoringKeeper          *scoringkeeper.Keeper
 	RoutesKeeper           *routeskeeper.Keeper
 	OperationalRiskKeeper  *operationalriskkeeper.Keeper
 	VoteExtKeeper          *voteextkeeper.Keeper
@@ -435,6 +438,12 @@ func NewTerraAppKeepers(
 	// validator that is later slashed.
 	keepers.StakingKeeper.SetModuleStaker(keepers.LiquidStakingKeeper.DelegatorAddress(), keepers.LiquidStakingKeeper)
 
+	// It watches validators from the start. setMarketKeepers connects the rest
+	// of what it measures.
+	keepers.ScoringKeeper = scoringkeeper.NewKeeper(
+		appCodec, runtime.NewKVStoreService(keys[scoringtypes.StoreKey]), keepers.StakingKeeper, govModuleAddress)
+	keepers.LiquidStakingKeeper.SetScores(keepers.ScoringKeeper)
+
 	// NOTE: stakingKeeper above is passed by reference, so that it will contain these hooks
 	keepers.StakingKeeper.SetHooks(
 		stakingtypes.NewMultiStakingHooks(
@@ -443,6 +452,7 @@ func NewTerraAppKeepers(
 			keepers.SlashingKeeper.Hooks(),
 			keepers.AllianceKeeper.StakingHooks(),
 			keepers.LiquidStakingKeeper.Hooks(),
+			keepers.ScoringKeeper.Hooks(),
 		),
 	)
 	keepers.TokenFactoryKeeper = tokenfactorykeeper.NewKeeper(
@@ -655,9 +665,7 @@ func NewTerraAppKeepers(
 	// Set legacy router for backwards compatibility with gov v1beta1
 	govKeeper.SetLegacyRouter(govRouter)
 	keepers.GovKeeper = *govKeeper.SetHooks(
-		govtypes.NewMultiGovHooks(
-		// register the governance hooks
-		),
+		govtypes.NewMultiGovHooks(keepers.ScoringKeeper.GovHooks()),
 	)
 
 	clientKeeper := keepers.IBCKeeper.ClientKeeper
