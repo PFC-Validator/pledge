@@ -1,13 +1,19 @@
 package types_test
 
 import (
+	"encoding/json"
 	"math/rand/v2"
+	"os"
+	"strings"
 	"testing"
 
 	sdkmath "cosmossdk.io/math"
+	"github.com/cosmos/cosmos-sdk/codec"
+	codectypes "github.com/cosmos/cosmos-sdk/codec/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
 	"github.com/stretchr/testify/require"
 
+	"github.com/terra-money/core/v2/x/alliancelp/testutil"
 	liquidity "github.com/terra-money/core/v2/x/liquidity/types"
 	"github.com/terra-money/core/v2/x/scoring/types"
 )
@@ -216,4 +222,25 @@ func TestPoolSetRefusals(t *testing.T) {
 	small := types.DefaultParams()
 	small.MaxPools = 1
 	require.Error(t, set().Validate(small))
+}
+
+// The example in the documentation is a proposal that the chain takes once its
+// words in capitals are filled in.
+func TestTheExampleIsValid(t *testing.T) {
+	raw, err := os.ReadFile("../examples/proposal.json")
+	require.NoError(t, err)
+	filled := strings.NewReplacer("STEWARD_ADDRESS", testutil.Addr("steward"), "STEWARD_UNTIL_HEIGHT", "20000000").Replace(string(raw))
+	var proposal struct {
+		Messages []json.RawMessage `json:"messages"`
+	}
+	require.NoError(t, json.Unmarshal([]byte(filled), &proposal))
+	registry := codectypes.NewInterfaceRegistry()
+	types.RegisterInterfaces(registry)
+	cdc := codec.NewProtoCodec(registry)
+	require.Len(t, proposal.Messages, 2)
+	for _, raw := range proposal.Messages {
+		var msg sdk.Msg
+		require.NoError(t, cdc.UnmarshalInterfaceJSON(raw, &msg))
+		require.NoError(t, msg.(*types.MsgSetScorecard).Scorecard.Validate(types.DefaultParams()))
+	}
 }

@@ -92,6 +92,19 @@ validator is fit.
 `MsgRemoveValidator` on a roster that follows scores keeps a validator out whatever
 its score is, and `MsgAddValidator` lets it back in.
 
+## Turning it on
+
+1. Vote for scorecards. [examples/proposal.json](examples/proposal.json) has one for
+   validators and one for pools. Fill in the words in capitals and choose the
+   numbers yourself: they are an example and not advice. Pools also need
+   `MsgSetPools`.
+2. Read the scores for some weeks: `/pledge/scoring/v1/scores?scorecard=validators`.
+   `preview` answers for other weights.
+3. The steward changes weights with `MsgSetWeights` and gives ratings with
+   `MsgRate`.
+4. Vote for a liquid staking revision, a rewards plan, a mandate or an
+   `AllianceGauge` that names the scorecard, one at a time.
+
 ## Choosing the numbers
 
 - Two or more criteria with real weight, and limits for what must never happen,

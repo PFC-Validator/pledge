@@ -1,0 +1,130 @@
+{
+  "messages": [
+    {
+      "@type": "/pledge.scoring.v1.MsgSetScorecard",
+      "authority": "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n",
+      "scorecard": {
+        "id": "validators",
+        "kind": "KIND_VALIDATORS",
+        "criteria": [
+          {
+            "metric": "METRIC_SIGNING",
+            "floor": "0.95",
+            "target": "0.999",
+            "at_least": "0.9",
+            "weight_bps": 3000,
+            "min_weight_bps": 1000,
+            "max_weight_bps": 5000
+          },
+          {
+            "metric": "METRIC_GOVERNANCE",
+            "floor": "0",
+            "target": "0.9",
+            "weight_bps": 2500,
+            "min_weight_bps": 1000,
+            "max_weight_bps": 5000
+          },
+          {
+            "metric": "METRIC_COMMISSION",
+            "floor": "0.2",
+            "target": "0.05",
+            "at_most": "0.2",
+            "weight_bps": 1500,
+            "min_weight_bps": 0,
+            "max_weight_bps": 3000
+          },
+          {
+            "metric": "METRIC_SLASHES",
+            "floor": "1",
+            "target": "0",
+            "at_most": "1",
+            "weight_bps": 1000,
+            "min_weight_bps": 0,
+            "max_weight_bps": 3000
+          },
+          {
+            "metric": "METRIC_RATING",
+            "floor": "0",
+            "target": "5",
+            "weight_bps": 2000,
+            "min_weight_bps": 0,
+            "max_weight_bps": 4000
+          }
+        ],
+        "lookback_periods": 28,
+        "min_periods": 7,
+        "neutral_bps": 5000,
+        "steward": "STEWARD_ADDRESS",
+        "steward_until_height": "STEWARD_UNTIL_HEIGHT",
+        "notice_blocks": "43200",
+        "revision": "0",
+        "next_weights": null
+      }
+    },
+    {
+      "@type": "/pledge.scoring.v1.MsgSetScorecard",
+      "authority": "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n",
+      "scorecard": {
+        "id": "pools",
+        "kind": "KIND_POOLS",
+        "criteria": [
+          {
+            "metric": "METRIC_DEPTH",
+            "floor": "0",
+            "target": "1000000",
+            "weight_bps": 4000,
+            "min_weight_bps": 2000,
+            "max_weight_bps": 6000
+          },
+          {
+            "metric": "METRIC_STEADINESS",
+            "floor": "0.2",
+            "target": "0.8",
+            "weight_bps": 2500,
+            "min_weight_bps": 1000,
+            "max_weight_bps": 5000
+          },
+          {
+            "metric": "METRIC_PRICE_GAP",
+            "floor": "0.05",
+            "target": "0.005",
+            "at_most": "0.1",
+            "weight_bps": 1500,
+            "min_weight_bps": 0,
+            "max_weight_bps": 3000
+          },
+          {
+            "metric": "METRIC_AVAILABILITY",
+            "floor": "0.5",
+            "target": "0.99",
+            "at_least": "0.8",
+            "weight_bps": 1000,
+            "min_weight_bps": 0,
+            "max_weight_bps": 2000
+          },
+          {
+            "metric": "METRIC_RATING",
+            "floor": "0",
+            "target": "5",
+            "weight_bps": 1000,
+            "min_weight_bps": 0,
+            "max_weight_bps": 3000
+          }
+        ],
+        "lookback_periods": 28,
+        "min_periods": 7,
+        "neutral_bps": 5000,
+        "steward": "STEWARD_ADDRESS",
+        "steward_until_height": "STEWARD_UNTIL_HEIGHT",
+        "notice_blocks": "43200",
+        "revision": "0",
+        "next_weights": null
+      }
+    }
+  ],
+  "metadata": "",
+  "deposit": "DEPOSIT",
+  "title": "Score validators and pools",
+  "summary": "Two scorecards. Nothing follows them yet.",
+  "expedited": false
+}
