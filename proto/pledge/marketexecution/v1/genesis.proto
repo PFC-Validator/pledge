@@ -1,0 +1,20 @@
+syntax = "proto3";
+package pledge.marketexecution.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/marketexecution/v1/marketexecution.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketexecution/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Market markets = 2 [(gogoproto.nullable) = false];
+  repeated Order orders = 3 [(gogoproto.nullable) = false];
+  repeated Batch batches = 4 [(gogoproto.nullable) = false];
+  repeated Fill fills = 5 [(gogoproto.nullable) = false];
+  repeated Trade trades = 6 [(gogoproto.nullable) = false];
+  repeated CancelMark cancel_marks = 7 [(gogoproto.nullable) = false];
+  // uses holds the reservations of open orders, quotes and acceptances.
+  repeated Use uses = 8 [(gogoproto.nullable) = false];
+}

@@ -1,0 +1,349 @@
+syntax = "proto3";
+package pledge.scoring.v1;
+
+import "amino/amino.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/liquidity/v1/liquidity.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/scoring/types";
+
+// Kind is what a scorecard scores.
+enum Kind {
+  KIND_UNSPECIFIED = 0;
+  // KIND_VALIDATORS scores validators. The subject is an operator address.
+  KIND_VALIDATORS = 1;
+  // KIND_POOLS scores liquidity pools. The subject is the ID of a watched pool.
+  KIND_POOLS = 2;
+}
+
+// Metric is one thing that can be scored. Each is a plain number over the
+// scorecard's window. Shares are fractions of one.
+enum Metric {
+  METRIC_UNSPECIFIED = 0;
+
+  // METRIC_SIGNING is the share of the blocks that the validator was expected
+  // to sign and did. A vote for no block counts as signing, as in x/slashing.
+  METRIC_SIGNING = 1;
+  // METRIC_GOVERNANCE is the share of the proposals that the operator voted
+  // on, out of those whose whole voting period it was in the active set for.
+  METRIC_GOVERNANCE = 2;
+  // METRIC_COMMISSION is the average commission rate over the blocks in the
+  // active set, so a short cut before a cutoff earns next to nothing.
+  METRIC_COMMISSION = 3;
+  // METRIC_ACTIVE is the share of all blocks that the validator was in the
+  // active set for. Time in jail is time outside.
+  METRIC_ACTIVE = 4;
+  // METRIC_SLASHES is how many times the validator was slashed.
+  METRIC_SLASHES = 5;
+
+  // METRIC_DEPTH is what a pool's liquidity is worth, in whole units and at
+  // the oracle's prices, without what the Alliance LP book has in it.
+  METRIC_DEPTH = 11;
+  // METRIC_STEADINESS is the lowest average depth of one period as a share of
+  // the average of the window. Liquidity that comes for a day lowers it.
+  METRIC_STEADINESS = 12;
+  // METRIC_PRICE_GAP is how far the pool's price was from the oracle's on
+  // average, as a fraction, and at most one.
+  METRIC_PRICE_GAP = 13;
+  // METRIC_AVAILABILITY is the share of the samples in which the pool could
+  // be read and priced.
+  METRIC_AVAILABILITY = 14;
+  // METRIC_FEE_RETURN is how much one LP share grew by trading fees, as a
+  // fraction. It means something for constant-product pools that keep their
+  // fees. Whoever owns most of a pool can trade with it for almost nothing,
+  // so it should not have much weight.
+  METRIC_FEE_RETURN = 15;
+
+  // METRIC_RATING is the rating of 1 to 5 that governance or the steward
+  // gave, or 0 without one. Both kinds can use it.
+  METRIC_RATING = 21;
+}
+
+// Scorecard says how subjects are scored. Governance alone writes it.
+//
+// A subject's score is the weighted average of its marks, from 0 to 10,000. It
+// has none, and gets no new funds, when a limit fails or its history is short.
+message Scorecard {
+  string id = 1;
+  Kind kind = 2;
+  // criteria are in ascending order of their metrics.
+  repeated Criterion criteria = 3 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+  // lookback_periods is the length of the window that scores look at.
+  uint32 lookback_periods = 4;
+  // min_periods is how many periods the chain must have watched a subject for
+  // before it gets a score. The one in which it was first seen counts.
+  uint32 min_periods = 5;
+  // neutral_bps is the mark for a metric that had nothing to measure, such as
+  // votes in a window without proposals.
+  uint32 neutral_bps = 6;
+  // steward may set weights within the criteria's ranges and give ratings,
+  // until steward_until_height. It can do nothing else. Empty means that only
+  // governance can.
+  string steward = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 steward_until_height = 8;
+  // notice_blocks is how long a steward's weights wait before they count, so
+  // that governance or the steward can replace them.
+  uint64 notice_blocks = 9;
+  // revision counts every change that can change a score. It is assigned.
+  uint64 revision = 10;
+  // next_weights are a steward's weights that are waiting. They are assigned.
+  PendingWeights next_weights = 11;
+}
+
+// Criterion is one line of a scorecard.
+message Criterion {
+  Metric metric = 1;
+  // floor is the value that earns nothing and target the one that earns the
+  // full mark, with a straight line between them. For a metric where less is
+  // better, target is below floor.
+  string floor = 2 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  string target = 3 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // at_least and at_most are limits. A subject outside them gets no score at
+  // all. Either can be left out.
+  string at_least = 4 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec"
+  ];
+  string at_most = 5 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec"
+  ];
+  // weight_bps is the part of the score. All of them add up to 10,000.
+  uint32 weight_bps = 6;
+  // min_weight_bps and max_weight_bps bound the weights that a steward sets.
+  uint32 min_weight_bps = 7;
+  uint32 max_weight_bps = 8;
+}
+
+// MetricWeight is the weight of one metric in basis points.
+message MetricWeight {
+  Metric metric = 1;
+  uint32 bps = 2;
+}
+
+// PendingWeights wait for their height.
+message PendingWeights {
+  repeated MetricWeight weights = 1 [(gogoproto.nullable) = false];
+  int64 effective_height = 2;
+}
+
+// Rating is a judgement that the chain cannot make by itself, for example of
+// a validator's relaying or public nodes, with the evidence for it.
+message Rating {
+  string scorecard = 1;
+  string subject = 2;
+  // rating is 1 (just enough) to 5 (outstanding).
+  uint32 rating = 3;
+  // evidence says where the reasons can be read.
+  string evidence = 4;
+  string rater = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // by_governance protects it: a steward cannot replace it before it expires.
+  bool by_governance = 6;
+  int64 height = 7;
+  int64 expires_height = 8;
+}
+
+// PoolSet is every pool that the chain watches, and how it is valued.
+message PoolSet {
+  // unit is the asset that depth is counted in, as price feeds name it, and
+  // unit_exponent how many decimals are kept.
+  string unit = 1;
+  uint32 unit_exponent = 2;
+  // assets are the prices of every denom in the pools, in ascending order.
+  repeated pledge.liquidity.v1.Asset assets = 3 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+  // pools are in ascending order of their IDs.
+  repeated Pool pools = 4 [(gogoproto.nullable) = false, (amino.dont_omitempty) = true];
+}
+
+// Pool is one watched pool.
+message Pool {
+  // id is "namespace/name". For a venue of the Alliance LP book it is the ID
+  // of the venue.
+  string id = 1;
+  // contract is the address of a pair contract that answers the queries
+  // {"pair":{}} and {"pool":{}} as Astroport and Terraswap pairs do. Empty
+  // means a venue of the LP book.
+  string contract = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // lp_denom is the bank denom of the pool's shares. It connects the pool to
+  // a gauge of x/incentives and to an asset of x/alliance.
+  string lp_denom = 3;
+}
+
+// AllianceGauge lets the scores of pools set the reward weights of x/alliance
+// assets. Each stays within the reward_weight_range that governance gave it.
+message AllianceGauge {
+  // scorecard is empty while the weights are set by hand.
+  string scorecard = 1;
+  // denoms are the assets that follow the scores, in ascending order.
+  repeated string denoms = 2;
+  // total_weight is what their reward weights add up to. The bond denom's
+  // weight is one.
+  string total_weight = 3 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  // every_periods is how often the weights change. Each change stays on record
+  // for every validator, so it should be a week or more.
+  uint32 every_periods = 4;
+  // changed_period is the last period that changed them. It is assigned.
+  uint64 changed_period = 5;
+}
+
+// ValidatorRecord counts what a validator did since the chain first saw it in
+// the active set. A window is the difference between two of them.
+message ValidatorRecord {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+  uint64 first_period = 2;
+  bool active = 3;
+  // active_since is the unix time at which it last joined the active set.
+  int64 active_since = 4;
+  // counted is the number of blocks observed up to which the rest counts.
+  uint64 counted = 5;
+  uint64 blocks = 6;
+  uint64 missed = 7;
+  // commission is the sum of the commission rate over the blocks.
+  string commission = 8 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
+    (gogoproto.nullable) = false
+  ];
+  uint64 proposals = 9;
+  uint64 votes = 10;
+  uint64 slashes = 11;
+}
+
+// PoolRecord adds up the samples of a pool since the chain watches it.
+message PoolRecord {
+  string pool = 1;
+  uint64 first_period = 2;
+  uint64 samples = 3;
+  // readable is how many samples could be read and priced. The sums are over
+  // those.
+  uint64 readable = 4;
+  string depth = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 gap_bps = 6;
+  // share_value is what one share stood for at the last readable sample, and
+  // first_share_value at the first: the root of the product of the reserves,
+  // scaled by 10^18.
+  string share_value = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string first_share_value = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // open_height is when the first reading of the running sample was taken. It
+  // is zero while none is running. open_failed says that it could not be read.
+  int64 open_height = 9;
+  bool open_failed = 10;
+  string open_depth = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 open_gap_bps = 12;
+  // open_maker is who made the block before the first reading, and so could
+  // choose that it was taken. The second reading has to have another maker.
+  bytes open_maker = 13;
+}
+
+// State is where the module is.
+message State {
+  // period is the one that is running. The first is 1.
+  uint64 period = 1;
+  // next_height is when it closes.
+  int64 next_height = 2;
+  // blocks is how many blocks were observed.
+  uint64 blocks = 3;
+  // active_set identifies the members of the active set in the last block.
+  bytes active_set = 4;
+  // maker is the consensus address of who made the last block.
+  bytes maker = 5;
+}
+
+// Period is one that has closed.
+message Period {
+  uint64 period = 1;
+  int64 height = 2;
+  int64 unix_time = 3;
+  uint64 blocks = 4;
+}
+
+// Publication is what a scorecard said when a period closed. It never changes
+// afterwards, so everyone who uses it uses the same scores. Removing a
+// scorecard adds an empty one, which ends the use of those before it.
+message Publication {
+  string scorecard = 1;
+  uint64 period = 2;
+  int64 height = 3;
+  Kind kind = 4;
+  uint64 revision = 5;
+  repeated MetricWeight weights = 6 [(gogoproto.nullable) = false];
+  // scored is how many subjects have a score above zero.
+  uint32 scored = 7;
+}
+
+// Score is one subject's line in a publication.
+message Score {
+  string subject = 1;
+  // lp_denom is set for a pool whose shares are a bank denom.
+  string lp_denom = 2;
+  // score is 0 to 10,000.
+  uint32 score = 3;
+  // refused says why there is no score. It is empty when there is one.
+  string refused = 4;
+  repeated Mark marks = 5 [(gogoproto.nullable) = false];
+}
+
+// Mark is what one metric contributed.
+message Mark {
+  Metric metric = 1;
+  // value is what was measured. It is left out when there was nothing.
+  string value = 2 [
+    (cosmos_proto.scalar) = "cosmos.Dec",
+    (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec"
+  ];
+  // bps is the mark, 0 to 10,000, before the weight.
+  uint32 bps = 3;
+}
+
+// Params bound the module's storage and work.
+message Params {
+  // period_blocks is the length of a period. Scores are published once in
+  // each. A shorter length also ends the open period sooner.
+  uint64 period_blocks = 1;
+  // sample_blocks is how many blocks pass on average between two readings of a
+  // pool. Nobody can tell in advance which block is read, except that the one
+  // who makes a block can try several until the next one is read. A sample is
+  // the worse of two readings that no single maker can choose, so liquidity
+  // that is there only when it is looked at hardly counts. Several makers who
+  // work together gain less the lower this number is.
+  uint64 sample_blocks = 2;
+  // sample_gas bounds the work of one reading.
+  uint64 sample_gas = 3;
+  uint32 max_scorecards = 4;
+  uint32 max_pools = 5;
+  // max_lookback_periods bounds the windows, and is how long history is kept.
+  uint32 max_lookback_periods = 6;
+  // keep_periods is how long publications are kept.
+  uint32 keep_periods = 7;
+  // max_rating_blocks bounds how long a rating can last.
+  uint64 max_rating_blocks = 8;
+}

@@ -1,0 +1,43 @@
+syntax = "proto3";
+package pledge.routes.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/routes/v1/routes.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/routes/types";
+
+// LedgerKey names one asset of one account.
+message LedgerKey {
+  string account = 1;
+  string denom = 2;
+}
+
+// UsedEvidence is evidence that can never be used again.
+message UsedEvidence {
+  string id = 1;
+  // request used it. A mint that the owner booked has "account/<account>".
+  string request = 2;
+}
+
+// GenesisState is the module's whole state. The requests are only valid on the
+// chain whose ID their commitments were made for.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Account accounts = 2 [(gogoproto.nullable) = false];
+  repeated Ledger ledgers = 3 [(gogoproto.nullable) = false];
+  repeated Movement movements = 4 [(gogoproto.nullable) = false];
+  repeated Sample samples = 5 [(gogoproto.nullable) = false];
+  repeated Incident incidents = 6 [(gogoproto.nullable) = false];
+  repeated Route routes = 7 [(gogoproto.nullable) = false];
+  repeated RouteVersion versions = 8 [(gogoproto.nullable) = false];
+  repeated Request requests = 9 [(gogoproto.nullable) = false];
+  repeated Leg legs = 10 [(gogoproto.nullable) = false];
+  repeated Receipt receipts = 11 [(gogoproto.nullable) = false];
+  repeated UsedEvidence evidence = 12 [(gogoproto.nullable) = false];
+  // simulated_mints were made by the simulated CCTP contract.
+  repeated Mint simulated_mints = 13 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 14 [(gogoproto.nullable) = false];
+  // checked is the last balance the block's check compared.
+  LedgerKey checked = 15;
+}

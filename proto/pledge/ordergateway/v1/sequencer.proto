@@ -1,0 +1,33 @@
+syntax = "proto3";
+package pledge.ordergateway.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/marketfeed/v1/marketfeed.proto";
+
+option go_package = "github.com/terra-money/core/v2/cmd/ordergateway/entry";
+
+// Sequencer is what a sequencing replica serves besides
+// pledge.marketfeed.v1.Sequencing.
+service Sequencer {
+  // Submit offers a request. It has no position before a batch is certified.
+  rpc Submit(SubmitRequest) returns (SubmitResponse);
+  // Vote returns this replica's signature for a batch it stored.
+  rpc Vote(VoteRequest) returns (VoteResponse);
+}
+
+message SubmitRequest {
+  // request is an encoded Request with a place.
+  bytes request = 1;
+}
+
+message SubmitResponse {
+  // known means that the request has a position already.
+  bool known = 1;
+}
+
+message VoteRequest { uint64 batch = 1; }
+
+message VoteResponse {
+  pledge.marketfeed.v1.Checkpoint checkpoint = 1 [(gogoproto.nullable) = false];
+  pledge.marketfeed.v1.Signature signature = 2 [(gogoproto.nullable) = false];
+}

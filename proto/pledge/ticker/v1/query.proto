@@ -1,0 +1,53 @@
+syntax = "proto3";
+package pledge.ticker.v1;
+
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/ticker/v1/ticker.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/ticker/types";
+
+// Query is the ticker query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/ticker/v1/params";
+  }
+  // Targets lists every target in the order of their IDs, and the capacity.
+  // There are at most Params.max_targets.
+  rpc Targets(QueryTargetsRequest) returns (QueryTargetsResponse) {
+    option (google.api.http).get = "/pledge/ticker/v1/targets";
+  }
+  // Target answers from committed state.
+  rpc Target(QueryTargetRequest) returns (QueryTargetResponse) {
+    option (google.api.http).get = "/pledge/ticker/v1/target";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryTargetsRequest is the request of Query/Targets.
+message QueryTargetsRequest {}
+
+// QueryTargetsResponse is the response of Query/Targets.
+message QueryTargetsResponse {
+  repeated Target targets = 1 [(gogoproto.nullable) = false];
+  Capacity capacity = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryTargetRequest is the request of Query/Target.
+message QueryTargetRequest {
+  uint64 id = 1;
+}
+
+// QueryTargetResponse is the response of Query/Target.
+message QueryTargetResponse {
+  Target target = 1 [(gogoproto.nullable) = false];
+}

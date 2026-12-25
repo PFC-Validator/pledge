@@ -1,0 +1,295 @@
+syntax = "proto3";
+package pledge.routes.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/routes/v1/routes.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/routes/types";
+
+// Msg is the routes transaction service. No message reports a timeout or a
+// delivery: only a proof that x/ibc has verified can end a packet.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateAccount opens an intermediate account.
+  rpc CreateAccount(MsgCreateAccount) returns (MsgCreateAccountResponse);
+  // SetRoute stores the next version of a route, which is not active yet.
+  rpc SetRoute(MsgSetRoute) returns (MsgSetRouteResponse);
+  // ActivateRoute chooses the version that takes requests, or none.
+  rpc ActivateRoute(MsgActivateRoute) returns (MsgActivateRouteResponse);
+  // OpenRequest claims a request ID and pays in, if the route needs it.
+  rpc OpenRequest(MsgOpenRequest) returns (MsgOpenRequestResponse);
+  // ReportBurn records a burn on the source domain.
+  rpc ReportBurn(MsgReportBurn) returns (MsgReportBurnResponse);
+  // ConfirmAttestation checks an attested CCTP message. Anyone may.
+  rpc ConfirmAttestation(MsgConfirmAttestation) returns (MsgConfirmAttestationResponse);
+  // ConfirmMint matches a finalized mint with its request. Anyone may.
+  rpc ConfirmMint(MsgConfirmMint) returns (MsgConfirmMintResponse);
+  // SimulateMint stands in for the CCTP contract of this domain. It exists on
+  // test networks only and pays out of an account that somebody has to fund.
+  rpc SimulateMint(MsgSimulateMint) returns (MsgSimulateMintResponse);
+  // Dispatch sends the request's packet, once.
+  rpc Dispatch(MsgDispatch) returns (MsgDispatchResponse);
+  // Recover pays a request's money to its recovery destination, if it is
+  // proven that the money is there and cannot still be delivered.
+  rpc Recover(MsgRecover) returns (MsgRecoverResponse);
+  // ObserveBalance compares an account's balance with its ledger. Anyone may.
+  rpc ObserveBalance(MsgObserveBalance) returns (MsgObserveBalanceResponse);
+  // Correct records money that moved without a request.
+  rpc Correct(MsgCorrect) returns (MsgCorrectResponse);
+  // BookMint credits a mint that no request can claim. No request can claim it
+  // afterwards.
+  rpc BookMint(MsgBookMint) returns (MsgBookMintResponse);
+  // Resume ends an incident.
+  rpc Resume(MsgResume) returns (MsgResumeResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateAccount is signed by the namespace owner.
+message MsgCreateAccount {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgCreateAccount";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  repeated string denoms = 3;
+  string recovery = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgCreateAccountResponse is the response to MsgCreateAccount.
+message MsgCreateAccountResponse {
+  string address = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgSetRoute is signed by the route's owner, who also owns its account. The
+// first version creates the route and needs the namespace owner.
+message MsgSetRoute {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgSetRoute";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  // version is the number of the new version: one more than the latest.
+  uint64 version = 3;
+  RouteConfig config = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgSetRouteResponse is the response to MsgSetRoute.
+message MsgSetRouteResponse {}
+
+// MsgActivateRoute is signed by the route's owner. The channel, its
+// counterparty and the asset's trace must be as the version says.
+message MsgActivateRoute {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgActivateRoute";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  // version zero stops the route.
+  uint64 version = 3;
+}
+
+// MsgActivateRouteResponse is the response to MsgActivateRoute.
+message MsgActivateRouteResponse {}
+
+// MsgOpenRequest is signed by terms.applicant: the route's owner, or a
+// principal the route's policy grants "routes.send".
+message MsgOpenRequest {
+  option (cosmos.msg.v1.signer) = "applicant";
+  option (amino.name) = "routes/MsgOpenRequest";
+
+  string applicant = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgOpenRequestResponse is the response to MsgOpenRequest.
+message MsgOpenRequestResponse {
+  // commitment has to be the hook data of the burn.
+  bytes commitment = 1;
+}
+
+// MsgReportBurn is signed by the route's burn observer.
+message MsgReportBurn {
+  option (cosmos.msg.v1.signer) = "observer";
+  option (amino.name) = "routes/MsgReportBurn";
+
+  string observer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string request = 2;
+  Burn burn = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgReportBurnResponse is the response to MsgReportBurn.
+message MsgReportBurnResponse {}
+
+// MsgConfirmAttestation may be sent by anyone, because the attesters signed.
+message MsgConfirmAttestation {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "routes/MsgConfirmAttestation";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string request = 2;
+  // message is a CCTP version 2 message.
+  bytes message = 3;
+  // attestation is the attesters' signatures.
+  bytes attestation = 4;
+}
+
+// MsgConfirmAttestationResponse is the response to MsgConfirmAttestation.
+message MsgConfirmAttestationResponse {}
+
+// MsgConfirmMint names a mint that this chain can look up.
+message MsgConfirmMint {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "routes/MsgConfirmMint";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string request = 2;
+  string mint = 3;
+}
+
+// MsgConfirmMintResponse is the response to MsgConfirmMint.
+message MsgConfirmMintResponse {}
+
+// MsgSimulateMint hands an attested message to the simulated CCTP contract.
+message MsgSimulateMint {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "routes/MsgSimulateMint";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  bytes message = 2;
+  bytes attestation = 3;
+}
+
+// MsgSimulateMintResponse is the response to MsgSimulateMint.
+message MsgSimulateMintResponse {
+  string mint = 1;
+}
+
+// MsgDispatch is signed by the applicant, the route's owner or an operator.
+// Another try returns the packet that was already sent.
+message MsgDispatch {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "routes/MsgDispatch";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string request = 2;
+}
+
+// MsgDispatchResponse is the response to MsgDispatch.
+message MsgDispatchResponse {
+  Packet packet = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgRecover is signed by the applicant or the account's owner.
+message MsgRecover {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "routes/MsgRecover";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string request = 2;
+}
+
+// MsgRecoverResponse is the response to MsgRecover.
+message MsgRecoverResponse {
+  string recovered = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgObserveBalance takes a sample. A shortfall pauses spending.
+message MsgObserveBalance {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "routes/MsgObserveBalance";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string account = 2;
+  string denom = 3;
+}
+
+// MsgObserveBalanceResponse is the response to MsgObserveBalance.
+message MsgObserveBalanceResponse {
+  Sample sample = 1 [(gogoproto.nullable) = false];
+  // incident is the open incident, or zero.
+  uint64 incident = 2;
+}
+
+// MsgCorrect is signed by the account's owner. A debit needs an open incident
+// that it explains. A credit needs money in the account that no record and no
+// mint explains.
+message MsgCorrect {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgCorrect";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string account = 3;
+  string denom = 4;
+  // kind is a correction debit or a correction credit.
+  MovementKind kind = 5;
+  string amount = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // reference says where the movement can be found, such as a transaction.
+  string reference = 7;
+}
+
+// MsgCorrectResponse is the response to MsgCorrect.
+message MsgCorrectResponse {
+  uint64 movement = 1;
+}
+
+// MsgBookMint is signed by the account's owner. It is refused while there is a
+// request that could still confirm the mint.
+message MsgBookMint {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgBookMint";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string account = 3;
+  string adapter = 4;
+  string mint = 5;
+  // message is the CCTP message the mint was made for.
+  bytes message = 6;
+}
+
+// MsgBookMintResponse is the response to MsgBookMint.
+message MsgBookMintResponse {
+  uint64 movement = 1;
+}
+
+// MsgResume is signed by the account's owner. The sample must be later than
+// the incident and every movement, and nothing may be missing.
+message MsgResume {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "routes/MsgResume";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 incident = 2;
+  int64 sample_height = 3;
+  // reason is kept as the incident's note.
+  string reason = 4;
+}
+
+// MsgResumeResponse is the response to MsgResume.
+message MsgResumeResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "routes/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

@@ -1,0 +1,432 @@
+syntax = "proto3";
+package pledge.vaults.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/vaults/types";
+
+// HoldingTerms admits one priced asset besides the pool's own.
+message HoldingTerms {
+  string denom = 1;
+  // max_weight_bps bounds the asset's share of the pool after a purchase.
+  uint32 max_weight_bps = 2;
+  // max_price_age_seconds is how old an observation may be when it is used.
+  int64 max_price_age_seconds = 3;
+}
+
+// Terms are fixed when a pool is created, so that nobody can change what a
+// depositor agreed to.
+message Terms {
+  // denom is what the pool is counted, deposited and paid in.
+  string denom = 1;
+  repeated HoldingTerms holdings = 2 [(gogoproto.nullable) = false];
+  // exit_delay_seconds is the notice of an exit, which shares gains and losses
+  // until it settles. A new or larger credit line waits as long, so that whoever
+  // disagrees can leave first. It cannot be zero when the pool lends or holds
+  // priced assets.
+  int64 exit_delay_seconds = 3;
+  // max_assets stops deposits that would take the pool above it.
+  string max_assets = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_deposit is also the least that a partial exit pays.
+  string min_deposit = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_utilization_bps bounds the lent part of cash and loans. Zero means the
+  // pool does not lend.
+  uint32 max_utilization_bps = 6;
+  // rate_bps is the simple yearly interest on lent principal.
+  uint32 rate_bps = 7;
+  // grace_seconds is how long after its date only the manager may write off
+  // a loan. After that anyone may.
+  int64 grace_seconds = 8;
+  // subsidy_bps is the yearly rate paid on cash and loans from the pool's
+  // reserve, for as long as the reserve has funds.
+  uint32 subsidy_bps = 9;
+  // recovery_seconds spreads what comes back from a written-off loan.
+  int64 recovery_seconds = 10;
+  // max_slippage_bps is how far a trade may be worse for the pool than the
+  // reference price.
+  uint32 max_slippage_bps = 11;
+  // max_daily_trade bounds what the pool pays in trades in a day, in value.
+  string max_daily_trade = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Holding is how much of a priced asset the pool has.
+message Holding {
+  string denom = 1;
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Pool is a fund whose depositors own shares. Its amounts are its own
+// record, not account balances, so coins sent to it unasked change nothing.
+// Cash, loans, interest and holdings belong to the shares. Pending deposits,
+// what is payable, the reserve and unreleased recoveries do not.
+message Pool {
+  // id is "namespace/name".
+  string id = 1;
+  string manager = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // custody is the x/collateral vault that holds every coin of the pool.
+  string custody = 4;
+  string total_shares = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // cash is free for exits and loans.
+  string cash = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated Holding holdings = 7 [(gogoproto.nullable) = false];
+  // principal is what borrowers owe without interest.
+  string principal = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // interest is what they owe besides, times 10,000 and the seconds of a year,
+  // which keeps it exact.
+  string interest = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // debt_index is the sum of rate_bps times the seconds it applied.
+  string debt_index = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // pending_deposits waits for a price.
+  string pending_deposits = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // payable is fixed and owed to owners of settled or returned requests.
+  string payable = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // reserve funds the subsidy.
+  string reserve = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // subsidy_remainder is the part of a unit the next subsidy starts from,
+  // on the same scale as interest.
+  string subsidy_remainder = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // recovering is released to the shares evenly until recovered_unix_time.
+  string recovering = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 recovered_unix_time = 16;
+  // accrued_unix_time is up to when interest and releases are counted.
+  int64 accrued_unix_time = 17;
+  // The totals since creation.
+  string subsidy_paid = 18 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string written_off = 19 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string recovered = 20 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // trade_day is a consensus time divided by the seconds of a day.
+  int64 trade_day = 21;
+  string traded = 22 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool deposits_closed = 23;
+  uint64 last_request = 24;
+  // operations counts movements in x/collateral, whose IDs are made from it.
+  uint64 operations = 25;
+  int64 created_height = 26;
+}
+
+// Shares is what one owner has in one pool.
+message Shares {
+  string pool = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // amount includes what is locked.
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // locked waits in exit requests.
+  string locked = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// RequestKind tells the two queues of a pool apart.
+enum RequestKind {
+  REQUEST_KIND_UNSPECIFIED = 0;
+  REQUEST_KIND_DEPOSIT = 1;
+  REQUEST_KIND_EXIT = 2;
+}
+
+// RequestState is the state of a request.
+enum RequestState {
+  REQUEST_STATE_UNSPECIFIED = 0;
+  // REQUEST_STATE_PENDING waits for its date, a price or cash.
+  REQUEST_STATE_PENDING = 1;
+  REQUEST_STATE_SETTLED = 2;
+  // REQUEST_STATE_RETURNED missed the owner's bound or the pool's limits. What
+  // was not settled went back.
+  REQUEST_STATE_RETURNED = 3;
+  REQUEST_STATE_CANCELLED = 4;
+}
+
+// Request is one deposit or exit. Each queue settles in the order of its IDs.
+message Request {
+  string pool = 1;
+  uint64 id = 2;
+  string owner = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  RequestKind kind = 4;
+  // amount is coins for a deposit and shares for an exit. It never changes.
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // remaining is the part that has not settled.
+  string remaining = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_out is the least the owner still accepts for what remains, in
+  // shares for a deposit and coins for an exit.
+  string min_out = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  RequestState state = 8;
+  int64 requested_unix_time = 9;
+  // due_unix_time is when it can settle. A price must be observed then or
+  // later.
+  int64 due_unix_time = 10;
+  // operation_id is the owner's.
+  string operation_id = 11;
+  // out is what the settled part was priced at.
+  string out = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // payable is owed and unpaid. It no longer depends on the pool's value.
+  string payable = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // paid is what the owner received.
+  string paid = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 closed_height = 15;
+}
+
+// Line is one borrower's credit.
+message Line {
+  string pool = 1;
+  string borrower = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // ceiling bounds the principal.
+  string ceiling = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 active_unix_time = 4;
+  // repay_by_unix_time ends the line. A debt that is left then stops every
+  // deposit and exit until it is repaid or written off.
+  int64 repay_by_unix_time = 5;
+  string principal = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // interest has the scale of the pool's.
+  string interest = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // debt_index is the pool's index up to which interest is counted.
+  string debt_index = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // written_off is what the borrower still owes of recognized losses.
+  string written_off = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Issuer mints one denom under a ceiling. It shares nothing with the pools.
+message Issuer {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // denom is "issued/" and the ID. Only this module mints it.
+  string denom = 3;
+  // ceiling bounds the whole supply and never changes.
+  string ceiling = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string outstanding = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 created_height = 6;
+}
+
+// Minter is one account's debt to an issuer.
+message Minter {
+  string issuer = 1;
+  string minter = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string ceiling = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string outstanding = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Params bound the module's work and storage.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  uint32 max_holdings = 3;
+  // max_lines bounds the lines a pool can have, since each is read when the
+  // pool is priced.
+  uint32 max_lines = 4;
+  // max_open_requests bounds what one owner can have waiting in one pool.
+  uint32 max_open_requests = 5;
+  // max_block_settlements and max_block_pools bound the end of a block.
+  uint32 max_block_settlements = 6;
+  uint32 max_block_pools = 7;
+  // payment_gas bounds one payment at the end of a block, because a denom's
+  // send hook can run a contract.
+  uint64 payment_gas = 8;
+}
+
+// Valuation is a pool's value at the time of the answer.
+message Valuation {
+  // priced is false while an overdue loan or a price stands in the way. The
+  // reason says which.
+  bool priced = 1;
+  string reason = 2;
+  // assets_low prices exits and assets_high prices deposits. They differ
+  // only by rounding.
+  string assets_low = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string assets_high = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // liabilities is what the pool holds and its shares do not own.
+  string liabilities = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 unix_time = 6;
+}
+
+// Limits is what the pool would accept now.
+message Limits {
+  // max_deposit is zero while deposits are closed or the pool is full.
+  string max_deposit = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string min_deposit = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // liquid is the cash that exits can be paid from.
+  string liquid = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // borrowable is the cash that the utilization limit leaves for loans.
+  string borrowable = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // immediate tells whether a request would settle at once.
+  bool immediate_deposits = 5;
+  bool immediate_exits = 6;
+}
+
+// Rates are yearly, in basis points of cash and loans.
+message Rates {
+  // unsubsidized is what borrowers pay, spread over the pool.
+  uint32 unsubsidized_bps = 1;
+  // target_subsidy is what the terms promise while there is a reserve.
+  uint32 target_subsidy_bps = 2;
+  // funded_subsidy is what the reserve pays now.
+  uint32 funded_subsidy_bps = 3;
+  // funded_seconds is how long the reserve lasts at this size.
+  int64 funded_seconds = 4;
+}

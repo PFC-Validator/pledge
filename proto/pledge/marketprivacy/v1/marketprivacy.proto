@@ -1,0 +1,171 @@
+syntax = "proto3";
+package pledge.marketprivacy.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/intents/v1/intents.proto";
+import "pledge/marketexecution/v1/marketexecution.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketprivacy/types";
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  // max_step is the most reveals that one MsgAdvance loads or removes.
+  uint32 max_step = 3;
+  // max_phase_blocks bounds each phase of a round.
+  uint64 max_phase_blocks = 4;
+}
+
+// Venue is a market of x/marketexecution that takes only sealed orders. It is
+// one for good: its owner cannot open it again to orders that anyone can read.
+message Venue {
+  // market is the market's ID.
+  string market = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  VenueTerms terms = 3 [(gogoproto.nullable) = false];
+  // active lets new orders be sealed. Only governance sets it. Rounds that
+  // have orders go on without it.
+  bool active = 4;
+  int64 registered_height = 5;
+  // start_height is the first block of round 1. Zero means that the venue was
+  // never active.
+  int64 start_height = 6;
+}
+
+// VenueTerms never change. Rounds follow each other without a gap, so a
+// height alone says which round and phase it is, and no transaction is needed
+// to open or close one.
+message VenueTerms {
+  // commit_blocks is how long orders can be sealed.
+  uint64 commit_blocks = 1;
+  // reveal_blocks is how long sealed orders can be revealed.
+  uint64 reveal_blocks = 2;
+  // settle_blocks is how long the round can be matched and settled. It has to be
+  // enough for a round whose reveal phase was full, about five times
+  // reveal_blocks. The exact number depends on max_step and on max_batch_orders of
+  // x/marketexecution.
+  uint64 settle_blocks = 3;
+  // intent_type and intent_version are the only intents the venue takes.
+  string intent_type = 4;
+  uint32 intent_version = 5;
+}
+
+// Phase is a part of a round.
+enum Phase {
+  PHASE_UNSPECIFIED = 0;
+  PHASE_COMMIT = 1;
+  PHASE_REVEAL = 2;
+  PHASE_SETTLE = 3;
+  // PHASE_OVER is after the round. What did not trade cannot trade any more.
+  PHASE_OVER = 4;
+}
+
+// Round is one set of sealed orders, which trades at one price. It exists once an
+// order was sealed for it.
+message Round {
+  string market = 1;
+  uint64 number = 2;
+  // commitments counts the sealed orders. The commitment at sequence n is the
+  // n-th.
+  uint64 commitments = 3;
+  // set_digest chains every commitment in order. It is final when the commit
+  // phase ends, and every reveal names it.
+  bytes set_digest = 4;
+  uint64 reveals = 5;
+  // loaded_buys and loaded_sells count the orders that went to the book.
+  uint32 loaded_buys = 6;
+  uint32 loaded_sells = 7;
+  // dropped counts revealed orders that x/intents or the market refused.
+  uint64 dropped = 8;
+  // loaded_height is the block in which the last order went to the book. Zero
+  // means that some still have to.
+  int64 loaded_height = 9;
+  // batch is the market's last batch for the round, once nothing is left to
+  // trade. Zero means that the round is not settled, or ended before it was.
+  uint64 batch = 10;
+  // removed counts the commitments that were deleted after the round.
+  uint64 removed = 11;
+  // search is the unfinished search for the round's price.
+  pledge.marketexecution.v1.PriceSearch search = 12;
+  // price is the one price of all the round's batches, in ticks.
+  uint64 price = 13;
+  // batches counts the market's batches that traded for the round.
+  uint64 batches = 14;
+  // last_sequence is that of the round's last order in the market. Later ones
+  // do not belong to the round.
+  uint64 last_sequence = 15;
+}
+
+// Commitment is a sealed order.
+message Commitment {
+  string market = 1;
+  uint64 round = 2;
+  uint64 sequence = 3;
+  string committer = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // hash is the SHA-256 of the signing bytes of a SealedOrder.
+  bytes hash = 5;
+  int64 height = 6;
+}
+
+// SealedOrder is what a commitment hides. Its domain is
+// "pledge.marketprivacy.v1.SealedOrder". It names the committer, so that a
+// copied commitment cannot be revealed by whoever copied it.
+message SealedOrder {
+  string chain_id = 1;
+  string market = 2;
+  uint64 round = 3;
+  string committer = 4;
+  // salt is 32 bytes from a cryptographic random source. Without them a
+  // reader could try every likely order.
+  bytes salt = 5;
+  // order is the canonical encoding of the IntentDoc.
+  bytes order = 6;
+}
+
+// SetLink adds one commitment to a round's set digest. Its domain is
+// "pledge.marketprivacy.v1.SetLink".
+message SetLink {
+  string chain_id = 1;
+  string market = 2;
+  uint64 round = 3;
+  uint64 sequence = 4;
+  string committer = 5;
+  bytes hash = 6;
+  bytes previous = 7;
+}
+
+// RevealState is what became of a revealed order.
+enum RevealState {
+  REVEAL_STATE_UNSPECIFIED = 0;
+  // REVEAL_STATE_WAITING is before the order went to the book.
+  REVEAL_STATE_WAITING = 1;
+  // REVEAL_STATE_LOADED means that the order went to the book and may still be
+  // there.
+  REVEAL_STATE_LOADED = 2;
+  // REVEAL_STATE_DROPPED means that the order was refused.
+  REVEAL_STATE_DROPPED = 3;
+  // REVEAL_STATE_CLOSED means that the round is over and the order was taken
+  // out of the book.
+  REVEAL_STATE_CLOSED = 4;
+}
+
+// Reveal is an opened order.
+message Reveal {
+  string market = 1;
+  uint64 round = 2;
+  // sequence is that of the commitment.
+  uint64 sequence = 3;
+  string intent_id = 4;
+  pledge.intents.v1.IntentDoc doc = 5 [(gogoproto.nullable) = false];
+  bytes public_key = 6;
+  bytes signature = 7;
+  // side and rank sort the round: the best price first, then the commitment.
+  int32 side = 8;
+  uint64 rank = 9;
+  RevealState state = 10;
+  // reason is the registered code of the refusal.
+  string reason = 11;
+  int64 height = 12;
+}

@@ -1,0 +1,171 @@
+syntax = "proto3";
+package pledge.liquidationqueue.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/liquidationqueue/v1/liquidationqueue.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidationqueue/types";
+
+// Query is the liquidationqueue query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/params";
+  }
+  // Queue answers from committed state.
+  rpc Queue(QueryQueueRequest) returns (QueryQueueResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/queue";
+  }
+  // Queues answers from committed state.
+  rpc Queues(QueryQueuesRequest) returns (QueryQueuesResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/queues";
+  }
+  // Bid answers from committed state.
+  rpc Bid(QueryBidRequest) returns (QueryBidResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/bid";
+  }
+  // Bids answers from committed state.
+  rpc Bids(QueryBidsRequest) returns (QueryBidsResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/bids";
+  }
+  // Fill answers from committed state.
+  rpc Fill(QueryFillRequest) returns (QueryFillResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/fill";
+  }
+  // Quote answers from committed state.
+  rpc Quote(QueryQuoteRequest) returns (QueryQuoteResponse) {
+    option (google.api.http).get = "/pledge/liquidationqueue/v1/quote";
+  }
+}
+
+// Depth is what one slot can buy.
+message Depth {
+  uint32 slot = 1;
+  uint32 discount_bps = 2;
+  string active = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Custody compares a queue's records with the coins it holds.
+message Custody {
+  // settlement_owed and collateral_owed are what the records add up to.
+  string settlement_owed = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string settlement_held = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string collateral_owed = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string collateral_held = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryQueueRequest is the request of Query/Queue.
+message QueryQueueRequest {
+  string id = 1;
+}
+
+// QueryQueueResponse is the response of Query/Queue.
+message QueryQueueResponse {
+  Queue queue = 1 [(gogoproto.nullable) = false];
+  repeated Depth depth = 2 [(gogoproto.nullable) = false];
+  Custody custody = 3 [(gogoproto.nullable) = false];
+}
+
+// QueryQueuesRequest is the request of Query/Queues.
+message QueryQueuesRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryQueuesResponse is the response of Query/Queues.
+message QueryQueuesResponse {
+  repeated Queue queues = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryBidRequest is the request of Query/Bid.
+message QueryBidRequest {
+  string queue = 1;
+  uint64 id = 2;
+}
+
+// QueryBidResponse is the response of Query/Bid.
+message QueryBidResponse {
+  Bid bid = 1 [(gogoproto.nullable) = false];
+  string unspent = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string claimable = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QueryBidsRequest is the request of Query/Bids.
+message QueryBidsRequest {
+  string queue = 1;
+  string bidder = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryBidsResponse is the response of Query/Bids.
+message QueryBidsResponse {
+  repeated Bid bids = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryFillRequest is the request of Query/Fill.
+message QueryFillRequest {
+  string queue = 1;
+  string liquidation = 2;
+}
+
+// QueryFillResponse is the response of Query/Fill.
+message QueryFillResponse {
+  Fill fill = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryQuoteRequest is the request of Query/Quote.
+message QueryQuoteRequest {
+  string queue = 1;
+  string price_num = 2;
+  string price_den = 3;
+  string max_collateral = 4;
+  string target = 5;
+  uint32 max_discount_bps = 6;
+}
+
+// QueryQuoteResponse is the response of Query/Quote.
+message QueryQuoteResponse {
+  Fill fill = 1 [(gogoproto.nullable) = false];
+  int64 height = 2;
+}

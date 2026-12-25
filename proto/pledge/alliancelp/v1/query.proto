@@ -1,0 +1,219 @@
+syntax = "proto3";
+package pledge.alliancelp.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/alliancelp/v1/alliancelp.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/alliancelp/types";
+
+// Query is the Alliance LP book query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/params";
+  }
+  // Venue returns a venue and its pool as it is now.
+  rpc Venue(QueryVenueRequest) returns (QueryVenueResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/venue";
+  }
+  // Venues lists the approved pools.
+  rpc Venues(QueryVenuesRequest) returns (QueryVenuesResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/venues";
+  }
+  // Account returns an account, its current terms, balances and positions.
+  rpc Account(QueryAccountRequest) returns (QueryAccountResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/account";
+  }
+  // Accounts lists the accounts.
+  rpc Accounts(QueryAccountsRequest) returns (QueryAccountsResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/accounts";
+  }
+  // Terms lists every version of an account's terms.
+  rpc Terms(QueryTermsRequest) returns (QueryTermsResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/terms";
+  }
+  // Fundings lists who paid into an account.
+  rpc Fundings(QueryFundingsRequest) returns (QueryFundingsResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/fundings";
+  }
+  // Lots lists the deposits of a position, closed ones included.
+  rpc Lots(QueryLotsRequest) returns (QueryLotsResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/lots";
+  }
+  // Harvests lists an account's collected fees.
+  rpc Harvests(QueryHarvestsRequest) returns (QueryHarvestsResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/harvests";
+  }
+  // Unrecognized is what an account's custody holds beyond the book.
+  rpc Unrecognized(QueryUnrecognizedRequest) returns (QueryUnrecognizedResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/unrecognized";
+  }
+  // SimulatedPool returns a test pool.
+  rpc SimulatedPool(QuerySimulatedPoolRequest) returns (QuerySimulatedPoolResponse) {
+    option (google.api.http).get = "/pledge/alliancelp/v1/simulated_pool";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryVenueRequest is the request of Query/Venue.
+message QueryVenueRequest {
+  string id = 1;
+}
+
+// QueryVenueResponse is the response of Query/Venue.
+message QueryVenueResponse {
+  Venue venue = 1 [(gogoproto.nullable) = false];
+  PoolView pool = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryVenuesRequest is the request of Query/Venues.
+message QueryVenuesRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryVenuesResponse is the response of Query/Venues.
+message QueryVenuesResponse {
+  repeated Venue venues = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryAccountRequest is the request of Query/Account.
+message QueryAccountRequest {
+  string id = 1;
+}
+
+// QueryAccountResponse is the response of Query/Account.
+message QueryAccountResponse {
+  Account account = 1 [(gogoproto.nullable) = false];
+  Terms terms = 2 [(gogoproto.nullable) = false];
+  repeated Balance balances = 3 [(gogoproto.nullable) = false];
+  repeated PositionView positions = 4 [(gogoproto.nullable) = false];
+}
+
+// QueryAccountsRequest is the request of Query/Accounts.
+message QueryAccountsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryAccountsResponse is the response of Query/Accounts.
+message QueryAccountsResponse {
+  repeated Account accounts = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryTermsRequest is the request of Query/Terms.
+message QueryTermsRequest {
+  string account = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryTermsResponse is the response of Query/Terms.
+message QueryTermsResponse {
+  repeated Terms terms = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryFundingsRequest is the request of Query/Fundings.
+message QueryFundingsRequest {
+  string account = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryFundingsResponse is the response of Query/Fundings.
+message QueryFundingsResponse {
+  repeated Funding fundings = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryLotsRequest is the request of Query/Lots.
+message QueryLotsRequest {
+  string account = 1;
+  string venue = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryLotsResponse is the response of Query/Lots.
+message QueryLotsResponse {
+  repeated Lot lots = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryHarvestsRequest is the request of Query/Harvests.
+message QueryHarvestsRequest {
+  string account = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryHarvestsResponse is the response of Query/Harvests.
+message QueryHarvestsResponse {
+  repeated Harvest harvests = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryUnrecognizedRequest is the request of Query/Unrecognized.
+message QueryUnrecognizedRequest {
+  string account = 1;
+  string denom = 2;
+}
+
+// QueryUnrecognizedResponse is the response of Query/Unrecognized.
+message QueryUnrecognizedResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QuerySimulatedPoolRequest is the request of Query/SimulatedPool.
+message QuerySimulatedPoolRequest {
+  string id = 1;
+}
+
+// QuerySimulatedPoolResponse is the response of Query/SimulatedPool.
+message QuerySimulatedPoolResponse {
+  SimulatedPool pool = 1 [(gogoproto.nullable) = false];
+}
+
+// PoolView is what an adapter says about a pool.
+message PoolView {
+  // simulated repeats that the pool is a test fixture.
+  bool simulated = 1;
+  repeated cosmos.base.v1beta1.Coin reserves = 2 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  string shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // fee_index is the proven fee growth per share, scaled by 10^18.
+  string fee_index = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// PositionView is a position and what its shares would return now.
+message PositionView {
+  Position position = 1 [(gogoproto.nullable) = false];
+  repeated cosmos.base.v1beta1.Coin underlying = 2 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  bool simulated = 3;
+}

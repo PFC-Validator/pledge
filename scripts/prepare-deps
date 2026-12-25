@@ -82,7 +82,7 @@ def prepare(stage):
                    cwd=sdk, env=ENV, check=True)
 
     modules = [
-        ("github.com/cometbft/cometbft@v0.40.1", "comet", ["comet-genesis-reference", "comet-legacy-events", "comet-wallet-status"]),
+        ("github.com/cometbft/cometbft@v0.40.1", "comet", ["comet-genesis-reference", "comet-legacy-events", "comet-wallet-status", "comet-rpc-events"]),
         ("github.com/cosmos/iavl@v1.2.9", "iavl", ["iavl-v1.2.9-pruning"]),
         ("github.com/CosmWasm/wasmd@v0.70.6", "wasmd", ["wasmd-v0.70.6", "wasmd-fee-version", "wasmd-build-address"]),
         ("github.com/cosmos/ibc-go/modules/capability@v1.0.1", "capability", ["capability-v1.0.1-sdk55"]),

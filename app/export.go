@@ -1,19 +1,28 @@
 package app
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"log"
+	"maps"
 
 	tmproto "github.com/cometbft/cometbft/proto/tendermint/types"
 
 	servertypes "github.com/cosmos/cosmos-sdk/server/types"
 	sdk "github.com/cosmos/cosmos-sdk/types"
+	distrtypes "github.com/cosmos/cosmos-sdk/x/distribution/types"
 	slashingtypes "github.com/cosmos/cosmos-sdk/x/slashing/types"
 	"github.com/cosmos/cosmos-sdk/x/staking"
 	stakingtypes "github.com/cosmos/cosmos-sdk/x/staking/types"
 
 	storetypes "github.com/cosmos/cosmos-sdk/store/v2/types"
+
+	"github.com/terra-money/core/v2/app/keepers"
+	policytypes "github.com/terra-money/core/v2/x/policy/types"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
 )
 
 // ExportAppStateAndValidators exports the state of the application for a genesis
@@ -38,6 +47,14 @@ func (app *TerraApp) ExportAppStateAndValidators(
 	if err != nil {
 		return servertypes.ExportedApp{}, err
 	}
+	if forZeroHeight && !app.hasPledgewayState(genState) {
+		app.forgetWatching(genState)
+	} else if forZeroHeight {
+		// These records hold heights: when a signature was accepted, when a
+		// delay ends. Signed documents quote some, so they cannot be moved
+		// back. The new chain keeps the records by continuing the numbering.
+		height = app.LastBlockHeight() + 1
+	}
 	appState, err := json.MarshalIndent(genState, "", "  ")
 	if err != nil {
 		return servertypes.ExportedApp{}, err
@@ -53,6 +70,43 @@ func (app *TerraApp) ExportAppStateAndValidators(
 		Height:          height,
 		ConsensusParams: app.BaseApp.GetConsensusParams(ctx),
 	}, nil
+}
+
+// forgetWatching drops what x/scoring has counted while nothing asked for it. It
+// counts from the first block on, and the new chain starts again.
+func (app *TerraApp) forgetWatching(state map[string]json.RawMessage) {
+	var watch scoringtypes.GenesisState
+	app.appCodec.MustUnmarshalJSON(state[scoringtypes.ModuleName], &watch)
+	if len(watch.Scorecards) > 0 || len(watch.Pools.Pools) > 0 {
+		return
+	}
+	fresh := scoringtypes.DefaultGenesis()
+	fresh.Params = watch.Params
+	state[scoringtypes.ModuleName] = app.appCodec.MustMarshalJSON(fresh)
+}
+
+// hasPledgewayState tells whether any of the modules of v2.24 was used. The
+// namespace that x/vaults takes for itself in every genesis does not count, and
+// neither does what x/scoring counts before it has a scorecard.
+func (app *TerraApp) hasPledgewayState(state map[string]json.RawMessage) bool {
+	unused := app.DefaultGenesis()
+	state = maps.Clone(state)
+	app.forgetWatching(state)
+	var names, claimed policytypes.GenesisState
+	app.appCodec.MustUnmarshalJSON(state[policytypes.ModuleName], &names)
+	app.appCodec.MustUnmarshalJSON(unused[policytypes.ModuleName], &claimed)
+	for _, n := range names.Namespaces {
+		if n.Name == vaultstypes.ModuleName && n.Owner == vaultstypes.CustodyAddress().String() {
+			claimed.Namespaces = append(claimed.Namespaces, n)
+		}
+	}
+	unused[policytypes.ModuleName] = app.appCodec.MustMarshalJSON(&claimed)
+	for _, name := range keepers.PledgewayModules {
+		if !bytes.Equal(state[name], unused[name]) {
+			return true
+		}
+	}
+	return false
 }
 
 // prepare for fresh start at zero height
@@ -90,7 +144,7 @@ func (app *TerraApp) prepForZeroHeightGenesis(ctx context.Context, jailAllowedAd
 			panic(err)
 		}
 		_, err = app.Keepers.DistrKeeper.WithdrawValidatorCommission(ctx, operatorAddr)
-		if err != nil {
+		if err != nil && !errors.Is(err, distrtypes.ErrNoValidatorCommission) {
 			panic(err)
 		}
 		return false
@@ -201,7 +255,7 @@ func (app *TerraApp) prepForZeroHeightGenesis(ctx context.Context, jailAllowedAd
 	counter := int16(0)
 
 	for ; iter.Valid(); iter.Next() {
-		addr := sdk.ValAddress(iter.Key()[1:])
+		addr := sdk.ValAddress(stakingtypes.AddressFromValidatorsKey(iter.Key()))
 		validator, err := app.Keepers.StakingKeeper.GetValidator(ctx, addr)
 		if err != nil {
 			panic(err)

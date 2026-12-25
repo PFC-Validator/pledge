@@ -5,6 +5,7 @@ import (
 	"github.com/cosmos/gogoproto/proto"
 
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
+	marketdatatypes "github.com/terra-money/core/v2/x/marketdata/types"
 )
 
 // LiquidStakingPoolPath is the query that gives contracts the xLUNA rate:
@@ -28,10 +29,14 @@ const (
 // upgrade binary.
 func AcceptedQueries() wasmkeeper.AcceptedQueries {
 	return wasmkeeper.AcceptedQueries{
-		LiquidStakingRatePath:          func() proto.Message { return &liquidstakingtypes.QueryExchangeRateResponse{} },
-		LiquidStakingCommittedRatePath: func() proto.Message { return &liquidstakingtypes.QueryCommittedExchangeRateResponse{} },
-		LiquidStakingSnapshotPath:      func() proto.Message { return &liquidstakingtypes.QueryWasmSnapshotResponse{} },
-		LiquidStakingPreviewPath:       func() proto.Message { return &liquidstakingtypes.QueryDepositPreviewResponse{} },
-		LiquidStakingPoolPath:          func() proto.Message { return &liquidstakingtypes.QueryPoolResponse{} },
+		"/pledge.marketdata.v1.Query/Asset":            func() proto.Message { return &marketdatatypes.QueryAssetResponse{} },
+		"/pledge.marketdata.v1.Query/AssetByReference": func() proto.Message { return &marketdatatypes.QueryAssetResponse{} },
+		"/pledge.marketdata.v1.Query/Observation":      func() proto.Message { return &marketdatatypes.QueryObservationResponse{} },
+		"/pledge.marketdata.v1.Query/Quote":            func() proto.Message { return &marketdatatypes.QueryQuoteResponse{} },
+		LiquidStakingRatePath:                          func() proto.Message { return &liquidstakingtypes.QueryExchangeRateResponse{} },
+		LiquidStakingCommittedRatePath:                 func() proto.Message { return &liquidstakingtypes.QueryCommittedExchangeRateResponse{} },
+		LiquidStakingSnapshotPath:                      func() proto.Message { return &liquidstakingtypes.QueryWasmSnapshotResponse{} },
+		LiquidStakingPreviewPath:                       func() proto.Message { return &liquidstakingtypes.QueryDepositPreviewResponse{} },
+		LiquidStakingPoolPath:                          func() proto.Message { return &liquidstakingtypes.QueryPoolResponse{} },
 	}
 }

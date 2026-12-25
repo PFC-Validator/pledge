@@ -1,0 +1,85 @@
+syntax = "proto3";
+package pledge.marketapps.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/marketapps/v1/marketapps.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketapps/types";
+
+// Msg is the marketapps transaction service. An app is paused with x/policy or
+// x/operationalrisk, by the roles that its scopes name there.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // PublishVersion adds the next version of an app, or registers the app with
+  // its first.
+  rpc PublishVersion(MsgPublishVersion) returns (MsgPublishVersionResponse);
+  // RetireVersion stops new intents of a version for good.
+  rpc RetireVersion(MsgRetireVersion) returns (MsgRetireVersionResponse);
+  // SetListing lets a version trade tokens that are not fixtures, or takes
+  // that back.
+  rpc SetListing(MsgSetListing) returns (MsgSetListingResponse);
+  // UpdateParams replaces the parameters.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgPublishVersion is signed by the owner of the app's namespace.
+message MsgPublishVersion {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketapps/MsgPublishVersion";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string app = 2;
+  // number is the app's latest version plus one.
+  uint32 number = 3;
+  Release release = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgPublishVersionResponse is the response to MsgPublishVersion.
+message MsgPublishVersionResponse {
+  // existing tells that the same version was published before.
+  bool existing = 1;
+}
+
+// MsgRetireVersion is signed by the owner of the app's namespace.
+message MsgRetireVersion {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketapps/MsgRetireVersion";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string app = 2;
+  uint32 number = 3;
+}
+
+// MsgRetireVersionResponse is the response to MsgRetireVersion.
+message MsgRetireVersionResponse {}
+
+// MsgSetListing is signed by governance.
+message MsgSetListing {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "marketapps/MsgSetListing";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string app = 2;
+  uint32 number = 3;
+  bool listed = 4;
+  string reference = 5;
+}
+
+// MsgSetListingResponse is the response to MsgSetListing.
+message MsgSetListingResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "marketapps/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

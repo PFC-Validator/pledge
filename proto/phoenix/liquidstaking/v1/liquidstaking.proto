@@ -79,7 +79,9 @@ message Params {
   // away, as a share of bonded stake at the cutoff. 10000 sets no cap.
   uint32 max_validator_movement_bps = 18;
   // max_epoch_movement_bps caps the total redelegated in an epoch, as a
-  // share of bonded stake at the cutoff. 10000 sets no cap.
+  // share of bonded stake at the cutoff. 10000 sets no cap. While the policy
+  // follows scores, at most a tenth of the module's stake leaves validators in
+  // good standing in an epoch, whatever is set here.
   uint32 max_epoch_movement_bps = 19;
   // movement_page_size is the number of redelegations one block executes.
   // Zero disables module redelegation.
@@ -146,6 +148,31 @@ message PolicyRevision {
     (gogoproto.customtype) = "cosmossdk.io/math.LegacyDec",
     (gogoproto.nullable) = false
   ];
+  // scorecard is an x/scoring scorecard of validators. When it is set, each
+  // epoch gives targets to the validators with the best published scores, in
+  // proportion to their scores. The weights above are then used only until
+  // there are scores, and may be empty.
+  string scorecard = 5;
+  // max_scored_validators is how many of them get a target.
+  uint32 max_scored_validators = 6;
+  // min_scored_validators is how many have to be fit for one. With fewer the
+  // last scored table is used again, so that the stake does not gather on a
+  // few validators. For the same reason none of them gets a larger part of the
+  // targets than one of this many equal ones would.
+  uint32 min_scored_validators = 7;
+  // excluded are validators that get no target whatever their score is.
+  repeated string excluded = 8 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+}
+
+// ScoredTable is the last table that scores made for a scorecard. While there
+// are no scores to use, each epoch checks it again as a whole, so a validator
+// that was unfit for an epoch comes back.
+message ScoredTable {
+  string scorecard = 1;
+  // period is the x/scoring period it comes from. It is zero for the table
+  // that was in force when the scorecard was chosen.
+  uint64 period = 2;
+  repeated ValidatorWeight weights = 3 [(gogoproto.nullable) = false];
 }
 
 // EpochState is the schedule and the per-epoch counters.
@@ -169,6 +196,11 @@ message EpochState {
   // eligible is the weight table of validators that passed the eligibility
   // check at this epoch's cutoff.
   repeated ValidatorWeight eligible = 6 [(gogoproto.nullable) = false];
+  // score_period is the x/scoring period whose scores are the weights of
+  // eligible. It is zero when they come from the revision's own table.
+  uint64 score_period = 7;
+  // last_scored is set while the active revision has a scorecard.
+  ScoredTable last_scored = 8;
 }
 
 // StepResult records one boundary step.

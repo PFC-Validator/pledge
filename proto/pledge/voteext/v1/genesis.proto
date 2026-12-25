@@ -1,0 +1,12 @@
+syntax = "proto3";
+package pledge.voteext.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/voteext/v1/voteext.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/voteext/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Status status = 1 [(gogoproto.nullable) = false];
+}

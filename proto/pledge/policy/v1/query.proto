@@ -1,0 +1,172 @@
+syntax = "proto3";
+package pledge.policy.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/policy/v1/policy.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/policy/types";
+
+// Query is the policy query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/params";
+  }
+  // Namespace answers from committed state.
+  rpc Namespace(QueryNamespaceRequest) returns (QueryNamespaceResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/namespace";
+  }
+  // Rules answers from committed state.
+  rpc Rules(QueryRulesRequest) returns (QueryRulesResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/rules";
+  }
+  // Decision answers from committed state.
+  rpc Decision(QueryDecisionRequest) returns (QueryDecisionResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/decision";
+  }
+  // Budget answers from committed state.
+  rpc Budget(QueryBudgetRequest) returns (QueryBudgetResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/budget";
+  }
+  // Pauses answers from committed state.
+  rpc Pauses(QueryPausesRequest) returns (QueryPausesResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/pauses";
+  }
+  // BlockedWallets answers from committed state.
+  rpc BlockedWallets(QueryBlockedWalletsRequest) returns (QueryBlockedWalletsResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/blocked_wallets";
+  }
+  // Beneficiary answers from committed state.
+  rpc Beneficiary(QueryBeneficiaryRequest) returns (QueryBeneficiaryResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/beneficiary";
+  }
+  // PendingChange answers from committed state.
+  rpc PendingChange(QueryPendingChangeRequest) returns (QueryPendingChangeResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/pending_change";
+  }
+  // Feed answers from committed state.
+  rpc Feed(QueryFeedRequest) returns (QueryFeedResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/feed";
+  }
+  // FeedEntry answers from committed state.
+  rpc FeedEntry(QueryFeedEntryRequest) returns (QueryFeedEntryResponse) {
+    option (google.api.http).get = "/pledge/policy/v1/feed_entry";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryNamespaceRequest is the request of Query/Namespace.
+message QueryNamespaceRequest {
+  string name = 1;
+}
+
+// QueryNamespaceResponse is the response of Query/Namespace.
+message QueryNamespaceResponse {
+  Namespace namespace = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryRulesRequest is the request of Query/Rules.
+message QueryRulesRequest {
+  string scope = 1;
+}
+
+// QueryRulesResponse is the response of Query/Rules.
+message QueryRulesResponse {
+  Rules rules = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryDecisionRequest is the request of Query/Decision.
+message QueryDecisionRequest {
+  Action action = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryDecisionResponse is the response of Query/Decision.
+message QueryDecisionResponse {
+  Decision decision = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryBudgetRequest is the request of Query/Budget.
+message QueryBudgetRequest {
+  string scope = 1;
+  string denom = 2;
+}
+
+// QueryBudgetResponse is the response of Query/Budget.
+message QueryBudgetResponse {
+  BudgetState budget = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPausesRequest is the request of Query/Pauses.
+message QueryPausesRequest {
+  string scope = 1;
+}
+
+// QueryPausesResponse is the response of Query/Pauses.
+message QueryPausesResponse {
+  repeated Pause pauses = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryBlockedWalletsRequest is the request of Query/BlockedWallets.
+message QueryBlockedWalletsRequest {
+  string scope = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryBlockedWalletsResponse is the response of Query/BlockedWallets.
+message QueryBlockedWalletsResponse {
+  repeated BlockedWallet wallets = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryBeneficiaryRequest is the request of Query/Beneficiary.
+message QueryBeneficiaryRequest {
+  string scope = 1;
+  string address = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QueryBeneficiaryResponse is the response of Query/Beneficiary.
+message QueryBeneficiaryResponse {
+  Beneficiary beneficiary = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPendingChangeRequest is the request of Query/PendingChange.
+message QueryPendingChangeRequest {
+  uint64 id = 1;
+}
+
+// QueryPendingChangeResponse is the response of Query/PendingChange.
+message QueryPendingChangeResponse {
+  PendingChange change = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryFeedRequest is the request of Query/Feed.
+message QueryFeedRequest {
+  string id = 1;
+}
+
+// QueryFeedResponse is the response of Query/Feed.
+message QueryFeedResponse {
+  Feed feed = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryFeedEntryRequest is the request of Query/FeedEntry.
+message QueryFeedEntryRequest {
+  string feed = 1;
+  string address = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QueryFeedEntryResponse is the response of Query/FeedEntry.
+message QueryFeedEntryResponse {
+  FeedEntry entry = 1 [(gogoproto.nullable) = false];
+}

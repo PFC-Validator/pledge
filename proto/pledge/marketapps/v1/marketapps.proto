@@ -1,0 +1,120 @@
+syntax = "proto3";
+package pledge.marketapps.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketapps/types";
+
+// Params bound the module's storage and say which tokens are fixtures.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  uint32 max_list_length = 3;
+  uint32 max_text_length = 4;
+  // max_fee_bps bounds the sum of a version's own fees.
+  uint32 max_fee_bps = 5;
+  // fixture_denoms are the test tokens. A version that governance has not
+  // listed can trade nothing else.
+  repeated string fixture_denoms = 6;
+}
+
+// App is a registered application. Its owner is the owner of its namespace.
+message App {
+  // id is "namespace/name". It is also the app's scope in x/policy, and
+  // "service/<id>" is its scope in x/operationalrisk.
+  string id = 1;
+  // latest is the number of its newest version.
+  uint32 latest = 2;
+  int64 registered_height = 3;
+}
+
+// Version is one immutable release of an app and the rules for its intents.
+message Version {
+  string app = 1;
+  uint32 number = 2;
+  Release release = 3 [(gogoproto.nullable) = false];
+  // retired stops new intents. The ones that are open keep their rules.
+  bool retired = 4;
+  // listed lets the version trade tokens that are not fixtures. Only
+  // governance sets it.
+  bool listed = 5;
+  // listing_reference is what governance decided on, such as a proposal.
+  string listing_reference = 6;
+  int64 published_height = 7;
+}
+
+// Release is what an app's owner declares.
+message Release {
+  // template and template_version name the design the app was made from.
+  string template = 1;
+  string template_version = 2;
+  // schemas pin the message formats of the app.
+  repeated Schema schemas = 3 [(gogoproto.nullable) = false];
+  // contracts are the app's contracts and the code each must run. While one
+  // runs other code, the version takes no new intents.
+  repeated Contract contracts = 4 [(gogoproto.nullable) = false];
+  // intents are the x/intents types whose intents belong to this version. No
+  // other version can have the same one.
+  repeated IntentRef intents = 5 [(gogoproto.nullable) = false];
+  // markets are the x/marketexecution markets it may trade in. "rfq" stands
+  // for quoted trades.
+  repeated string markets = 6;
+  // limits name every token the version may trade and the most that one intent
+  // can authorize of it.
+  repeated Limit limits = 7 [(gogoproto.nullable) = false];
+  // fees are what the app takes from the output of a quoted trade. The user
+  // signs them in the acceptance. The community fee is not here: governance
+  // sets it, and no app can change it.
+  repeated Fee fees = 8 [(gogoproto.nullable) = false];
+}
+
+// Schema is the published form of one message.
+message Schema {
+  string name = 1;
+  bytes sha256 = 2;
+}
+
+// Contract is a contract of the app.
+message Contract {
+  string address = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 code_id = 2;
+  // checksum is the SHA-256 of the code.
+  bytes checksum = 3;
+}
+
+// IntentRef is one version of an intent type.
+message IntentRef {
+  string type = 1;
+  uint32 version = 2;
+}
+
+// Limit bounds a token.
+message Limit {
+  string denom = 1;
+  string max_amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Fee is a share of a trade's output.
+message Fee {
+  string recipient = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint32 bps = 2;
+}
+
+// Binding says which version an intent type belongs to.
+message Binding {
+  IntentRef intent = 1 [(gogoproto.nullable) = false];
+  string app = 2;
+  uint32 version = 3;
+}
+
+// OpenIntent is an intent that was opened under a version's rules.
+message OpenIntent {
+  string intent_id = 1;
+  string app = 2;
+  uint32 version = 3;
+}

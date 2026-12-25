@@ -1,0 +1,227 @@
+syntax = "proto3";
+package pledge.obligations.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/obligations/v1/obligations.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/obligations/types";
+
+// Msg is the obligations transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // OpenObligation proposes a claim.
+  rpc OpenObligation(MsgOpenObligation) returns (MsgOpenObligationResponse);
+  // Approve links the buyer's attestation. Anyone may relay it.
+  rpc Approve(MsgApprove) returns (MsgApproveResponse);
+  // CancelObligation drops a claim that was never funded.
+  rpc CancelObligation(MsgCancelObligation) returns (MsgCancelObligationResponse);
+  // RecordCollection allocates a cleared receipt.
+  rpc RecordCollection(MsgRecordCollection) returns (MsgRecordCollectionResponse);
+  // Transfer pays a beneficiary and keeps a receipt of it.
+  rpc Transfer(MsgTransfer) returns (MsgTransferResponse);
+  // RecordRemittance allocates a transfer to waterfall tiers.
+  rpc RecordRemittance(MsgRecordRemittance) returns (MsgRecordRemittanceResponse);
+  // Dispute opens an exception.
+  rpc Dispute(MsgDispute) returns (MsgDisputeResponse);
+  // Resolve settles an exception, with an adjustment if one is needed.
+  rpc Resolve(MsgResolve) returns (MsgResolveResponse);
+  // Adjust posts a credit note, charge or write-off.
+  rpc Adjust(MsgAdjust) returns (MsgAdjustResponse);
+  // Close closes a claim that an adjustment, not a payment, completed.
+  rpc Close(MsgClose) returns (MsgCloseResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgOpenObligation is signed by the supplier, funder or servicer. The signer
+// need not own the namespace, but the namespace owner must have registered
+// both issuers in it.
+message MsgOpenObligation {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "obligations/MsgOpenObligation";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgOpenObligationResponse is the response to MsgOpenObligation.
+message MsgOpenObligationResponse {
+  bytes commitment = 1;
+}
+
+// MsgApprove links the buyer's approval.
+message MsgApprove {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "obligations/MsgApprove";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string obligation = 2;
+  string attestation_id = 3;
+}
+
+// MsgApproveResponse is the response to MsgApprove.
+message MsgApproveResponse {}
+
+// MsgCancelObligation is signed by whoever opened it, or the funder.
+message MsgCancelObligation {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "obligations/MsgCancelObligation";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string obligation = 2;
+  string reason = 3;
+}
+
+// MsgCancelObligationResponse is the response to MsgCancelObligation.
+message MsgCancelObligationResponse {}
+
+// MsgRecordCollection is signed by the servicer of every obligation named.
+message MsgRecordCollection {
+  option (cosmos.msg.v1.signer) = "servicer";
+  option (amino.name) = "obligations/MsgRecordCollection";
+
+  string servicer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string attestation_id = 3;
+  repeated Allocation allocations = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgRecordCollectionResponse is the response to MsgRecordCollection.
+message MsgRecordCollectionResponse {
+  string unallocated = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgTransfer pays a beneficiary. A payment to the community pool's account is
+// credited to the pool.
+message MsgTransfer {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "obligations/MsgTransfer";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string beneficiary = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+  // servicer is the only account that may allocate the transfer, so that
+  // nobody else can claim it for another obligation. Empty means the payer.
+  string servicer = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgTransferResponse is the response to MsgTransfer.
+message MsgTransferResponse {
+  string transfer_id = 1;
+}
+
+// MsgRecordRemittance is signed by the servicer of every obligation named,
+// who must also be the transfer's servicer.
+message MsgRecordRemittance {
+  option (cosmos.msg.v1.signer) = "servicer";
+  option (amino.name) = "obligations/MsgRecordRemittance";
+
+  string servicer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string transfer_id = 3;
+  repeated Allocation allocations = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgRecordRemittanceResponse is the response to MsgRecordRemittance.
+message MsgRecordRemittanceResponse {
+  string unallocated = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated string closed = 2;
+}
+
+// MsgDispute is signed by any party to the obligation.
+message MsgDispute {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "obligations/MsgDispute";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string obligation = 2;
+  string reason = 3;
+}
+
+// MsgDisputeResponse is the response to MsgDispute.
+message MsgDisputeResponse {
+  uint64 exception_id = 1;
+}
+
+// MsgResolve is signed by the resolver.
+message MsgResolve {
+  option (cosmos.msg.v1.signer) = "resolver";
+  option (amino.name) = "obligations/MsgResolve";
+
+  string resolver = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  uint64 exception_id = 3;
+  string resolution = 4;
+  // reverse_collection takes back what a revoked or corrected receipt posted
+  // to this obligation, with a compensating entry.
+  bool reverse_collection = 5;
+}
+
+// MsgResolveResponse is the response to MsgResolve.
+message MsgResolveResponse {}
+
+// MsgAdjust is signed by the resolver.
+message MsgAdjust {
+  option (cosmos.msg.v1.signer) = "resolver";
+  option (amino.name) = "obligations/MsgAdjust";
+
+  string resolver = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string obligation = 3;
+  // amount lowers what is still to collect, in currency units. A negative
+  // amount raises it.
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // kind is one of: credit_note, charge, write_off.
+  string kind = 5;
+  string reason = 6;
+}
+
+// MsgAdjustResponse is the response to MsgAdjust.
+message MsgAdjustResponse {}
+
+// MsgClose is signed by the servicer or the resolver.
+message MsgClose {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "obligations/MsgClose";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string obligation = 2;
+}
+
+// MsgCloseResponse is the response to MsgClose.
+message MsgCloseResponse {
+  // closed is false when evidence of the obligation turned out to be invalid.
+  // The obligation is then still open and has a new exception for each.
+  bool closed = 1;
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "obligations/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

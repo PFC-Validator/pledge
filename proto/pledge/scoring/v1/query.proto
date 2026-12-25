@@ -1,0 +1,130 @@
+syntax = "proto3";
+package pledge.scoring.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/scoring/v1/scoring.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/scoring/types";
+
+// Query is the scoring query service. Every query but Preview is also a GET
+// request whose fields are URL parameters.
+service Query {
+  // Status returns the parameters and the running period.
+  rpc Status(QueryStatusRequest) returns (QueryStatusResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/status";
+  }
+  // Scorecards lists every scorecard, with its steward and its weights.
+  rpc Scorecards(QueryScorecardsRequest) returns (QueryScorecardsResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/scorecards";
+  }
+  // Scores returns a publication, the highest score first.
+  rpc Scores(QueryScoresRequest) returns (QueryScoresResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/scores";
+  }
+  // Preview scores the last closed period with other weights, so that they can
+  // be judged before anyone signs or votes for them. It changes nothing.
+  rpc Preview(QueryPreviewRequest) returns (QueryPreviewResponse) {
+    option (google.api.http) = {
+      post: "/pledge/scoring/v1/preview"
+      body: "*"
+    };
+  }
+  // Ratings lists the ratings of a scorecard.
+  rpc Ratings(QueryRatingsRequest) returns (QueryRatingsResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/ratings";
+  }
+  // Validator returns what the chain has counted for a validator.
+  rpc Validator(QueryValidatorRequest) returns (QueryValidatorResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/validator";
+  }
+  // Pools lists the watched pools and their records.
+  rpc Pools(QueryPoolsRequest) returns (QueryPoolsResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/pools";
+  }
+  // AllianceGauge returns how x/alliance's reward weights follow the scores.
+  rpc AllianceGauge(QueryAllianceGaugeRequest) returns (QueryAllianceGaugeResponse) {
+    option (google.api.http).get = "/pledge/scoring/v1/alliance_gauge";
+  }
+}
+
+// QueryStatusRequest is the request of Query/Status.
+message QueryStatusRequest {}
+
+// QueryStatusResponse is the response of Query/Status.
+message QueryStatusResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+  State state = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryScorecardsRequest is the request of Query/Scorecards.
+message QueryScorecardsRequest {}
+
+// QueryScorecardsResponse is the response of Query/Scorecards.
+message QueryScorecardsResponse {
+  repeated Scorecard scorecards = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryScoresRequest is the request of Query/Scores.
+message QueryScoresRequest {
+  string scorecard = 1;
+  // period is a closed one. Zero means the last.
+  uint64 period = 2;
+}
+
+// QueryScoresResponse is the response of Query/Scores.
+message QueryScoresResponse {
+  Publication publication = 1 [(gogoproto.nullable) = false];
+  repeated Score scores = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryPreviewRequest is the request of Query/Preview.
+message QueryPreviewRequest {
+  string scorecard = 1;
+  // weights name every criterion in order. None means the scorecard's own.
+  repeated MetricWeight weights = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryPreviewResponse is the response of Query/Preview.
+message QueryPreviewResponse {
+  uint64 period = 1;
+  repeated Score scores = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryRatingsRequest is the request of Query/Ratings.
+message QueryRatingsRequest {
+  string scorecard = 1;
+}
+
+// QueryRatingsResponse is the response of Query/Ratings.
+message QueryRatingsResponse {
+  repeated Rating ratings = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryValidatorRequest is the request of Query/Validator.
+message QueryValidatorRequest {
+  string validator = 1 [(cosmos_proto.scalar) = "cosmos.ValidatorAddressString"];
+}
+
+// QueryValidatorResponse is the response of Query/Validator.
+message QueryValidatorResponse {
+  ValidatorRecord record = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPoolsRequest is the request of Query/Pools.
+message QueryPoolsRequest {}
+
+// QueryPoolsResponse is the response of Query/Pools.
+message QueryPoolsResponse {
+  PoolSet pools = 1 [(gogoproto.nullable) = false];
+  repeated PoolRecord records = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryAllianceGaugeRequest is the request of Query/AllianceGauge.
+message QueryAllianceGaugeRequest {}
+
+// QueryAllianceGaugeResponse is the response of Query/AllianceGauge.
+message QueryAllianceGaugeResponse {
+  AllianceGauge gauge = 1 [(gogoproto.nullable) = false];
+}

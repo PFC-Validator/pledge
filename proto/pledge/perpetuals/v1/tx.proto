@@ -1,0 +1,372 @@
+syntax = "proto3";
+package pledge.perpetuals.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/perpetuals/v1/perpetuals.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/perpetuals/types";
+
+// Msg is the perpetuals transaction service. Orders are opened by
+// x/intents, with a signature under handler "perpetuals.order".
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateMarket opens an inactive market.
+  rpc CreateMarket(MsgCreateMarket) returns (MsgCreateMarketResponse);
+  // ActivateMarket starts trading. Governance only.
+  rpc ActivateMarket(MsgActivateMarket) returns (MsgActivateMarketResponse);
+  // ProposeConfig, ApproveConfig and CancelConfig change a market's rules.
+  rpc ProposeConfig(MsgProposeConfig) returns (MsgProposeConfigResponse);
+  rpc ApproveConfig(MsgApproveConfig) returns (MsgApproveConfigResponse);
+  rpc CancelConfig(MsgCancelConfig) returns (MsgCancelConfigResponse);
+  // FundInsurance pays into a market's insurance fund. Nobody gets it back
+  // before the market is settled.
+  rpc FundInsurance(MsgFundInsurance) returns (MsgFundInsuranceResponse);
+  // WithdrawInsurance returns what is left to the owner.
+  rpc WithdrawInsurance(MsgWithdrawInsurance) returns (MsgWithdrawInsuranceResponse);
+  // Deposit adds margin. It needs neither a price nor a permission.
+  rpc Deposit(MsgDeposit) returns (MsgDepositResponse);
+  // Withdraw pays a trader margin that no position needs.
+  rpc Withdraw(MsgWithdraw) returns (MsgWithdrawResponse);
+  // SettleFills settles matches of signed orders, in the order given.
+  rpc SettleFills(MsgSettleFills) returns (MsgSettleFillsResponse);
+  // CancelOrder withdraws what is left of an order, also before it arrives.
+  rpc CancelOrder(MsgCancelOrder) returns (MsgCancelOrderResponse);
+  // Liquidate closes lots of a position below its maintenance margin against a
+  // signed order.
+  rpc Liquidate(MsgLiquidate) returns (MsgLiquidateResponse);
+  // SettleLoss moves a position's unrealized loss to the pool, as far as
+  // others have a claim to it. The position's equity stays the same.
+  rpc SettleLoss(MsgSettleLoss) returns (MsgSettleLossResponse);
+  // AccrueFunding does what is due in a market. Every use of the market and the
+  // start of a block do it too.
+  rpc AccrueFunding(MsgAccrueFunding) returns (MsgAccrueFundingResponse);
+  // EndMarket makes a market settlement-only, for good.
+  rpc EndMarket(MsgEndMarket) returns (MsgEndMarketResponse);
+  // SetFinalPrice works only when no price was observed in time.
+  rpc SetFinalPrice(MsgSetFinalPrice) returns (MsgSetFinalPriceResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateMarket is signed by the owner of the market's namespace.
+message MsgCreateMarket {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "perpetuals/MsgCreateMarket";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  Config config = 4 [(gogoproto.nullable) = false];
+}
+
+// MsgCreateMarketResponse is the response to MsgCreateMarket.
+message MsgCreateMarketResponse {
+  string custody = 1;
+  // commitment is what the activation has to name.
+  bytes commitment = 2;
+}
+
+// MsgActivateMarket names the exact rules that were approved.
+message MsgActivateMarket {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "perpetuals/MsgActivateMarket";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  bytes commitment = 3;
+}
+
+// MsgActivateMarketResponse is the response to MsgActivateMarket.
+message MsgActivateMarketResponse {}
+
+// MsgProposeConfig is signed by the market's owner. The version is assigned.
+message MsgProposeConfig {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "perpetuals/MsgProposeConfig";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  Config config = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgProposeConfigResponse is the response to MsgProposeConfig.
+message MsgProposeConfigResponse {
+  uint64 version = 1;
+  bytes commitment = 2;
+}
+
+// MsgApproveConfig is signed by the market's risk authority.
+message MsgApproveConfig {
+  option (cosmos.msg.v1.signer) = "risk_authority";
+  option (amino.name) = "perpetuals/MsgApproveConfig";
+
+  string risk_authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  bytes commitment = 3;
+  int64 effective_height = 4;
+}
+
+// MsgApproveConfigResponse is the response to MsgApproveConfig.
+message MsgApproveConfigResponse {}
+
+// MsgCancelConfig is signed by the owner or the risk authority.
+message MsgCancelConfig {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "perpetuals/MsgCancelConfig";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+}
+
+// MsgCancelConfigResponse is the response to MsgCancelConfig.
+message MsgCancelConfigResponse {}
+
+// MsgFundInsurance can be sent by anyone.
+message MsgFundInsurance {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "perpetuals/MsgFundInsurance";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgFundInsuranceResponse is the response to MsgFundInsurance.
+message MsgFundInsuranceResponse {
+  string insurance = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdrawInsurance is signed by the owner, while the market is inactive or
+// after it is settled.
+message MsgWithdrawInsurance {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "perpetuals/MsgWithdrawInsurance";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+}
+
+// MsgWithdrawInsuranceResponse is the response to MsgWithdrawInsurance.
+message MsgWithdrawInsuranceResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgDeposit is signed by whoever pays.
+message MsgDeposit {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "perpetuals/MsgDeposit";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string trader = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgDepositResponse is the response to MsgDeposit.
+message MsgDepositResponse {
+  string margin = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdraw pays the trader. An amount of zero means all that is free.
+message MsgWithdraw {
+  option (cosmos.msg.v1.signer) = "trader";
+  option (amino.name) = "perpetuals/MsgWithdraw";
+
+  string trader = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdrawResponse is the response to MsgWithdraw.
+message MsgWithdrawResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string margin = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claim is profit that is still waiting for the pool.
+  string claim = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Match is one trade between two signed orders.
+message Match {
+  // fill_id is unique in the market. The same match again returns its receipt.
+  string fill_id = 1;
+  string buy_order = 2;
+  string sell_order = 3;
+  uint64 lots = 4;
+  uint64 price = 5;
+}
+
+// MsgSettleFills settles all of its matches or none.
+message MsgSettleFills {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "perpetuals/MsgSettleFills";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  repeated Match matches = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgSettleFillsResponse is the response to MsgSettleFills.
+message MsgSettleFillsResponse {
+  repeated Fill fills = 1 [(gogoproto.nullable) = false];
+  // existing counts the fills that had been settled before.
+  uint32 existing = 2;
+}
+
+// MsgCancelOrder is signed by the order's trader.
+message MsgCancelOrder {
+  option (cosmos.msg.v1.signer) = "trader";
+  option (amino.name) = "perpetuals/MsgCancelOrder";
+
+  string trader = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string order_id = 2;
+}
+
+// MsgCancelOrderResponse is the response to MsgCancelOrder.
+message MsgCancelOrderResponse {
+  uint64 lots = 1;
+  // early means that the order had not arrived and never will.
+  bool early = 2;
+}
+
+// MsgLiquidate can be sent by anyone the order admits as an executor.
+message MsgLiquidate {
+  option (cosmos.msg.v1.signer) = "liquidator";
+  option (amino.name) = "perpetuals/MsgLiquidate";
+
+  string liquidator = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string trader = 4;
+  string order_id = 5;
+  uint64 lots = 6;
+  uint64 price = 7;
+  // With min_lots the sale is as large as the position and the order allow, from
+  // min_lots to lots. Then nobody can stop it by selling a few lots first.
+  uint64 min_lots = 8;
+}
+
+// MsgLiquidateResponse is the response to MsgLiquidate.
+message MsgLiquidateResponse {
+  Liquidation liquidation = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgSettleLoss can be sent by anyone.
+message MsgSettleLoss {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "perpetuals/MsgSettleLoss";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  string trader = 3;
+}
+
+// MsgSettleLossResponse is the response to MsgSettleLoss.
+message MsgSettleLossResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgAccrueFunding can be sent by anyone.
+message MsgAccrueFunding {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "perpetuals/MsgAccrueFunding";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+}
+
+// MsgAccrueFundingResponse is the response to MsgAccrueFunding.
+message MsgAccrueFundingResponse {
+  // epoch is the last one that ended.
+  uint64 epoch = 1;
+  string funding_index = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgEndMarket is signed by the settlement authority or governance.
+message MsgEndMarket {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "perpetuals/MsgEndMarket";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+}
+
+// MsgEndMarketResponse is the response to MsgEndMarket.
+message MsgEndMarketResponse {}
+
+// MsgSetFinalPrice is signed by the settlement authority.
+message MsgSetFinalPrice {
+  option (cosmos.msg.v1.signer) = "settlement_authority";
+  option (amino.name) = "perpetuals/MsgSetFinalPrice";
+
+  string settlement_authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  // price is in ticks.
+  uint64 price = 3;
+}
+
+// MsgSetFinalPriceResponse is the response to MsgSetFinalPrice.
+message MsgSetFinalPriceResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "perpetuals/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

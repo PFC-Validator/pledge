@@ -1,0 +1,137 @@
+syntax = "proto3";
+package pledge.poolguard.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/poolguard/v1/poolguard.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/poolguard/types";
+
+// Query is the poolguard query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/params";
+  }
+  // Pool answers from committed state.
+  rpc Pool(QueryPoolRequest) returns (QueryPoolResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/pool";
+  }
+  // Pools answers from committed state.
+  rpc Pools(QueryPoolsRequest) returns (QueryPoolsResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/pools";
+  }
+  // Share answers from committed state.
+  rpc Share(QueryShareRequest) returns (QueryShareResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/share";
+  }
+  // Quote answers from committed state.
+  rpc Quote(QueryQuoteRequest) returns (QueryQuoteResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/quote";
+  }
+  // Receipt answers from committed state.
+  rpc Receipt(QueryReceiptRequest) returns (QueryReceiptResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/receipt";
+  }
+  // Guards answers from committed state.
+  rpc Guards(QueryGuardsRequest) returns (QueryGuardsResponse) {
+    option (google.api.http).get = "/pledge/poolguard/v1/guards";
+  }
+}
+
+// Custody compares a pool's records with the coins it holds.
+message Custody {
+  repeated cosmos.base.v1beta1.Coin owed = 1 [(gogoproto.nullable) = false];
+  repeated cosmos.base.v1beta1.Coin held = 2 [(gogoproto.nullable) = false];
+}
+
+// ActionStatus is whether an action is permitted now, before its amounts.
+message ActionStatus {
+  string action = 1;
+  bool allowed = 2;
+  repeated string reasons = 3;
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPoolRequest is the request of Query/Pool.
+message QueryPoolRequest {
+  string id = 1;
+}
+
+// QueryPoolResponse is the response of Query/Pool.
+message QueryPoolResponse {
+  Pool pool = 1 [(gogoproto.nullable) = false];
+  string price = 2;
+  Custody custody = 3 [(gogoproto.nullable) = false];
+  repeated ActionStatus actions = 4 [(gogoproto.nullable) = false];
+  PendingGuard pending = 5;
+}
+
+// QueryPoolsRequest is the request of Query/Pools.
+message QueryPoolsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryPoolsResponse is the response of Query/Pools.
+message QueryPoolsResponse {
+  repeated Pool pools = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryShareRequest is the request of Query/Share.
+message QueryShareRequest {
+  string pool = 1;
+  string owner = 2;
+}
+
+// QueryShareResponse is the response of Query/Share.
+message QueryShareResponse {
+  Share share = 1 [(gogoproto.nullable) = false];
+  repeated cosmos.base.v1beta1.Coin fees = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryQuoteRequest is the request of Query/Quote.
+message QueryQuoteRequest {
+  string pool = 1;
+  string denom = 2;
+  string amount = 3;
+}
+
+// QueryQuoteResponse is the response of Query/Quote.
+message QueryQuoteResponse {
+  Receipt receipt = 1 [(gogoproto.nullable) = false];
+  int64 height = 2;
+}
+
+// QueryReceiptRequest is the request of Query/Receipt.
+message QueryReceiptRequest {
+  string pool = 1;
+  uint64 id = 2;
+}
+
+// QueryReceiptResponse is the response of Query/Receipt.
+message QueryReceiptResponse {
+  Receipt receipt = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryGuardsRequest is the request of Query/Guards.
+message QueryGuardsRequest {
+  string pool = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryGuardsResponse is the response of Query/Guards.
+message QueryGuardsResponse {
+  repeated Guard guards = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

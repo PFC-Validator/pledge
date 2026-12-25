@@ -1,0 +1,147 @@
+syntax = "proto3";
+package pledge.incentives.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/incentives/v1/incentives.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/incentives/types";
+
+// Query is the incentive distributor query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/params";
+  }
+  // Program returns a program as of the current height, with its budgets.
+  rpc Program(QueryProgramRequest) returns (QueryProgramResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/program";
+  }
+  // Programs lists the programs as they are stored.
+  rpc Programs(QueryProgramsRequest) returns (QueryProgramsResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/programs";
+  }
+  // Gauges lists a program's gauges as they are stored.
+  rpc Gauges(QueryGaugesRequest) returns (QueryGaugesResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/gauges";
+  }
+  // Position returns what an owner has in a gauge as of the current height.
+  rpc Position(QueryPositionRequest) returns (QueryPositionResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/position";
+  }
+  // Positions lists a gauge's stakers as they are stored.
+  rpc Positions(QueryPositionsRequest) returns (QueryPositionsResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/positions";
+  }
+  // Fundings lists who paid into a program.
+  rpc Fundings(QueryFundingsRequest) returns (QueryFundingsResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/fundings";
+  }
+  // Receipts lists what each cutoff did.
+  rpc Receipts(QueryReceiptsRequest) returns (QueryReceiptsResponse) {
+    option (google.api.http).get = "/pledge/incentives/v1/receipts";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryProgramRequest is the request of Query/Program.
+message QueryProgramRequest {
+  string id = 1;
+}
+
+// QueryProgramResponse is the response of Query/Program.
+message QueryProgramResponse {
+  Program program = 1 [(gogoproto.nullable) = false];
+  repeated Budget budgets = 2 [(gogoproto.nullable) = false];
+  // height is up to where cutoffs were processed for this answer, and backlog
+  // how many are left after it.
+  int64 height = 3;
+  uint64 backlog = 4;
+}
+
+// QueryProgramsRequest is the request of Query/Programs.
+message QueryProgramsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryProgramsResponse is the response of Query/Programs.
+message QueryProgramsResponse {
+  repeated Program programs = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryGaugesRequest is the request of Query/Gauges.
+message QueryGaugesRequest {
+  string program = 1;
+}
+
+// QueryGaugesResponse is the response of Query/Gauges.
+message QueryGaugesResponse {
+  repeated Gauge gauges = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPositionRequest is the request of Query/Position.
+message QueryPositionRequest {
+  string program = 1;
+  uint64 gauge = 2;
+  string owner = 3;
+}
+
+// QueryPositionResponse is the response of Query/Position.
+message QueryPositionResponse {
+  Position position = 1 [(gogoproto.nullable) = false];
+  // claimable is what a claim would pay.
+  repeated cosmos.base.v1beta1.Coin claimable = 2 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 3;
+  uint64 backlog = 4;
+}
+
+// QueryPositionsRequest is the request of Query/Positions.
+message QueryPositionsRequest {
+  string program = 1;
+  uint64 gauge = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryPositionsResponse is the response of Query/Positions.
+message QueryPositionsResponse {
+  repeated Position positions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryFundingsRequest is the request of Query/Fundings.
+message QueryFundingsRequest {
+  string program = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryFundingsResponse is the response of Query/Fundings.
+message QueryFundingsResponse {
+  repeated Funding fundings = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryReceiptsRequest is the request of Query/Receipts.
+message QueryReceiptsRequest {
+  string program = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReceiptsResponse is the response of Query/Receipts.
+message QueryReceiptsResponse {
+  repeated EpochReceipt receipts = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

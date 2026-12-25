@@ -15,11 +15,30 @@ func (r PolicyRevision) Validate() error {
 	if r.Version == 0 {
 		return errorsmod.Wrap(ErrInvalidRevision, "version must be positive")
 	}
-	if len(r.Weights) == 0 {
+	if len(r.Weights) == 0 && r.Scorecard == "" {
 		return errorsmod.Wrap(ErrInvalidRevision, "weight table is empty")
 	}
+	if r.Scorecard == "" && (r.MaxScoredValidators != 0 || r.MinScoredValidators != 0) {
+		return errorsmod.Wrap(ErrInvalidRevision, "the numbers of scored validators need a scorecard")
+	}
+	if r.Scorecard != "" && (r.MinScoredValidators == 0 || r.MinScoredValidators > r.MaxScoredValidators) {
+		return errorsmod.Wrap(ErrInvalidRevision, "a scorecard needs 1 <= min_scored_validators <= max_scored_validators")
+	}
 	seen := make(map[string]bool, len(r.Weights))
+	if r.Scorecard == "" && len(r.Excluded) > 0 {
+		return errorsmod.Wrap(ErrInvalidRevision, "only a scorecard can have validators excluded from it")
+	}
+	excluded := make(map[string]bool, len(r.Excluded))
+	for _, v := range r.Excluded {
+		if addr, err := sdk.ValAddressFromBech32(v); err != nil || addr.String() != v || excluded[v] {
+			return errorsmod.Wrapf(ErrInvalidRevision, "excluded validator %.80q is not valid or is there twice", v)
+		}
+		excluded[v] = true
+	}
 	for _, w := range r.Weights {
+		if excluded[w.Validator] {
+			return errorsmod.Wrapf(ErrInvalidRevision, "validator %s is excluded and has a weight", w.Validator)
+		}
 		addr, err := sdk.ValAddressFromBech32(w.Validator)
 		if err != nil {
 			return errorsmod.Wrapf(ErrInvalidRevision, "validator %q: %s", w.Validator, err)
@@ -53,7 +72,10 @@ func (r PolicyRevision) CommissionCeiling() (math.LegacyDec, bool) {
 // Canonical returns the revision with its table in validator-address byte
 // order, so stored state does not depend on the order governance wrote.
 func (r PolicyRevision) Canonical() PolicyRevision {
-	out := PolicyRevision{Version: r.Version, FirstEpoch: r.FirstEpoch, Weights: append([]ValidatorWeight(nil), r.Weights...)}
+	out := r
+	out.Weights = append([]ValidatorWeight(nil), r.Weights...)
+	out.Excluded = append([]string(nil), r.Excluded...)
+	sort.Strings(out.Excluded)
 	out.MaxCommissionRate, _ = r.CommissionCeiling()
 	sort.SliceStable(out.Weights, func(i, j int) bool {
 		a, _ := sdk.ValAddressFromBech32(out.Weights[i].Validator)

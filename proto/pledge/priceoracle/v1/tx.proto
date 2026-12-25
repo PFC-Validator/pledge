@@ -1,0 +1,46 @@
+syntax = "proto3";
+package pledge.priceoracle.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/priceoracle/v1/priceoracle.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/priceoracle/types";
+
+// Msg is the price oracle transaction service. Prices themselves come only
+// from vote extensions.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // SetFeed adds a feed or replaces its configuration. Governance only.
+  rpc SetFeed(MsgSetFeed) returns (MsgSetFeedResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgSetFeed sets a feed. Its version must be one above the stored one, or 1
+// for a new feed. The same feed again changes nothing.
+message MsgSetFeed {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "priceoracle/MsgSetFeed";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Feed feed = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgSetFeedResponse is the response to MsgSetFeed.
+message MsgSetFeedResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "priceoracle/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

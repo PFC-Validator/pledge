@@ -1,0 +1,15 @@
+syntax = "proto3";
+package pledge.ticker.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/ticker/v1/ticker.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/ticker/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Target targets = 2 [(gogoproto.nullable) = false];
+  // next_id is above every ID that was ever used.
+  uint64 next_id = 3;
+}

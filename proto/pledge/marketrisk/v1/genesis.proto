@@ -1,0 +1,26 @@
+syntax = "proto3";
+package pledge.marketrisk.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/marketrisk/v1/marketrisk.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketrisk/types";
+
+// ConfigRecord is one version a market had.
+message ConfigRecord {
+  string market = 1;
+  Config config = 2 [(gogoproto.nullable) = false];
+}
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Market markets = 2 [(gogoproto.nullable) = false];
+  repeated ConfigRecord configs = 3 [(gogoproto.nullable) = false];
+  repeated PendingConfig pending_configs = 4 [(gogoproto.nullable) = false];
+  repeated Position positions = 5 [(gogoproto.nullable) = false];
+  repeated Liquidation liquidations = 6 [(gogoproto.nullable) = false];
+  repeated MarketEvent events = 7 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 8 [(gogoproto.nullable) = false];
+}

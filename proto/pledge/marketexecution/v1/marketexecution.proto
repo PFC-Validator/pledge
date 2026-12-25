@@ -1,0 +1,363 @@
+syntax = "proto3";
+package pledge.marketexecution.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketexecution/types";
+
+// Market is one pair with fixed terms. A lot is the smallest amount traded and
+// a price is a whole number of ticks, so an exchange never has to be rounded:
+// lots times price times tick is what the base costs.
+message Market {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string base_denom = 3;
+  string quote_denom = 4;
+  // lot is how many base units one lot has.
+  string lot = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // tick is how many quote units one step of the price adds for one lot.
+  string tick = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_lots is the smallest order. The owner can change it.
+  uint64 min_lots = 7;
+  // batch_blocks is the least number of blocks from one batch to the next. The
+  // batches of a run do not wait for it.
+  uint64 batch_blocks = 8;
+  bool paused = 9;
+  // last_sequence numbers the orders, which is their priority at one price.
+  uint64 last_sequence = 10;
+  uint64 last_batch = 11;
+  int64 last_batch_height = 12;
+  uint64 last_price = 13;
+  int64 created_height = 14;
+  // sequence_height is the block of the newest order, and prior_sequence the
+  // last sequence from before that block.
+  int64 sequence_height = 15;
+  uint64 prior_sequence = 16;
+  // run_sequence is set while a run goes on: a batch had no room for all orders
+  // that cross, and the next ones go on with the orders up to this sequence.
+  // Later orders wait for the end of the run, so that nobody can keep an order
+  // from its turn with a stream of new ones.
+  uint64 run_sequence = 17;
+}
+
+// PriceSearch looks for the one price at which a closed set of orders trades,
+// however many batches that takes. It matches them batch by batch and moves
+// nothing. The last pair and the orders left over give the price.
+message PriceSearch {
+  SearchPosition buys = 1 [(gogoproto.nullable) = false];
+  SearchPosition sells = 2 [(gogoproto.nullable) = false];
+  // bid and ask are the limits of the last pair. Zero means none yet.
+  uint64 bid = 3;
+  uint64 ask = 4;
+}
+
+// SearchPosition is how far a search has come on one side.
+message SearchPosition {
+  // rank and sequence are the last order's place in the book.
+  uint64 rank = 1;
+  uint64 sequence = 2;
+  // used is how many of its lots are matched.
+  uint64 used = 3;
+}
+
+// Side is what an order does with the base asset.
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  SIDE_BUY = 1;
+  SIDE_SELL = 2;
+}
+
+// FeeTerms is the community fee an order was signed with. An order is not
+// settled at another rate: when governance changes it, the principal signs a new
+// order.
+message FeeTerms {
+  uint64 revision = 1;
+  uint32 bps = 2;
+}
+
+// OrderPayload is the intent payload for handler "marketexecution.order". The
+// type's fill rule is partial. The intent's denom is what the order spends and
+// its quantity is the most it can cost: all lots at the limit price, and the fee
+// on that.
+message OrderPayload {
+  string market = 1;
+  Side side = 2;
+  uint64 lots = 3;
+  // price is the limit in ticks: the highest a buyer pays, the lowest a
+  // seller takes.
+  uint64 price = 4;
+  // min_lots is the smallest partial fill. Zero means one lot. All the lots
+  // makes the order all or nothing. The end of an order may be smaller. It
+  // counts in each batch, also when many small orders fill one.
+  uint64 min_lots = 5;
+  // beneficiary receives what the order buys.
+  string beneficiary = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string vault = 7;
+  // reservation backs this order only. Its beneficiary is the module's
+  // clearing account and it allows partial use.
+  string reservation = 8;
+  FeeTerms fee = 9 [(gogoproto.nullable) = false];
+}
+
+// OrderState is the state of an order.
+enum OrderState {
+  ORDER_STATE_UNSPECIFIED = 0;
+  // ORDER_STATE_OPEN is in the book.
+  ORDER_STATE_OPEN = 1;
+  // ORDER_STATE_SUSPENDED was taken out of the book because it could not be
+  // settled. The principal can put it back behind the others, or cancel it.
+  ORDER_STATE_SUSPENDED = 2;
+  ORDER_STATE_FILLED = 3;
+  ORDER_STATE_CANCELLED = 4;
+  ORDER_STATE_EXPIRED = 5;
+}
+
+// Order is an accepted order and what became of it.
+message Order {
+  // id is the intent's.
+  string id = 1;
+  string principal = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  OrderPayload terms = 3 [(gogoproto.nullable) = false];
+  uint64 sequence = 4;
+  OrderState state = 5;
+  // reason is a code for a suspended order.
+  string reason = 6;
+  uint64 filled = 7;
+  // spent is what the fills cost without the fee.
+  string spent = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string received = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // revision counts the changes, so that a proposal can name a state.
+  uint64 revision = 11;
+  // opened_height is when the order entered the book, last.
+  int64 opened_height = 12;
+  int64 closed_height = 13;
+  // collected tells that the clearing account took all that the order can cost
+  // before it had a price, as it does for a closed set of orders. The intent is
+  // filled then, and nothing the principal does can stop the order.
+  bool collected = 14;
+  // held is what is left of that. It goes back to the vault when the order
+  // closes, and stays here only while the vault cannot take it.
+  string held = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // owed is what a collected order bought and the beneficiary could not
+  // receive.
+  string owed = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// BatchFill is one order's part of a batch.
+message BatchFill {
+  string order_id = 1;
+  // revision is the order's before the fill.
+  uint64 revision = 2;
+  uint64 lots = 3;
+}
+
+// BatchResult is what the matching rules make of a book. Its hash under domain
+// "pledge.marketexecution.v1.BatchResult" lets a solver bind a settlement to
+// the result it computed.
+message BatchResult {
+  string chain_id = 1;
+  string market = 2;
+  uint64 number = 3;
+  uint64 price = 4;
+  uint64 lots = 5;
+  // fills has the buyers and then the sellers, each in priority order.
+  repeated BatchFill fills = 6 [(gogoproto.nullable) = false];
+}
+
+// Batch is the kept receipt of a settled batch.
+message Batch {
+  string market = 1;
+  uint64 number = 2;
+  uint64 price = 3;
+  uint64 lots = 4;
+  bytes digest = 5;
+  string executor = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 7;
+  uint32 fills = 8;
+  string base_fee = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string quote_fee = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Fill is the kept receipt of one order's part of a batch.
+message Fill {
+  string market = 1;
+  uint64 batch = 2;
+  string order_id = 3;
+  uint64 lots = 4;
+  uint64 price = 5;
+  // spent went to the other side, without the fee.
+  cosmos.base.v1beta1.Coin spent = 6 [(gogoproto.nullable) = false];
+  cosmos.base.v1beta1.Coin received = 7 [(gogoproto.nullable) = false];
+  // fee went to the community pool, in the denom of spent.
+  string fee = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 fee_revision = 9;
+}
+
+// QuotePayload is the intent payload for handler "marketexecution.quote": a
+// maker's firm offer to exchange the intent's whole quantity, once. The
+// intent's validity window is the quote's.
+message QuotePayload {
+  // input is what the maker wants for it.
+  cosmos.base.v1beta1.Coin input = 1 [(gogoproto.nullable) = false];
+  // taker is the only account that may accept. Empty means anyone.
+  string taker = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // beneficiary receives the input.
+  string beneficiary = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string vault = 4;
+  // reservation is the maker's single-use slot for this quote.
+  string reservation = 5;
+}
+
+// OutputFee is a charge the taker agrees to pay out of what the maker gives.
+message OutputFee {
+  string recipient = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint32 bps = 2;
+}
+
+// AcceptPayload is the intent payload for handler "marketexecution.accept". The
+// intent's denom is the input's, and its quantity is the input and the
+// community fee on it.
+message AcceptPayload {
+  // quote is the maker's intent. Empty accepts any quote that meets the other
+  // terms.
+  string quote = 1;
+  cosmos.base.v1beta1.Coin input = 2 [(gogoproto.nullable) = false];
+  string output_denom = 3;
+  // min_output is the least that must reach the beneficiary after every fee.
+  string min_output = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string beneficiary = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  repeated OutputFee output_fees = 6 [(gogoproto.nullable) = false];
+  FeeTerms fee = 7 [(gogoproto.nullable) = false];
+  string vault = 8;
+  string reservation = 9;
+}
+
+// PaidFee is what one recipient got.
+message PaidFee {
+  string recipient = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Trade is the kept receipt of an accepted quote.
+message Trade {
+  // accept_id is the taker's intent and names the trade.
+  string accept_id = 1;
+  string quote_id = 2;
+  string taker = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string maker = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string beneficiary = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.v1beta1.Coin input = 6 [(gogoproto.nullable) = false];
+  // gross is what the maker gave, and net what reached the beneficiary.
+  cosmos.base.v1beta1.Coin gross = 7 [(gogoproto.nullable) = false];
+  string net = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated PaidFee output_fees = 9 [(gogoproto.nullable) = false];
+  // fee went to the community pool, in the input's denom.
+  string fee = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 fee_revision = 11;
+  string executor = 12 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 13;
+}
+
+// SettleCommand is the body of an x/topics command for handler
+// "marketexecution.settle".
+message SettleCommand {
+  string market = 1;
+  uint64 number = 2;
+  bytes digest = 3;
+}
+
+// CancelMark keeps an order that was cancelled before it arrived from ever
+// being accepted.
+message CancelMark {
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string order_id = 2;
+  int64 height = 3;
+}
+
+// Use ties a reservation to the one open intent it backs.
+message Use {
+  string reservation = 1;
+  string intent_id = 2;
+}
+
+// Params bound the module's work and storage.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  // max_batch_orders bounds how many orders of each side take part in a batch.
+  // Those that cannot take part do not count, up to a multiple of it.
+  uint32 max_batch_orders = 3;
+  // max_failures bounds how many orders a batch drops because their transfer
+  // failed.
+  uint32 max_failures = 4;
+  uint32 max_output_fees = 5;
+  // max_output_fee_bps bounds the sum of a taker's output fees.
+  uint32 max_output_fee_bps = 6;
+}
+
+// Level is the open lots at one price.
+message Level {
+  uint64 price = 1;
+  uint64 lots = 2;
+  uint32 orders = 3;
+}

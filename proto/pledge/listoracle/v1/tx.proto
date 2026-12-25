@@ -1,0 +1,46 @@
+syntax = "proto3";
+package pledge.listoracle.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/listoracle/v1/listoracle.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/listoracle/types";
+
+// Msg is the wallet list oracle transaction service. Memberships come only
+// from vote extensions.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // SetSource adds a source or replaces its configuration. Governance only.
+  rpc SetSource(MsgSetSource) returns (MsgSetSourceResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgSetSource sets a source. Its version must be one above the stored one, or
+// 1 for a new source. The same source again changes nothing.
+message MsgSetSource {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "listoracle/MsgSetSource";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Source source = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgSetSourceResponse is the response to MsgSetSource.
+message MsgSetSourceResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "listoracle/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

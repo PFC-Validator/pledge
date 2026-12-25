@@ -1,0 +1,104 @@
+syntax = "proto3";
+package pledge.voteext.v1;
+
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/voteext/types";
+
+// Envelope is what one validator attaches to its precommit. CometBFT signs it
+// together with the chain ID, height and round. The accepted encoding is
+// canonical protobuf.
+message Envelope {
+  uint32 version = 1;
+  // height is the height of the precommit, so that a validator that sends an
+  // old envelope again contributes nothing.
+  int64 height = 2;
+  // slots are in ascending order without repeats. A module with nothing to say
+  // has no slot.
+  repeated SlotData slots = 3 [(gogoproto.nullable) = false];
+}
+
+// SlotData is one module's part of an envelope.
+message SlotData {
+  // slot is the module's fixed number: 1 for prices, 2 for wallets, 3 for
+  // randomness.
+  uint32 slot = 1;
+  // version is the version of the encoding of data. A version this binary does
+  // not know is ignored.
+  uint32 version = 2;
+  bytes data = 3;
+}
+
+// CommittedExtensions carries the extensions of one height in the next block,
+// as that block's first transaction after a fixed prefix. It holds no
+// addresses or voting powers, because those come from the last commit that
+// CometBFT verified.
+message CommittedExtensions {
+  uint32 version = 1;
+  // height is the height the extensions were signed at.
+  int64 height = 2;
+  // votes has one entry for each vote of the last commit, in its order.
+  repeated CommittedExtension votes = 3 [(gogoproto.nullable) = false];
+  // payloads is what the proposer itself brings, in ascending order of slot.
+  // Each must be something that validators agreed on before, so every node can
+  // check it against the state.
+  repeated SlotData payloads = 4 [(gogoproto.nullable) = false];
+}
+
+// CommittedExtension is one validator's extension. Both fields are empty when
+// the validator did not vote for the block. They are also empty when the
+// proposer left the extension out, and it then counts as an abstention.
+message CommittedExtension {
+  bytes extension = 1;
+  bytes signature = 2;
+}
+
+// Tally describes the last extensions that were applied.
+message Tally {
+  int64 signed_height = 1;
+  int64 applied_height = 2;
+  // total_power is the voting power of the whole validator set at
+  // signed_height, absent validators included.
+  int64 total_power = 3;
+  // signed_power is the power of the extensions with a verified signature.
+  int64 signed_power = 4;
+  // verified and omitted count the validators that voted for the block. The
+  // proposer leaves out an extension that is too large or that it cannot
+  // verify.
+  uint32 verified = 5;
+  uint32 omitted = 6;
+  // empty and malformed count the verified extensions that carried nothing or
+  // could not be used.
+  uint32 empty = 7;
+  uint32 malformed = 8;
+  // bytes is the size of the injected transaction.
+  uint32 bytes = 9;
+  repeated SlotTally slots = 10 [(gogoproto.nullable) = false];
+  // payload_bytes is the part of bytes that the proposer brought itself.
+  uint32 payload_bytes = 11;
+}
+
+// SlotTally describes one module's part of a tally.
+message SlotTally {
+  uint32 slot = 1;
+  string name = 2;
+  // validators and power count those with data for this slot.
+  uint32 validators = 3;
+  int64 power = 4;
+  // failed means that the module returned an error for the extensions or for
+  // the proposer's payload, and its writes were dropped.
+  bool failed = 5;
+}
+
+// Status is the module's whole state.
+message Status {
+  Tally last = 1 [(gogoproto.nullable) = false];
+  // absent_blocks counts the blocks that carried no extensions although they
+  // could have. The other two fields name the latest one.
+  uint64 absent_blocks = 2;
+  int64 last_absent_height = 3;
+  bytes last_absent_proposer = 4;
+  // last_block_time is the time of the last block that could carry extensions,
+  // in Unix seconds. Validators signed the next ones by it.
+  int64 last_block_time = 5;
+}

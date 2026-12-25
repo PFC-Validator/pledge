@@ -1,0 +1,284 @@
+syntax = "proto3";
+package pledge.incentives.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/incentives/types";
+
+// Program pays rewards to the stakers of its gauges, from a budget that was
+// funded before. It never mints and never pays more than it was given.
+//
+// The term is a fixed number of epochs of a fixed number of blocks. At each
+// cutoff the program sets aside the next epoch's rewards out of what the
+// budget has free, and streams them block by block in proportion to stake.
+message Program {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // admin may pause reservations, and nothing else.
+  string admin = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // denoms are the reward assets, in ascending order. They never change.
+  repeated string denoms = 4;
+  // return_to receives what the owner takes back out of the free budget.
+  // Empty means the community pool.
+  string return_to = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // start_height is the first cutoff.
+  int64 start_height = 6;
+  uint64 epoch_blocks = 7;
+  uint64 epochs = 8;
+  // notice_blocks is how long before its cutoff a plan has to be announced.
+  uint64 notice_blocks = 9;
+  // epoch is the one that is running. It is zero before the first cutoff and
+  // epochs + 1 after the last.
+  uint64 epoch = 10;
+  // paused stops reservations at the next cutoffs. What is already set aside
+  // streams on, and exits and claims stay open.
+  bool paused = 11;
+  // retired ended the program for good. Exits and claims stay open.
+  bool retired = 12;
+  // next_gauge numbers the gauges.
+  uint64 next_gauge = 13;
+  Plan plan = 14;
+  // next_plan replaces plan at the first cutoff at or after its height.
+  Plan next_plan = 15;
+}
+
+// Plan says what an epoch pays and how it is divided.
+message Plan {
+  // effective_height is assigned.
+  int64 effective_height = 1;
+  // emissions is the most that one epoch sets aside.
+  repeated cosmos.base.v1beta1.Coin emissions = 2 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // weights name every gauge that is not retired, in ascending order. Together
+  // with idle_bps they add up to 10,000.
+  repeated Weight weights = 3 [(gogoproto.nullable) = false];
+  // idle_bps of the emissions stay in the budget.
+  uint32 idle_bps = 4;
+  // scorecard is an x/scoring scorecard of pools. When it is set, each cutoff
+  // divides what is not idle by the scores that were published last before it,
+  // and every gauge stays within its min_bps and max_bps. The weights above
+  // are then used only while there are no scores. Their caps always count.
+  string scorecard = 5;
+}
+
+// Weight is a gauge's part of the emissions.
+message Weight {
+  uint64 gauge = 1;
+  uint32 bps = 2;
+  // caps bound what one unit of stake can earn in an epoch. A gauge earns none
+  // of an asset without a cap.
+  repeated Cap caps = 3 [(gogoproto.nullable) = false];
+}
+
+// Cap is the most that one unit of stake earns of one asset in an epoch,
+// scaled by 10^18. It keeps a gauge with little stake from paying out its
+// whole part to it.
+message Cap {
+  string denom = 1;
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Gauge takes the stakes of one LP asset. Its ID and terms never change.
+message Gauge {
+  string program = 1;
+  uint64 id = 2;
+  string lp_denom = 3;
+  // min_bps and max_bps bound its weight in every plan.
+  uint32 min_bps = 4;
+  uint32 max_bps = 5;
+  string staked = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool retired = 7;
+  // height is up to where the streams are accounted for.
+  int64 height = 8;
+  // streams are in the order of the program's denoms.
+  repeated Stream streams = 9 [(gogoproto.nullable) = false];
+}
+
+// Stream is one asset's reward to one gauge. All numbers but amount are scaled
+// by 10^18.
+message Stream {
+  // amount is set aside for the running epoch.
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // cap is the plan's cap for the running epoch.
+  string cap = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // index is what one unit of stake has earned since the gauge began.
+  string index = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // remainder is what the last division left over. It is carried while the
+  // stake stays the same.
+  string remainder = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // earned is what the stakers have earned in the running epoch.
+  string earned = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Position is what one owner has in one gauge. It is kept while it has stake
+// or credit.
+message Position {
+  string program = 1;
+  uint64 gauge = 2;
+  string owner = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string staked = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // credits are in the order of the program's denoms.
+  repeated Credit credits = 5 [(gogoproto.nullable) = false];
+}
+
+// Credit is what a position earned of one asset, scaled by 10^18.
+message Credit {
+  // index is the stream's index up to which amount counts.
+  string index = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Budget is a program's money in one denom. funded is always withdrawn + paid
+// + free + (streaming + owed + dust) / 10^18, without a remainder.
+message Budget {
+  string program = 1;
+  string denom = 2;
+  string funded = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string withdrawn = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string paid = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // free can be set aside at a cutoff or taken back.
+  string free = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // streaming is set aside and not earned yet, scaled by 10^18.
+  string streaming = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // owed is earned and not paid yet, scaled.
+  string owed = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // dust is less than one unit that rounding left, scaled.
+  string dust = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Funding is one payment into a budget. It is kept for ever.
+message Funding {
+  string program = 1;
+  // id is unique for the program: the operation ID of a payment, or the leg of
+  // a harvest.
+  string id = 2;
+  string from = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // community_pool means that governance spent it from the community pool.
+  bool community_pool = 4;
+  // harvest means that the LP book paid it as part of collected fees.
+  bool harvest = 5;
+  repeated cosmos.base.v1beta1.Coin amount = 6 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 7;
+}
+
+// EpochReceipt is what one cutoff did with one asset.
+message EpochReceipt {
+  string program = 1;
+  uint64 epoch = 2;
+  string denom = 3;
+  int64 height = 4;
+  // emission is what the plan asked for, and shortfall how much of it the
+  // budget did not have.
+  string emission = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string shortfall = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // reserved went to the gauges.
+  string reserved = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // refunded is what the epoch gave back at its end.
+  string refunded = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // score_period is the x/scoring period whose scores divided the emission. It
+  // is zero when the plan's own weights did.
+  uint64 score_period = 9;
+}
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_page_size = 1;
+  uint32 max_gauges = 2;
+  uint32 max_denoms = 3;
+  uint64 max_epochs = 4;
+  // max_advance bounds the cutoffs that one transaction processes. After a
+  // longer silence, Advance has to be called first.
+  uint32 max_advance = 5;
+}

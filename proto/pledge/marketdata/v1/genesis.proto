@@ -1,0 +1,19 @@
+syntax = "proto3";
+package pledge.marketdata.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/marketdata/v1/marketdata.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketdata/types";
+
+// GenesisState is the whole state. Assets, sources and calendars have every
+// version, in the order of their IDs and versions.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Asset assets = 2 [(gogoproto.nullable) = false];
+  repeated Source sources = 3 [(gogoproto.nullable) = false];
+  repeated Calendar calendars = 4 [(gogoproto.nullable) = false];
+  repeated Halt halts = 5 [(gogoproto.nullable) = false];
+  repeated Pin pins = 6 [(gogoproto.nullable) = false];
+  repeated SimulatedPool simulated_pools = 7 [(gogoproto.nullable) = false];
+}

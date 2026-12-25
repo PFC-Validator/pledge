@@ -1,0 +1,25 @@
+syntax = "proto3";
+package pledge.poolguard.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/poolguard/v1/poolguard.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/poolguard/types";
+
+// GuardRecord is one version a pool had.
+message GuardRecord {
+  string pool = 1;
+  Guard guard = 2 [(gogoproto.nullable) = false];
+}
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Pool pools = 2 [(gogoproto.nullable) = false];
+  repeated GuardRecord guards = 3 [(gogoproto.nullable) = false];
+  repeated PendingGuard pending_guards = 4 [(gogoproto.nullable) = false];
+  repeated Share shares = 5 [(gogoproto.nullable) = false];
+  repeated Receipt receipts = 6 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 7 [(gogoproto.nullable) = false];
+}

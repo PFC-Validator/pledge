@@ -17,6 +17,7 @@ import (
 
 	"github.com/terra-money/core/v2/app/custom_queriers"
 	"github.com/terra-money/core/v2/app/keepers"
+	"github.com/terra-money/core/v2/app/lane"
 	"github.com/terra-money/core/v2/app/recoverylock"
 
 	"cosmossdk.io/client/v2/autocli"
@@ -59,6 +60,8 @@ import (
 	terraappparams "github.com/terra-money/core/v2/app/params"
 	"github.com/terra-money/core/v2/app/post"
 	"github.com/terra-money/core/v2/app/rpc"
+	"github.com/terra-money/core/v2/x/randomness/beacon"
+	"github.com/terra-money/core/v2/x/voteext/observe"
 )
 
 var (
@@ -95,10 +98,17 @@ type TerraApp struct {
 
 	invCheckPeriod uint
 
+	// observations reads the sidecar. It is nil without one.
+	observations        *observe.Collector
+	observationsMetrics bool
+
 	// the module manager
 	mm *module.Manager
 	// the configurator
 	configurator module.Configurator
+
+	// liquidations go first in the blocks of this node.
+	liquidations *lane.Lane
 }
 
 // NewTerraApp returns a reference to an initialized Terra.
@@ -216,7 +226,27 @@ func NewTerraApp(
 
 	// initialize BaseApp
 	app.SetInitChainer(app.InitChainer)
-	app.SetPreBlocker(app.PreBlocker)
+	// Without vote extensions in the consensus parameters these do what the
+	// SDK's default handlers do.
+	voteExt := app.Keepers.VoteExtKeeper
+	proposals := baseapp.NewDefaultProposalHandler(app.Mempool(), app.BaseApp)
+	app.liquidations = newLane(app, encodingConfig.TxConfig.TxDecoder(), anteHandler, appOpts)
+	app.SetPrepareProposal(voteExt.PrepareProposalHandler(app.liquidations.PrepareProposalHandler(proposals.PrepareProposalHandler())))
+	app.SetProcessProposal(voteExt.ProcessProposalHandler(proposals.ProcessProposalHandler()))
+	app.SetExtendVoteHandler(voteExt.ExtendVoteHandler())
+	app.SetVerifyVoteExtensionHandler(voteExt.VerifyVoteExtensionHandler())
+	app.SetPreBlocker(voteExt.PreBlocker(app.PreBlocker))
+	// A node without shares accepts those of others.
+	if dir := cast.ToString(appOpts.Get("randomness.keys")); dir != "" {
+		shares, err := beacon.LoadKeys(dir, app.ChainID())
+		if err != nil {
+			panic(err)
+		}
+		app.Keepers.RandomnessKeeper.SetSigner(shares)
+	}
+	if err := app.startObservations(logger, cast.ToString(appOpts.Get("observations.sidecar"))); err != nil {
+		panic(err)
+	}
 	app.SetBeginBlocker(app.BeginBlocker)
 	app.SetAnteHandler(anteHandler)
 	app.SetPostHandler(postHandler)
@@ -230,18 +260,6 @@ func NewTerraApp(
 
 	return app
 }
-
-// // Commit implements types.Application.
-// // Subtle: this method shadows the method (*BaseApp).Commit of TerraApp.BaseApp.
-// func (app *TerraApp) Commit() (*abcitypes.ResponseCommit, error) {
-// 	panic("unimplemented")
-// }
-
-// // FinalizeBlock implements types.Application.
-// // Subtle: this method shadows the method (*BaseApp).FinalizeBlock of TerraApp.BaseApp.
-// func (app *TerraApp) FinalizeBlock(*abcitypes.RequestFinalizeBlock) (*abcitypes.ResponseFinalizeBlock, error) {
-// 	panic("unimplemented")
-// }
 
 // // PrepareProposal implements types.Application.
 // // Subtle: this method shadows the method (*BaseApp).PrepareProposal of TerraApp.BaseApp.
@@ -331,6 +349,42 @@ func (app *TerraApp) GetWasmOpts(appOpts servertypes.AppOptions) []wasmkeeper.Op
 	)
 
 	return wasmOpts
+}
+
+// startObservations polls this node's sidecar. A node without one abstains.
+func (app *TerraApp) startObservations(logger log.Logger, address string) error {
+	if address == "" {
+		return nil
+	}
+	collector, err := observe.NewNodeCollector(logger, address)
+	if err != nil {
+		return err
+	}
+	// Commands may build the application twice in one process.
+	if err := prometheus.DefaultRegisterer.Register(collector); err != nil {
+		logger.Info("the observation metrics are registered already", "err", err)
+	} else {
+		app.observationsMetrics = true
+	}
+	app.Keepers.PriceOracleKeeper.SetObservations(collector)
+	app.Keepers.ListOracleKeeper.SetObservations(collector)
+	collector.Start()
+	app.observations = collector
+	return nil
+}
+
+// Observations returns the sidecar's reader, or nil.
+func (app *TerraApp) Observations() *observe.Collector { return app.observations }
+
+// Close stops the sidecar's reader before the application.
+func (app *TerraApp) Close() error {
+	if app.observations != nil {
+		app.observations.Close()
+	}
+	if app.observationsMetrics {
+		prometheus.DefaultRegisterer.Unregister(app.observations)
+	}
+	return app.BaseApp.Close()
 }
 
 // InitChainer application update at chain initialization
@@ -432,6 +486,7 @@ func (app *TerraApp) AutoCliOpts() autocli.AppOptions {
 
 	return autocli.AppOptions{
 		Modules:               modules,
+		ModuleOptions:         pledgewayCommands(),
 		AddressCodec:          addresscodec.NewBech32Codec(sdk.GetConfig().GetBech32AccountAddrPrefix()),
 		ValidatorAddressCodec: addresscodec.NewBech32Codec(sdk.GetConfig().GetBech32ValidatorAddrPrefix()),
 		ConsensusAddressCodec: addresscodec.NewBech32Codec(sdk.GetConfig().GetBech32ConsensusAddrPrefix()),

@@ -1,0 +1,18 @@
+syntax = "proto3";
+package pledge.agents.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/agents/v1/agents.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/agents/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Administrator administrators = 2 [(gogoproto.nullable) = false];
+  repeated Mandate mandates = 3 [(gogoproto.nullable) = false];
+  repeated MandateVersion versions = 4 [(gogoproto.nullable) = false];
+  repeated Usage usages = 5 [(gogoproto.nullable) = false];
+  repeated Delegation delegations = 6 [(gogoproto.nullable) = false];
+  repeated RemotePayment remote_payments = 7 [(gogoproto.nullable) = false];
+}

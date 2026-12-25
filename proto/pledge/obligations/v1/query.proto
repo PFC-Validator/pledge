@@ -1,0 +1,146 @@
+syntax = "proto3";
+package pledge.obligations.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/obligations/v1/obligations.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/obligations/types";
+
+// Query is the obligations query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/params";
+  }
+  // Obligation answers from committed state.
+  rpc Obligation(QueryObligationRequest) returns (QueryObligationResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/obligation";
+  }
+  // Obligations answers from committed state.
+  rpc Obligations(QueryObligationsRequest) returns (QueryObligationsResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/obligations";
+  }
+  // Journal answers from committed state.
+  rpc Journal(QueryJournalRequest) returns (QueryJournalResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/journal";
+  }
+  // Unallocated answers from committed state.
+  rpc Unallocated(QueryUnallocatedRequest) returns (QueryUnallocatedResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/unallocated";
+  }
+  // Transfer answers from committed state.
+  rpc Transfer(QueryTransferRequest) returns (QueryTransferResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/transfer";
+  }
+  // Exceptions answers from committed state.
+  rpc Exceptions(QueryExceptionsRequest) returns (QueryExceptionsResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/exceptions";
+  }
+  // Commitment answers from committed state.
+  rpc Commitment(QueryCommitmentRequest) returns (QueryCommitmentResponse) {
+    option (google.api.http).get = "/pledge/obligations/v1/commitment";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryObligationRequest is the request of Query/Obligation.
+message QueryObligationRequest {
+  string id = 1;
+}
+
+// QueryObligationResponse is the response of Query/Obligation.
+message QueryObligationResponse {
+  Obligation obligation = 1 [(gogoproto.nullable) = false];
+  repeated TierBalance tiers = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryObligationsRequest is the request of Query/Obligations.
+message QueryObligationsRequest {
+  string namespace = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryObligationsResponse is the response of Query/Obligations.
+message QueryObligationsResponse {
+  repeated Obligation obligations = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryJournalRequest is the request of Query/Journal.
+message QueryJournalRequest {
+  string obligation = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryJournalResponse is the response of Query/Journal.
+message QueryJournalResponse {
+  repeated JournalEntry entries = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryUnallocatedRequest is the request of Query/Unallocated.
+message QueryUnallocatedRequest {
+  // source is a transfer, or the attestation ID of a receipt or conversion,
+  // used or not.
+  string source = 1;
+  // pagination is over the source's allocations.
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryUnallocatedResponse is the response of Query/Unallocated.
+message QueryUnallocatedResponse {
+  SourceUse use = 1 [(gogoproto.nullable) = false];
+  string unallocated = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  cosmos.base.query.v1beta1.PageResponse pagination = 3;
+}
+
+// QueryTransferRequest is the request of Query/Transfer.
+message QueryTransferRequest {
+  string id = 1;
+}
+
+// QueryTransferResponse is the response of Query/Transfer.
+message QueryTransferResponse {
+  Transfer transfer = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryExceptionsRequest is the request of Query/Exceptions.
+message QueryExceptionsRequest {
+  string obligation = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryExceptionsResponse is the response of Query/Exceptions.
+message QueryExceptionsResponse {
+  repeated Exception exceptions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+  // pending_sources are the invalid approval, receipts and conversions whose
+  // exception on this obligation is due but not open yet.
+  repeated string pending_sources = 3;
+}
+
+// QueryCommitmentRequest is the request of Query/Commitment.
+message QueryCommitmentRequest {
+  string id = 1;
+  Terms terms = 2 [(gogoproto.nullable) = false];
+}
+
+// QueryCommitmentResponse is the response of Query/Commitment.
+message QueryCommitmentResponse {
+  bytes commitment = 1;
+}

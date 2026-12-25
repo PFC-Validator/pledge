@@ -1,0 +1,19 @@
+syntax = "proto3";
+package pledge.collateral.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/collateral/v1/collateral.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/collateral/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Vault vaults = 2 [(gogoproto.nullable) = false];
+  repeated Ledger ledgers = 3 [(gogoproto.nullable) = false];
+  repeated Reservation reservations = 4 [(gogoproto.nullable) = false];
+  repeated Claim claims = 5 [(gogoproto.nullable) = false];
+  repeated ConsumeReceipt receipts = 6 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 7 [(gogoproto.nullable) = false];
+}

@@ -1,0 +1,268 @@
+syntax = "proto3";
+package pledge.poolguard.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/poolguard/types";
+
+// CurveKind names an invariant this module can check.
+enum CurveKind {
+  CURVE_KIND_UNSPECIFIED = 0;
+  // CURVE_KIND_CONSTANT_PRODUCT keeps the product of the reserves.
+  CURVE_KIND_CONSTANT_PRODUCT = 1;
+  // CURVE_KIND_PCL concentrates liquidity around a price that follows the
+  // market. It is this module's own implementation of the published two-asset
+  // invariant and is not proven identical to any deployed contract.
+  CURVE_KIND_PCL = 2;
+}
+
+// Curve is an invariant with its parameters. A constant product only has a fee.
+message Curve {
+  CurveKind kind = 1;
+  // fee_bps is taken out of what a trade receives. A PCL pool moves from it to
+  // max_fee_bps as the reserves leave balance.
+  uint32 fee_bps = 2;
+  uint32 max_fee_bps = 3;
+  // fee_gamma is how fast that happens, times 10^18.
+  uint64 fee_gamma = 4;
+  // amp is the amplification times 100.
+  uint64 amp = 5;
+  // gamma is the width of the concentrated range, times 10^18.
+  uint64 gamma = 6;
+  // half_time_seconds is how fast the average price follows the last one.
+  int64 half_time_seconds = 7;
+  // min_step_bps is the distance from which the center follows the average,
+  // and max_step_bps is the most it moves in one operation.
+  uint32 min_step_bps = 8;
+  uint32 max_step_bps = 9;
+  // retained_fee_bps is the part of each fee that stays in the reserves and
+  // pays for moving the center. The rest belongs to the shares at once.
+  uint32 retained_fee_bps = 10;
+}
+
+// Bounds are the hard limits of one guard version. All are always checked.
+message Bounds {
+  // min_reserves are the floors that no trade may break, in the order of the
+  // pool's denoms.
+  repeated string min_reserves = 1 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_outflow_bps bounds what one operation takes of a reserve. The limit
+  // over time is a budget of the pool's scope in x/operationalrisk, and a pool
+  // without one does not trade.
+  uint32 max_outflow_bps = 2;
+  // max_price_move_bps bounds how far the marginal price gets from where it
+  // was when the block's first trade began.
+  uint32 max_price_move_bps = 3;
+  // max_divergence_bps bounds the distance to the reference price after a
+  // trade.
+  uint32 max_divergence_bps = 4;
+  // max_price_age_seconds is how old the reference may be.
+  int64 max_price_age_seconds = 5;
+  // no_reference_reason switches the reference check off and says why. It is
+  // the only check that can be.
+  string no_reference_reason = 6;
+}
+
+// Guard is one version of a pool's curve and bounds.
+message Guard {
+  uint64 version = 1;
+  Curve curve = 2 [(gogoproto.nullable) = false];
+  Bounds bounds = 3 [(gogoproto.nullable) = false];
+}
+
+// PendingGuard waits for its approval and its height. A pool has at most one.
+message PendingGuard {
+  string pool = 1;
+  Guard guard = 2 [(gogoproto.nullable) = false];
+  // commitment is the SHA-256 that the approval names.
+  bytes commitment = 3;
+  bool approved = 4;
+  // effective_height is set by the approval.
+  int64 effective_height = 5;
+}
+
+// Pool is a two-asset pool whose every entry point goes through its guard.
+// Its amounts are its own record, so coins sent to its custody unasked change
+// nothing.
+message Pool {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // guard_authority approves every guard version.
+  string guard_authority = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // notice_blocks is the least time between an approval and its effect, so
+  // that whoever disagrees can leave first.
+  uint64 notice_blocks = 4;
+  // denoms are sorted. Prices are of the first in the second.
+  repeated string denoms = 5;
+  Guard guard = 6 [(gogoproto.nullable) = false];
+  // custody is the address that holds the pool's coins and nothing else.
+  string custody = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // reserves are what the curve trades with.
+  repeated string reserves = 8 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string shares = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // fees are owed to the owners of shares, and not part of the reserves.
+  repeated string fees = 10 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // fee_index is the fees earned by each share, times 2^96.
+  repeated string fee_index = 11 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // center is the price around which a PCL curve is concentrated, times 10^18,
+  // as are the other prices.
+  string center = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string average_price = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string last_price = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 average_unix_time = 15;
+  // min_value is the least invariant for each share that moving the center may
+  // leave.
+  string min_value = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // anchor_price is the marginal price before the first trade of the block
+  // anchor_height.
+  string anchor_price = 17 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 anchor_height = 18;
+  uint64 last_receipt = 19;
+  uint64 last_guard = 20;
+  int64 observed_height = 21;
+  // losses are reserves that were found missing from custody and written off.
+  repeated string losses = 22 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 created_height = 23;
+}
+
+// Share is one owner's part of one pool.
+message Share {
+  string pool = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // fee_index is up to where the owner's fees are counted, and owed is what
+  // was counted and not yet paid.
+  repeated string fee_index = 4 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated string owed = 5 [
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Reference is the price a trade was compared with.
+message Reference {
+  string mantissa = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 scale = 2;
+  int64 observed_unix_time = 3;
+}
+
+// Receipt is the record of one operation. It is kept for ever.
+message Receipt {
+  string pool = 1;
+  uint64 id = 2;
+  // action is the name in x/operationalrisk.
+  string action = 3;
+  string account = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 5;
+  uint64 guard_version = 6;
+  CurveKind curve = 7;
+  // paid went into the pool and received out of it.
+  repeated cosmos.base.v1beta1.Coin paid = 8 [(gogoproto.nullable) = false];
+  repeated cosmos.base.v1beta1.Coin received = 9 [(gogoproto.nullable) = false];
+  repeated cosmos.base.v1beta1.Coin fees = 10 [(gogoproto.nullable) = false];
+  // outflow is what was charged to the pool's shared extraction budgets. For
+  // a one-sided addition it is the other asset that the new shares can take.
+  repeated cosmos.base.v1beta1.Coin outflow = 11 [(gogoproto.nullable) = false];
+  string minted = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string burned = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // before and after are the SHA-256 of the pool's reserves, shares and
+  // prices.
+  bytes before = 14;
+  bytes after = 15;
+  string price_before = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string price_after = 17 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  Reference reference = 18;
+  // risk_operation is the charge's ID in x/operationalrisk, or empty.
+  string risk_operation = 19;
+  int64 height = 20;
+}
+
+// StateBinding is what a receipt's commitments hash.
+message StateBinding {
+  string chain_id = 1;
+  Pool pool = 2 [(gogoproto.nullable) = false];
+}
+
+// GuardBinding is what a guard's commitment hashes.
+message GuardBinding {
+  string chain_id = 1;
+  string pool = 2;
+  Guard guard = 3 [(gogoproto.nullable) = false];
+}
+
+// Params bound the module's work and storage.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  uint32 max_reason_length = 3;
+  uint64 max_notice_blocks = 4;
+  uint32 max_block_guards = 5;
+}

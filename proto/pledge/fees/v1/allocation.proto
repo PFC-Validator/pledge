@@ -1,0 +1,264 @@
+syntax = "proto3";
+package pledge.fees.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/fees/types";
+
+// Leg is what an award is for.
+enum Leg {
+  LEG_UNSPECIFIED = 0;
+  LEG_BURN = 1;
+  // LEG_POL is liquidity that the community owns.
+  LEG_POL = 2;
+  LEG_BTC = 3;
+  LEG_USD = 4;
+  // LEG_RESERVE is the sum of BTC and USD. It has a drift and no award.
+  LEG_RESERVE = 5;
+}
+
+// DenomLimit bounds what is allocated in one exact denom.
+message DenomLimit {
+  string denom = 1;
+  // floor is the balance that must stay. When any denom falls below its
+  // floor, nothing is allocated in any denom.
+  string floor = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // period_cap is the most for one period. Zero allocates nothing.
+  string period_cap = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_batch is the smallest budget. A smaller one is carried forward.
+  string min_batch = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// AllocationPolicy says how realised revenue in the community pool is
+// earmarked. It moves no funds and authorises no spend.
+message AllocationPolicy {
+  uint64 revision = 1;
+  uint64 predecessor = 2;
+  // reference names the decision, such as a proposal.
+  string reference = 3;
+  // first_period is the first period under this policy.
+  uint64 first_period = 4;
+  // The three shares add up to 10,000.
+  uint32 burn_bps = 5;
+  uint32 pol_bps = 6;
+  uint32 reserve_bps = 7;
+  // The reserve is split in proportion to these parts.
+  uint32 btc_parts = 8;
+  uint32 usd_parts = 9;
+  // limits are in ascending order of denom. A denom without one is never
+  // allocated.
+  repeated DenomLimit limits = 10 [(gogoproto.nullable) = false];
+  // notice_blocks is how long before its first period the next policy must be
+  // set. The first policy obeys its own.
+  uint64 notice_blocks = 11;
+  // drift_alert is how many atoms of accumulated rounding raise an alert.
+  string drift_alert = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Calendar divides heights into periods. Period n covers the heights from
+// anchor_height + n * period_blocks up to the next one. It never changes.
+message Calendar {
+  int64 anchor_height = 1;
+  uint64 period_blocks = 2;
+}
+
+// Statement is what governance attests about one denom at a period's cutoff.
+// The module adds the fees it collected, the releases and the open awards.
+message Statement {
+  string denom = 1;
+  // pool_earnings are realised earnings of positions the community owns, as
+  // credited to the community pool.
+  string pool_earnings = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string expenses = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string corrections = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // spendable is the community pool's balance at the cutoff.
+  string spendable = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // commitments are recognised expenses that are not paid yet.
+  string commitments = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // other_awards are awards made outside this module and not paid out yet.
+  string other_awards = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string restricted = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// CloseEntry is the result for one denom.
+message CloseEntry {
+  Statement statement = 1 [(gogoproto.nullable) = false];
+  // fees is what this module credited to the community pool in the period.
+  string fees = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string releases = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // open_awards is what earlier closes earmarked and nobody released.
+  string open_awards = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string net = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string free = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string budget = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // carry is what goes into the next period. It can be negative.
+  string carry = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // The awards add up to the budget.
+  string burn = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string pol = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string btc = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string usd = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Close is the sealed result of one period.
+message Close {
+  uint64 period = 1;
+  // id is the SHA-256 of the request, the results and previous_id, in hex.
+  string id = 2;
+  string previous_id = 3;
+  uint64 policy_revision = 4;
+  int64 height = 5;
+  bool paused = 6;
+  // below_floor names the denoms that stopped the allocation.
+  repeated string below_floor = 7;
+  repeated CloseEntry entries = 8 [(gogoproto.nullable) = false];
+  // source_digest and reference identify the published statement.
+  bytes source_digest = 9;
+  string reference = 10;
+  // request_digest recognises an exact retry.
+  bytes request_digest = 11;
+}
+
+// Award is what one close earmarked for one leg.
+message Award {
+  uint64 period = 1;
+  string denom = 2;
+  Leg leg = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // released is the part that governance gave back to the budget.
+  string released = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Drift is the rounding of one leg, added up over a policy revision.
+message Drift {
+  uint64 revision = 1;
+  string denom = 2;
+  Leg leg = 3;
+  // assigned is in atoms. target is in atoms times divisor.
+  string assigned = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string target = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 divisor = 6;
+}
+
+// Pause is a change of the pause at a height.
+message Pause {
+  int64 height = 1;
+  bool paused = 2;
+}
+
+// AllocationState is the register's part of the module's state.
+message AllocationState {
+  // calendar is empty until the first policy.
+  Calendar calendar = 1;
+  repeated AllocationPolicy policies = 2 [(gogoproto.nullable) = false];
+  uint64 last_revision = 3;
+  repeated Pause pauses = 4 [(gogoproto.nullable) = false];
+  // closes also give the rounding, which is added up again on import.
+  repeated Close closes = 5 [(gogoproto.nullable) = false];
+  repeated Award awards = 6 [(gogoproto.nullable) = false];
+}

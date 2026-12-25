@@ -1,0 +1,135 @@
+syntax = "proto3";
+package pledge.agents.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/agents/v1/agents.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/agents/types";
+
+// Query is the agents query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/params";
+  }
+  // Mandate answers from committed state.
+  rpc Mandate(QueryMandateRequest) returns (QueryMandateResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/mandate";
+  }
+  // Remaining tells what a mandate can still pay.
+  rpc Remaining(QueryRemainingRequest) returns (QueryRemainingResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/remaining";
+  }
+  // Mandates lists those of a principal or of a delegate.
+  rpc Mandates(QueryMandatesRequest) returns (QueryMandatesResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/mandates";
+  }
+  // Versions lists every scope a mandate has had.
+  rpc Versions(QueryVersionsRequest) returns (QueryVersionsResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/versions";
+  }
+  // Delegation tells which mandate an intent was accepted under.
+  rpc Delegation(QueryDelegationRequest) returns (QueryDelegationResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/delegation";
+  }
+  // Administrator answers from committed state.
+  rpc Administrator(QueryAdministratorRequest) returns (QueryAdministratorResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/administrator";
+  }
+  // SigningBytes encodes what a delegate signs, so that a client can compare
+  // its own encoding.
+  rpc SigningBytes(QuerySigningBytesRequest) returns (QuerySigningBytesResponse) {
+    option (google.api.http).get = "/pledge/agents/v1/signing_bytes";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMandateRequest is the request of Query/Mandate.
+message QueryMandateRequest {
+  string id = 1;
+}
+
+// QueryMandateResponse is the response of Query/Mandate.
+message QueryMandateResponse {
+  Mandate mandate = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryRemainingRequest is the request of Query/Remaining.
+message QueryRemainingRequest {
+  string id = 1;
+}
+
+// QueryRemainingResponse is the response of Query/Remaining.
+message QueryRemainingResponse {
+  repeated Allowance allowances = 1 [(gogoproto.nullable) = false];
+  // refusal is why the mandate pays nothing now. It is empty when it can.
+  string refusal = 2;
+}
+
+// QueryMandatesRequest is the request of Query/Mandates. It names exactly one
+// of principal and delegate.
+message QueryMandatesRequest {
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string delegate = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryMandatesResponse is the response of Query/Mandates.
+message QueryMandatesResponse {
+  repeated Mandate mandates = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryVersionsRequest is the request of Query/Versions.
+message QueryVersionsRequest {
+  string id = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryVersionsResponse is the response of Query/Versions.
+message QueryVersionsResponse {
+  repeated MandateVersion versions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryDelegationRequest is the request of Query/Delegation.
+message QueryDelegationRequest {
+  string intent_id = 1;
+}
+
+// QueryDelegationResponse is the response of Query/Delegation.
+message QueryDelegationResponse {
+  Delegation delegation = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryAdministratorRequest is the request of Query/Administrator.
+message QueryAdministratorRequest {
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QueryAdministratorResponse is the response of Query/Administrator.
+message QueryAdministratorResponse {
+  string administrator = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QuerySigningBytesRequest is the request of Query/SigningBytes.
+message QuerySigningBytesRequest {
+  DelegatedIntent intent = 1 [(gogoproto.nullable) = false];
+}
+
+// QuerySigningBytesResponse is the response of Query/SigningBytes.
+message QuerySigningBytesResponse {
+  bytes signing_bytes = 1;
+  string intent_id = 2;
+}

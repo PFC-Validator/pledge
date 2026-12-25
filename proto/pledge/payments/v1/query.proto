@@ -1,0 +1,135 @@
+syntax = "proto3";
+package pledge.payments.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/payments/v1/payments.proto";
+import "pledge/payments/v1/tx.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/payments/types";
+
+// Query is the payments query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/params";
+  }
+  // Payment tells what became of a charge. An unknown one is no error.
+  rpc Payment(QueryPaymentRequest) returns (QueryPaymentResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/payment";
+  }
+  // PaymentByAuthorization finds the payment an intent made.
+  rpc PaymentByAuthorization(QueryPaymentByAuthorizationRequest) returns (QueryPaymentByAuthorizationResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/payment_by_authorization";
+  }
+  // Payments lists what a payee received.
+  rpc Payments(QueryPaymentsRequest) returns (QueryPaymentsResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/payments";
+  }
+  // VerifyPayment tells whether a settlement would succeed now. It changes
+  // nothing and reserves nothing, so the settlement may still fail.
+  rpc VerifyPayment(QueryVerifyPaymentRequest) returns (QueryVerifyPaymentResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/verify_payment";
+  }
+  // OfferKey answers from committed state.
+  rpc OfferKey(QueryOfferKeyRequest) returns (QueryOfferKeyResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/offer_key";
+  }
+  // SigningBytes encodes what a payee signs, so that a client can compare its
+  // own encoding.
+  rpc SigningBytes(QuerySigningBytesRequest) returns (QuerySigningBytesResponse) {
+    option (google.api.http).get = "/pledge/payments/v1/signing_bytes";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPaymentRequest is the request of Query/Payment.
+message QueryPaymentRequest {
+  string payee = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string charge_id = 2;
+}
+
+// QueryPaymentResponse is the response of Query/Payment.
+message QueryPaymentResponse {
+  PaymentStatus status = 1;
+  // payment is set once the charge is settled.
+  Payment payment = 2;
+  // refunded is how much of the charge was paid back.
+  string refunded = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // height is the block whose state this answers from.
+  int64 height = 4;
+}
+
+// QueryPaymentByAuthorizationRequest is the request of
+// Query/PaymentByAuthorization.
+message QueryPaymentByAuthorizationRequest {
+  string authorization = 1;
+}
+
+// QueryPaymentByAuthorizationResponse is the response of
+// Query/PaymentByAuthorization.
+message QueryPaymentByAuthorizationResponse {
+  Payment payment = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPaymentsRequest is the request of Query/Payments.
+message QueryPaymentsRequest {
+  string payee = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryPaymentsResponse is the response of Query/Payments.
+message QueryPaymentsResponse {
+  repeated Payment payments = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryVerifyPaymentRequest is the request of Query/VerifyPayment.
+message QueryVerifyPaymentRequest {
+  MsgSettlePayment settlement = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryVerifyPaymentResponse is the response of Query/VerifyPayment.
+message QueryVerifyPaymentResponse {
+  bool valid = 1;
+  // existing means the charge was paid before and settling it moves nothing.
+  bool existing = 2;
+  // codespace, code and message are the refusal a transaction would get.
+  string codespace = 3;
+  uint32 code = 4;
+  string message = 5;
+}
+
+// QueryOfferKeyRequest is the request of Query/OfferKey.
+message QueryOfferKeyRequest {
+  string payee = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QueryOfferKeyResponse is the response of Query/OfferKey.
+message QueryOfferKeyResponse {
+  OfferKey offer_key = 1 [(gogoproto.nullable) = false];
+}
+
+// QuerySigningBytesRequest is the request of Query/SigningBytes.
+message QuerySigningBytesRequest {
+  Charge charge = 1 [(gogoproto.nullable) = false];
+}
+
+// QuerySigningBytesResponse is the response of Query/SigningBytes.
+message QuerySigningBytesResponse {
+  bytes signing_bytes = 1;
+}

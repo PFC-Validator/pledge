@@ -1,0 +1,115 @@
+syntax = "proto3";
+package pledge.liquidity.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/liquidity/v1/liquidity.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidity/types";
+
+// Query is the liquidity manager query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/liquidity/v1/params";
+  }
+  // Mandate returns a mandate.
+  rpc Mandate(QueryMandateRequest) returns (QueryMandateResponse) {
+    option (google.api.http).get = "/pledge/liquidity/v1/mandate";
+  }
+  // Mandates lists the mandates.
+  rpc Mandates(QueryMandatesRequest) returns (QueryMandatesResponse) {
+    option (google.api.http).get = "/pledge/liquidity/v1/mandates";
+  }
+  // Valuation values an account at the current prices. It fails when a price is
+  // missing or stale.
+  rpc Valuation(QueryValuationRequest) returns (QueryValuationResponse) {
+    option (google.api.http).get = "/pledge/liquidity/v1/valuation";
+  }
+  // Receipts lists the epochs that closed.
+  rpc Receipts(QueryReceiptsRequest) returns (QueryReceiptsResponse) {
+    option (google.api.http).get = "/pledge/liquidity/v1/receipts";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMandateRequest is the request of Query/Mandate.
+message QueryMandateRequest {
+  string id = 1;
+}
+
+// QueryMandateResponse is the response of Query/Mandate.
+message QueryMandateResponse {
+  Mandate mandate = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMandatesRequest is the request of Query/Mandates.
+message QueryMandatesRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryMandatesResponse is the response of Query/Mandates.
+message QueryMandatesResponse {
+  repeated Mandate mandates = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryValuationRequest is the request of Query/Valuation.
+message QueryValuationRequest {
+  string mandate = 1;
+}
+
+// QueryValuationResponse is the response of Query/Valuation.
+message QueryValuationResponse {
+  string value = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated PositionValue positions = 2 [(gogoproto.nullable) = false];
+  string idle = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // simulated repeats that a venue or a price is simulated.
+  bool simulated = 4;
+}
+
+// QueryReceiptsRequest is the request of Query/Receipts.
+message QueryReceiptsRequest {
+  string mandate = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryReceiptsResponse is the response of Query/Receipts.
+message QueryReceiptsResponse {
+  repeated Receipt receipts = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// PositionValue is a position at the current prices.
+message PositionValue {
+  string venue = 1;
+  string value = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // divergence_bps is how far the pool's price is from the oracle's.
+  string divergence_bps = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}

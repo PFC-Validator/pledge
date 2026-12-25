@@ -1,0 +1,108 @@
+syntax = "proto3";
+package pledge.marketprivacy.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/intents/v1/intents.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketprivacy/types";
+
+// The messages in this file never reach the chain. A taker and the solvers it
+// invites send them to each other, encrypted. The trade itself is settled in
+// public by x/marketexecution.
+
+// RfqKeyCard ties an encryption key to an account. Its domain is
+// "pledge.marketprivacy.v1.RfqKeyCard".
+message RfqKeyCard {
+  string chain_id = 1;
+  string account = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // encryption_key is an X25519 public key.
+  bytes encryption_key = 3;
+  int64 expires_unix_time = 4;
+}
+
+// SignedRfqKeyCard is a card with the account's signature.
+message SignedRfqKeyCard {
+  RfqKeyCard card = 1 [(gogoproto.nullable) = false];
+  // public_key is the account's secp256k1 key.
+  bytes public_key = 2;
+  bytes signature = 3;
+}
+
+// RfqMessage is what a sender signs before it is encrypted. Its domain is
+// "pledge.marketprivacy.v1.RfqMessage". It names the recipient, so that the
+// recipient cannot pass it on as if it was meant for someone else.
+message RfqMessage {
+  string chain_id = 1;
+  string sender = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string recipient = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // request_id is chosen at random by the taker.
+  string request_id = 4;
+  int64 expires_unix_time = 5;
+  oneof body {
+    RfqRequest request = 6;
+    RfqQuote quote = 7;
+    RfqDecline decline = 8;
+  }
+}
+
+// SignedRfqMessage is the plaintext of an envelope.
+message SignedRfqMessage {
+  RfqMessage message = 1 [(gogoproto.nullable) = false];
+  bytes public_key = 2;
+  bytes signature = 3;
+}
+
+// RfqRequest asks a solver for a firm quote.
+message RfqRequest {
+  string input_denom = 1;
+  string input_amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string output_denom = 3;
+  // reply_card is the taker's own card, for the answer.
+  SignedRfqKeyCard reply_card = 4 [(gogoproto.nullable) = false];
+}
+
+// RfqQuote is a firm quote: an intent for x/marketexecution that the solver
+// has signed. The taker submits it together with its own acceptance.
+message RfqQuote {
+  pledge.intents.v1.IntentDoc doc = 1 [(gogoproto.nullable) = false];
+  bytes public_key = 2;
+  bytes signature = 3;
+}
+
+// RfqDecline is an answer without a quote.
+message RfqDecline {}
+
+// RfqEnvelope is all that a relay sees: who gets it, how long it is worth
+// keeping, and an RFC 9180 ciphertext with the encapsulated key in front.
+message RfqEnvelope {
+  string recipient = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 expires_unix_time = 2;
+  bytes ciphertext = 3;
+}
+
+// RfqPoll asks a relay for an account's envelopes. Its domain is
+// "pledge.marketprivacy.v1.RfqPoll". The relay hands them out only against
+// the account's signature.
+message RfqPoll {
+  string chain_id = 1;
+  string account = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 unix_time = 3;
+  bytes nonce = 4;
+}
+
+// SignedRfqPoll is the body of a poll.
+message SignedRfqPoll {
+  RfqPoll poll = 1 [(gogoproto.nullable) = false];
+  bytes public_key = 2;
+  bytes signature = 3;
+}
+
+// RfqEnvelopes is a relay's answer to a poll.
+message RfqEnvelopes {
+  repeated RfqEnvelope envelopes = 1 [(gogoproto.nullable) = false];
+}

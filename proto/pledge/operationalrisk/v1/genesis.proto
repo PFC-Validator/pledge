@@ -1,0 +1,27 @@
+syntax = "proto3";
+package pledge.operationalrisk.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/operationalrisk/v1/operationalrisk.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/operationalrisk/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Scope scopes = 2 [(gogoproto.nullable) = false];
+  // versions holds every scope's current and past versions.
+  repeated ScopeVersion versions = 3 [(gogoproto.nullable) = false];
+  repeated PendingVersion pending_versions = 4 [(gogoproto.nullable) = false];
+  repeated Stream streams = 5 [(gogoproto.nullable) = false];
+  repeated SignalRecord signal_records = 6 [(gogoproto.nullable) = false];
+  repeated BudgetUsage usages = 7 [(gogoproto.nullable) = false];
+  repeated Operation operations = 8 [(gogoproto.nullable) = false];
+  repeated Incident incidents = 9 [(gogoproto.nullable) = false];
+  repeated Reconciliation reconciliations = 10 [(gogoproto.nullable) = false];
+  repeated Recovery recoveries = 11 [(gogoproto.nullable) = false];
+  repeated DueEntry due = 12 [(gogoproto.nullable) = false];
+  uint64 next_incident_id = 13;
+  uint64 next_recovery_id = 14;
+  repeated Reached reached = 15 [(gogoproto.nullable) = false];
+}

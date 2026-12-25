@@ -163,6 +163,16 @@ func (l *Lock) checkDispatch(ctx sdk.Context, msg sdk.Msg) error {
 	return l.checkContractSpend(ctx, msg)
 }
 
+// CheckPrincipal refuses a listed account whose authority reaches the chain
+// inside a message that someone else signs, where the signer rules cannot see
+// it.
+func (l *Lock) CheckPrincipal(ctx sdk.Context, principal sdk.AccAddress) error {
+	if l.active(ctx) && l.Cfg.IsListed(principal) {
+		return lockedf("%s is a listed account and may not authorize a payment", principal)
+	}
+	return nil
+}
+
 func lockedf(format string, a ...any) error {
 	return errorsmod.Wrap(ErrLocked, fmt.Sprintf(format, a...))
 }

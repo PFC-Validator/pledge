@@ -1,0 +1,576 @@
+syntax = "proto3";
+package pledge.marketrisk.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/marketrisk/v1/marketrisk.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketrisk/types";
+
+// Msg is the marketrisk transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateMarket opens an empty market.
+  rpc CreateMarket(MsgCreateMarket) returns (MsgCreateMarketResponse);
+  // ProposeConfig proposes the next version of a market's rules.
+  rpc ProposeConfig(MsgProposeConfig) returns (MsgProposeConfigResponse);
+  // ApproveConfig starts the notice of a proposed config.
+  rpc ApproveConfig(MsgApproveConfig) returns (MsgApproveConfigResponse);
+  // CancelConfig drops a config that has not taken effect.
+  rpc CancelConfig(MsgCancelConfig) returns (MsgCancelConfigResponse);
+
+  // Supply adds the lender's funds.
+  rpc Supply(MsgSupply) returns (MsgSupplyResponse);
+  // Redeem returns funds that are not lent to the lender, and what settled
+  // debts in kind.
+  rpc Redeem(MsgRedeem) returns (MsgRedeemResponse);
+  // FundReserve gives funds that cover losses.
+  rpc FundReserve(MsgFundReserve) returns (MsgFundReserveResponse);
+  // CoverDeficit repays the lender's recorded loss.
+  rpc CoverDeficit(MsgCoverDeficit) returns (MsgCoverDeficitResponse);
+  // WithdrawReserve returns the reserve to the owner once nobody owes anything.
+  rpc WithdrawReserve(MsgWithdrawReserve) returns (MsgWithdrawReserveResponse);
+
+  // DepositCollateral adds collateral. It needs no price.
+  rpc DepositCollateral(MsgDepositCollateral) returns (MsgDepositCollateralResponse);
+  // WithdrawCollateral returns collateral. It needs a price only while there
+  // is a debt.
+  rpc WithdrawCollateral(MsgWithdrawCollateral) returns (MsgWithdrawCollateralResponse);
+  // Borrow takes a loan.
+  rpc Borrow(MsgBorrow) returns (MsgBorrowResponse);
+  // Repay pays a loan back. It needs no price.
+  rpc Repay(MsgRepay) returns (MsgRepayResponse);
+  // WithdrawCredit pays the borrower what liquidations left over.
+  rpc WithdrawCredit(MsgWithdrawCredit) returns (MsgWithdrawCreditResponse);
+
+  // Liquidate sells collateral of an eligible position. Anyone may.
+  rpc Liquidate(MsgLiquidate) returns (MsgLiquidateResponse);
+  // MarkPosition records whether a position is worth less than it owes, also
+  // when nobody bids for its collateral. Anyone may.
+  rpc MarkPosition(MsgMarkPosition) returns (MsgMarkPositionResponse);
+
+  // ProposeEvent announces a corporate action or a delisting.
+  rpc ProposeEvent(MsgProposeEvent) returns (MsgProposeEventResponse);
+  // ApproveEvent binds the exact event, after which it takes effect by itself.
+  rpc ApproveEvent(MsgApproveEvent) returns (MsgApproveEventResponse);
+  // CancelEvent drops an event before its time.
+  rpc CancelEvent(MsgCancelEvent) returns (MsgCancelEventResponse);
+  // SetFinalPrice ends a delisting that found no price.
+  rpc SetFinalPrice(MsgSetFinalPrice) returns (MsgSetFinalPriceResponse);
+  // SettlePosition settles a debt at the final price, in collateral.
+  rpc SettlePosition(MsgSettlePosition) returns (MsgSettlePositionResponse);
+
+  // Observe reports the market to its scope in x/operationalrisk. It moves no
+  // money, so a trip that follows stays.
+  rpc Observe(MsgObserve) returns (MsgObserveResponse);
+  // Reconcile compares the records with custody and tells the scope, which a
+  // recovery needs.
+  rpc Reconcile(MsgReconcile) returns (MsgReconcileResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateMarket is signed by the owner, who also owns the namespace, and by
+// the risk authority.
+message MsgCreateMarket {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketrisk/MsgCreateMarket";
+
+  option (cosmos.msg.v1.signer) = "risk_authority";
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string risk_authority = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 3;
+  Terms terms = 4 [(gogoproto.nullable) = false];
+  Config config = 5 [(gogoproto.nullable) = false];
+}
+
+// MsgCreateMarketResponse is the response to MsgCreateMarket.
+message MsgCreateMarketResponse {
+  string custody = 1;
+}
+
+// MsgProposeConfig is signed by the owner. The version is assigned.
+message MsgProposeConfig {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketrisk/MsgProposeConfig";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  Config config = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgProposeConfigResponse is the response to MsgProposeConfig.
+message MsgProposeConfigResponse {
+  uint64 version = 1;
+  bytes commitment = 2;
+}
+
+// MsgApproveConfig is signed by the risk authority.
+message MsgApproveConfig {
+  option (cosmos.msg.v1.signer) = "risk_authority";
+  option (amino.name) = "marketrisk/MsgApproveConfig";
+
+  string risk_authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  bytes commitment = 3;
+  // effective_height is at least the notice away.
+  int64 effective_height = 4;
+}
+
+// MsgApproveConfigResponse is the response to MsgApproveConfig.
+message MsgApproveConfigResponse {}
+
+// MsgCancelConfig is signed by the owner or the risk authority.
+message MsgCancelConfig {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgCancelConfig";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+}
+
+// MsgCancelConfigResponse is the response to MsgCancelConfig.
+message MsgCancelConfigResponse {}
+
+// MsgSupply is signed by the lender.
+message MsgSupply {
+  option (cosmos.msg.v1.signer) = "lender";
+  option (amino.name) = "marketrisk/MsgSupply";
+
+  string lender = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSupplyResponse is the response to MsgSupply.
+message MsgSupplyResponse {
+  string supplied = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRedeem is signed by the lender.
+message MsgRedeem {
+  option (cosmos.msg.v1.signer) = "lender";
+  option (amino.name) = "marketrisk/MsgRedeem";
+
+  string lender = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  // amount is in the debt's denom.
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // inventory also collects all collateral that settled debts.
+  bool inventory = 5;
+}
+
+// MsgRedeemResponse is the response to MsgRedeem.
+message MsgRedeemResponse {
+  string supplied = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string collateral = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgFundReserve is a gift by anyone.
+message MsgFundReserve {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "marketrisk/MsgFundReserve";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgFundReserveResponse is the response to MsgFundReserve.
+message MsgFundReserveResponse {
+  string reserve = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgCoverDeficit is a gift by anyone to the lender.
+message MsgCoverDeficit {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "marketrisk/MsgCoverDeficit";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgCoverDeficitResponse is the response to MsgCoverDeficit.
+message MsgCoverDeficitResponse {
+  string deficit = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdrawReserve is signed by the owner.
+message MsgWithdrawReserve {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketrisk/MsgWithdrawReserve";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+}
+
+// MsgWithdrawReserveResponse is the response to MsgWithdrawReserve.
+message MsgWithdrawReserveResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgDepositCollateral may be sent by anyone for a borrower.
+message MsgDepositCollateral {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "marketrisk/MsgDepositCollateral";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string borrower = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgDepositCollateralResponse is the response to MsgDepositCollateral.
+message MsgDepositCollateralResponse {
+  string collateral = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdrawCollateral is signed by the borrower, who also receives it.
+message MsgWithdrawCollateral {
+  option (cosmos.msg.v1.signer) = "borrower";
+  option (amino.name) = "marketrisk/MsgWithdrawCollateral";
+
+  string borrower = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdrawCollateralResponse is the response to MsgWithdrawCollateral.
+message MsgWithdrawCollateralResponse {
+  string collateral = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgBorrow is signed by the borrower, who also receives the loan.
+message MsgBorrow {
+  option (cosmos.msg.v1.signer) = "borrower";
+  option (amino.name) = "marketrisk/MsgBorrow";
+
+  string borrower = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgBorrowResponse is the response to MsgBorrow.
+message MsgBorrowResponse {
+  string debt = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRepay may be sent by anyone for a borrower. More than the debt is refused.
+message MsgRepay {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "marketrisk/MsgRepay";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string borrower = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRepayResponse is the response to MsgRepay.
+message MsgRepayResponse {
+  string debt = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWithdrawCredit can be sent by anyone and always pays the borrower.
+message MsgWithdrawCredit {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgWithdrawCredit";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  string borrower = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgWithdrawCreditResponse is the response to MsgWithdrawCredit.
+message MsgWithdrawCreditResponse {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgLiquidate is refused unless it repays at least min_repay.
+message MsgLiquidate {
+  option (cosmos.msg.v1.signer) = "liquidator";
+  option (amino.name) = "marketrisk/MsgLiquidate";
+
+  string liquidator = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string market = 3;
+  string borrower = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string min_repay = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_collateral bounds what is sold, or is zero.
+  string max_collateral = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgLiquidateResponse is the response to MsgLiquidate.
+message MsgLiquidateResponse {
+  uint64 liquidation = 1;
+  string seized = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string repaid = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string deficit = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgMarkPosition can be sent by anyone.
+message MsgMarkPosition {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgMarkPosition";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  string borrower = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgMarkPositionResponse is the response to MsgMarkPosition.
+message MsgMarkPositionResponse {
+  string impaired = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgProposeEvent is signed by the owner. A market has one open event at most.
+message MsgProposeEvent {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "marketrisk/MsgProposeEvent";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  EventKind kind = 3;
+  uint64 num = 4;
+  uint64 den = 5;
+  int64 effective_unix_time = 6;
+  string reference = 7;
+}
+
+// MsgProposeEventResponse is the response to MsgProposeEvent.
+message MsgProposeEventResponse {
+  uint64 event = 1;
+  bytes commitment = 2;
+}
+
+// MsgApproveEvent is signed by the settlement authority before the event's
+// time.
+message MsgApproveEvent {
+  option (cosmos.msg.v1.signer) = "settlement_authority";
+  option (amino.name) = "marketrisk/MsgApproveEvent";
+
+  string settlement_authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  uint64 event = 3;
+  bytes commitment = 4;
+}
+
+// MsgApproveEventResponse is the response to MsgApproveEvent.
+message MsgApproveEventResponse {}
+
+// MsgCancelEvent is signed by the settlement authority, or by the owner while
+// the event is not approved.
+message MsgCancelEvent {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgCancelEvent";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  uint64 event = 3;
+}
+
+// MsgCancelEventResponse is the response to MsgCancelEvent.
+message MsgCancelEventResponse {}
+
+// MsgSetFinalPrice is signed by the settlement authority.
+message MsgSetFinalPrice {
+  option (cosmos.msg.v1.signer) = "settlement_authority";
+  option (amino.name) = "marketrisk/MsgSetFinalPrice";
+
+  string settlement_authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  string mantissa = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 scale = 4;
+}
+
+// MsgSetFinalPriceResponse is the response to MsgSetFinalPrice.
+message MsgSetFinalPriceResponse {}
+
+// MsgSettlePosition is signed by the borrower, or after the exit time by
+// anyone.
+message MsgSettlePosition {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgSettlePosition";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+  string borrower = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgSettlePositionResponse is the response to MsgSettlePosition.
+message MsgSettlePositionResponse {
+  uint64 liquidation = 1;
+  string seized = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string deficit = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgObserve can be sent by anyone. A block's first one counts.
+message MsgObserve {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgObserve";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+}
+
+// MsgObserveResponse is the response to MsgObserve.
+message MsgObserveResponse {
+  // signals are the ones the scope accepted.
+  repeated string signals = 1;
+}
+
+// MsgReconcile can be sent by anyone.
+message MsgReconcile {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "marketrisk/MsgReconcile";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string market = 2;
+}
+
+// MsgReconcileResponse is the response to MsgReconcile.
+message MsgReconcileResponse {
+  bytes commitment = 1;
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "marketrisk/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

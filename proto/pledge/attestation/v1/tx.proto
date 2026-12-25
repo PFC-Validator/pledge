@@ -1,0 +1,114 @@
+syntax = "proto3";
+package pledge.attestation.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/attestation/v1/attestation.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/attestation/types";
+
+// Msg is the attestation transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterIssuer adds an issuer to a namespace.
+  rpc RegisterIssuer(MsgRegisterIssuer) returns (MsgRegisterIssuerResponse);
+  // RotateKey adds a key and may retire another.
+  rpc RotateKey(MsgRotateKey) returns (MsgRotateKeyResponse);
+  // ReportKey marks a key compromised from a height.
+  rpc ReportKey(MsgReportKey) returns (MsgReportKeyResponse);
+  // SubmitAttestation relays a signed statement or correction. Anyone may.
+  rpc SubmitAttestation(MsgSubmitAttestation) returns (MsgSubmitAttestationResponse);
+  // Revoke withdraws an attestation from now on.
+  rpc Revoke(MsgRevoke) returns (MsgRevokeResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterIssuer is signed by the namespace owner.
+message MsgRegisterIssuer {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "attestation/MsgRegisterIssuer";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // issuer carries the terms. The registered height is assigned.
+  Issuer issuer = 2 [(gogoproto.nullable) = false];
+  // key is the first key. Its issuer and heights are assigned.
+  IssuerKey key = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgRegisterIssuerResponse is the response to MsgRegisterIssuer.
+message MsgRegisterIssuerResponse {}
+
+// MsgRotateKey is signed by the issuer's admin or recovery account.
+message MsgRotateKey {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "attestation/MsgRotateKey";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string issuer = 2;
+  IssuerKey new_key = 3 [(gogoproto.nullable) = false];
+  // retire_key_id stops signing at this height. Empty retires nothing.
+  string retire_key_id = 4;
+}
+
+// MsgRotateKeyResponse is the response to MsgRotateKey.
+message MsgRotateKeyResponse {}
+
+// MsgReportKey is signed by the issuer's admin or recovery account.
+message MsgReportKey {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "attestation/MsgReportKey";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string issuer = 2;
+  string key_id = 3;
+  int64 compromised_height = 4;
+}
+
+// MsgReportKeyResponse is the response to MsgReportKey.
+message MsgReportKeyResponse {}
+
+// MsgSubmitAttestation relays a signed statement.
+message MsgSubmitAttestation {
+  option (cosmos.msg.v1.signer) = "submitter";
+  option (amino.name) = "attestation/MsgSubmitAttestation";
+
+  string submitter = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Statement statement = 2 [(gogoproto.nullable) = false];
+  bytes signature = 3;
+}
+
+// MsgSubmitAttestationResponse is the response to MsgSubmitAttestation.
+message MsgSubmitAttestationResponse {
+  string id = 1;
+  // existing is true when the record had already been accepted.
+  bool existing = 2;
+}
+
+// MsgRevoke is signed by the issuer's admin or recovery account.
+message MsgRevoke {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "attestation/MsgRevoke";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string attestation_id = 2;
+  string reason = 3;
+}
+
+// MsgRevokeResponse is the response to MsgRevoke.
+message MsgRevokeResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "attestation/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

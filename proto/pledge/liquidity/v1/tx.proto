@@ -1,0 +1,166 @@
+syntax = "proto3";
+package pledge.liquidity.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/liquidity/v1/liquidity.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidity/types";
+
+// Msg is the transaction service of the liquidity manager.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreateMandate opens an account in the LP book and puts it under management.
+  rpc CreateMandate(MsgCreateMandate) returns (MsgCreateMandateResponse);
+  // ScheduleConfig replaces the configuration after the delay.
+  rpc ScheduleConfig(MsgScheduleConfig) returns (MsgScheduleConfigResponse);
+  // CancelConfig drops a configuration that is waiting.
+  rpc CancelConfig(MsgCancelConfig) returns (MsgCancelConfigResponse);
+  // ProposePlan announces new targets.
+  rpc ProposePlan(MsgProposePlan) returns (MsgProposePlanResponse);
+  // ApprovePlan accepts a plan with a disclosed interest.
+  rpc ApprovePlan(MsgApprovePlan) returns (MsgApprovePlanResponse);
+  // CancelPlan drops a plan that is waiting or in force.
+  rpc CancelPlan(MsgCancelPlan) returns (MsgCancelPlanResponse);
+  // SetStopped stops or resumes new moves.
+  rpc SetStopped(MsgSetStopped) returns (MsgSetStoppedResponse);
+  // Tick does the next step of the epoch. Anyone may.
+  rpc Tick(MsgTick) returns (MsgTickResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreateMandate is signed by the owner of the namespace.
+message MsgCreateMandate {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "liquidity/MsgCreateMandate";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  // funders may pay into the account, like the owner.
+  repeated string funders = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 delay_blocks = 4;
+  Config config = 5 [(gogoproto.nullable) = false];
+}
+
+// MsgCreateMandateResponse is the response to MsgCreateMandate.
+message MsgCreateMandateResponse {
+  // custody holds the account's funds.
+  string custody = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgScheduleConfig replaces a configuration that is still waiting.
+message MsgScheduleConfig {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "liquidity/MsgScheduleConfig";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+  Config config = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgScheduleConfigResponse is the response to MsgScheduleConfig.
+message MsgScheduleConfigResponse {
+  int64 effective_height = 1;
+}
+
+// MsgCancelConfig is signed by the owner or the admin.
+message MsgCancelConfig {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "liquidity/MsgCancelConfig";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+}
+
+// MsgCancelConfigResponse is the response to MsgCancelConfig.
+message MsgCancelConfigResponse {}
+
+// MsgProposePlan replaces a plan that is still waiting. It comes into force
+// after the notice, at the next epoch.
+message MsgProposePlan {
+  option (cosmos.msg.v1.signer) = "strategist";
+  option (amino.name) = "liquidity/MsgProposePlan";
+
+  string strategist = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+  repeated Target targets = 3 [(gogoproto.nullable) = false];
+  // blocks is how long it stays in force.
+  uint64 blocks = 4;
+  string disclosure = 5;
+}
+
+// MsgProposePlanResponse is the response to MsgProposePlan.
+message MsgProposePlanResponse {
+  uint64 plan = 1;
+  int64 effective_height = 2;
+}
+
+// MsgApprovePlan is signed by the owner, who is not the strategist.
+message MsgApprovePlan {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "liquidity/MsgApprovePlan";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+  uint64 plan = 3;
+}
+
+// MsgApprovePlanResponse is the response to MsgApprovePlan.
+message MsgApprovePlanResponse {}
+
+// MsgCancelPlan is signed by the owner, the admin or the strategist.
+message MsgCancelPlan {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "liquidity/MsgCancelPlan";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+  uint64 plan = 3;
+}
+
+// MsgCancelPlanResponse is the response to MsgCancelPlan.
+message MsgCancelPlanResponse {}
+
+// MsgSetStopped sets the signer's own stop. The owner lifts every stop, and the
+// admin its own and the strategist's.
+message MsgSetStopped {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "liquidity/MsgSetStopped";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+  bool stopped = 3;
+}
+
+// MsgSetStoppedResponse is the response to MsgSetStopped.
+message MsgSetStoppedResponse {}
+
+// MsgTick names no amount, price or venue. The step follows from the state.
+message MsgTick {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "liquidity/MsgTick";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string mandate = 2;
+}
+
+// MsgTickResponse is the response to MsgTick.
+message MsgTickResponse {
+  Epoch epoch = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "liquidity/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

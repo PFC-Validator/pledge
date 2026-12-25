@@ -1,0 +1,509 @@
+syntax = "proto3";
+package pledge.routes.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/routes/types";
+
+// Account is an intermediate account: where a route's money waits between two
+// legs. Its address is derived from its ID and has no key, so only this module
+// can spend from it, and only for a request.
+message Account {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // address is assigned.
+  string address = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  repeated string denoms = 4;
+  // recovery is the only place refunded money can go. Empty means the
+  // applicant of each request. It never changes.
+  string recovery = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 created_height = 6;
+}
+
+// Ledger is what the module knows about one asset of one account. The account
+// should hold opening plus credited minus debited.
+message Ledger {
+  string account = 1;
+  string denom = 2;
+  string opening = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string credited = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string debited = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // held is the part that belongs to requests.
+  string held = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // in_flight has left the account in packets whose outcome is unknown.
+  string in_flight = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // movements is the sequence of the latest movement.
+  uint64 movements = 8;
+  // incident is the open incident that pauses spending, or zero.
+  uint64 incident = 9;
+  // reports counts what was reported to x/operationalrisk.
+  uint64 reports = 10;
+}
+
+// MovementKind is why an account's balance changed.
+enum MovementKind {
+  MOVEMENT_KIND_UNSPECIFIED = 0;
+  // MOVEMENT_KIND_DEPOSIT is an applicant's own money.
+  MOVEMENT_KIND_DEPOSIT = 1;
+  MOVEMENT_KIND_MINT = 2;
+  MOVEMENT_KIND_SEND = 3;
+  // MOVEMENT_KIND_REFUND is an IBC refund that arrived.
+  MOVEMENT_KIND_REFUND = 4;
+  // MOVEMENT_KIND_RECOVERY left for the recovery destination.
+  MOVEMENT_KIND_RECOVERY = 5;
+  // MOVEMENT_KIND_CORRECTION_DEBIT records money that left without a request.
+  MOVEMENT_KIND_CORRECTION_DEBIT = 6;
+  // MOVEMENT_KIND_CORRECTION_CREDIT records money that came without one.
+  MOVEMENT_KIND_CORRECTION_CREDIT = 7;
+  // MOVEMENT_KIND_UNCLAIMED_MINT is a mint that the owner booked because no
+  // request can claim it.
+  MOVEMENT_KIND_UNCLAIMED_MINT = 8;
+}
+
+// Movement is one change of an account's balance, counted once.
+message Movement {
+  string account = 1;
+  string denom = 2;
+  uint64 sequence = 3;
+  MovementKind kind = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // request is empty for a correction.
+  string request = 6;
+  // evidence is what proved it. For a correction it is the owner's reference.
+  string evidence = 7;
+  // incident is set for a correction that belongs to one.
+  uint64 incident = 8;
+  int64 height = 9;
+}
+
+// Sample compares the bank balance with the ledger at one height.
+message Sample {
+  string account = 1;
+  string denom = 2;
+  int64 height = 3;
+  string balance = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string expected = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // movements is the latest movement the sample includes.
+  uint64 movements = 6;
+  // unconfirmed is the part of expected that is in mints without a movement.
+  string unconfirmed = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// IncidentState is the state of an incident.
+enum IncidentState {
+  INCIDENT_STATE_UNSPECIFIED = 0;
+  // INCIDENT_STATE_OPEN pauses spending of the asset from the account.
+  INCIDENT_STATE_OPEN = 1;
+  INCIDENT_STATE_RESOLVED = 2;
+}
+
+// Incident is an unexplained shortfall.
+message Incident {
+  uint64 id = 1;
+  string account = 2;
+  string denom = 3;
+  IncidentState state = 4;
+  // shortfall is the most that was missing in all.
+  string shortfall = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // explained is how much of it corrections have accounted for.
+  string explained = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  Sample opened = 7 [(gogoproto.nullable) = false];
+  // resolved is the sample that ended it.
+  Sample resolved = 8;
+  int64 resolved_height = 9;
+  string note = 10;
+}
+
+// CCTPConfig is the leg that burns on one domain and mints on this one.
+message CCTPConfig {
+  // adapter names the code that authenticates burns, attestations and mints.
+  string adapter = 1;
+  uint32 source_domain = 2;
+  uint32 destination_domain = 3;
+  // burn_token is the token on the source domain, 32 bytes.
+  bytes burn_token = 4;
+  // burn_observer is trusted to report burns. Nothing is released on its word.
+  string burn_observer = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // min_finality is the lowest finality threshold accepted from a message.
+  uint32 min_finality = 6;
+}
+
+// IBCConfig is the leg that sends from this chain over ICS-20.
+message IBCConfig {
+  string channel = 1;
+  string counterparty_chain_id = 2;
+  string counterparty_channel = 3;
+  // receiver_prefix is the bech32 prefix of a beneficiary's address.
+  string receiver_prefix = 4;
+  uint64 timeout_seconds = 5;
+}
+
+// RouteConfig is one version of a route: a CCTP leg, if there is one, and
+// then an ICS-20 leg. No chain, domain or channel is built in.
+message RouteConfig {
+  string account = 1;
+  // denom is the asset on this chain.
+  string denom = 2;
+  // trace is the full ICS-20 path of denom. A native asset has only its name.
+  string trace = 3;
+  // destination_trace is the full path the asset has where it arrives.
+  string destination_trace = 4;
+  CCTPConfig cctp = 5;
+  IBCConfig ibc = 6 [(gogoproto.nullable) = false];
+  // max_amount bounds what one request sends.
+  string max_amount = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // closes is when the route takes no more requests, for example because an
+  // issuer ends its support. Requests that are already open finish.
+  pledge.common.v1.Deadline closes = 8 [(gogoproto.nullable) = false];
+  // operators may dispatch requests. The applicant and the owner always may.
+  repeated string operators = 9 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// RouteVersion is a stored configuration. It never changes.
+message RouteVersion {
+  string route = 1;
+  uint64 version = 2;
+  RouteConfig config = 3 [(gogoproto.nullable) = false];
+  int64 height = 4;
+}
+
+// Route is a named corridor.
+message Route {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 latest_version = 3;
+  // active_version takes new requests. Zero stops new requests and sends.
+  uint64 active_version = 4;
+  int64 created_height = 5;
+}
+
+// Terms are what the applicant signs.
+message Terms {
+  // request is "namespace/name", in the route's namespace.
+  string request = 1;
+  string route = 2;
+  uint64 route_version = 3;
+  string applicant = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // amount_in is burned on the source domain, or paid in by the applicant if
+  // the route has no CCTP leg.
+  string amount_in = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // amount_out is sent to the beneficiary. What is left over goes to the
+  // recovery destination.
+  string amount_out = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_fee bounds what the CCTP leg may take out of amount_in.
+  string max_fee = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // beneficiary is an address on the destination chain.
+  string beneficiary = 8;
+  // deadline is when the request can no longer be sent.
+  pledge.common.v1.Deadline deadline = 9 [(gogoproto.nullable) = false];
+}
+
+// TermsBinding is what a request's commitment hashes. The burn on the source
+// domain carries the commitment as its hook data, so that a mint can only be
+// used for the request it was made for.
+message TermsBinding {
+  string chain_id = 1;
+  Terms terms = 2 [(gogoproto.nullable) = false];
+}
+
+// RequestState is the state of a request.
+enum RequestState {
+  REQUEST_STATE_UNSPECIFIED = 0;
+  REQUEST_STATE_AWAITING_MINT = 1;
+  // REQUEST_STATE_READY means that the money is in the intermediate account
+  // and no packet was sent.
+  REQUEST_STATE_READY = 2;
+  // REQUEST_STATE_IN_FLIGHT means that the packet was sent and that its
+  // outcome is unknown, however long ago it should have timed out.
+  REQUEST_STATE_IN_FLIGHT = 3;
+  // REQUEST_STATE_REFUNDED means that IBC proved the packet failed and the
+  // money is back.
+  REQUEST_STATE_REFUNDED = 4;
+  // REQUEST_STATE_STRANDED means that IBC proved the packet failed, but the
+  // refund did not arrive in the intermediate account.
+  REQUEST_STATE_STRANDED = 5;
+  REQUEST_STATE_DELIVERED = 6;
+  REQUEST_STATE_RECOVERED = 7;
+}
+
+// Request is one transfer. It is sent at most once.
+message Request {
+  Terms terms = 1 [(gogoproto.nullable) = false];
+  bytes commitment = 2;
+  RequestState state = 3;
+  string account = 4;
+  string denom = 5;
+  // recovery is where money that was not delivered goes.
+  string recovery = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // held is the request's money in the intermediate account now.
+  string held = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // recovered went to the recovery destination.
+  string recovered = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 opened_height = 9;
+  // risk_scopes are the x/operationalrisk scopes that hold capacity for it.
+  repeated string risk_scopes = 10;
+}
+
+// LegKind is what a leg does.
+enum LegKind {
+  LEG_KIND_UNSPECIFIED = 0;
+  LEG_KIND_CCTP = 1;
+  LEG_KIND_IBC = 2;
+}
+
+// LegState is the state of a leg.
+enum LegState {
+  LEG_STATE_UNSPECIFIED = 0;
+  LEG_STATE_WAITING = 1;
+  LEG_STATE_BURNED = 2;
+  // LEG_STATE_ATTESTED is not proof of a mint.
+  LEG_STATE_ATTESTED = 3;
+  // LEG_STATE_SUBMITTED means that the packet was sent.
+  LEG_STATE_SUBMITTED = 4;
+  LEG_STATE_CONFIRMED = 5;
+  LEG_STATE_REFUNDED = 6;
+  LEG_STATE_STRANDED = 7;
+  // LEG_STATE_CANCELLED means that the leg can never be submitted.
+  LEG_STATE_CANCELLED = 8;
+}
+
+// Holder is who controls a leg's money.
+enum Holder {
+  HOLDER_UNSPECIFIED = 0;
+  // HOLDER_SOURCE means that nothing shows the money left its source.
+  HOLDER_SOURCE = 1;
+  // HOLDER_CCTP means burned and not seen minted.
+  HOLDER_CCTP = 2;
+  HOLDER_INTERMEDIATE = 3;
+  // HOLDER_IBC means escrowed or burned for a packet without an outcome.
+  HOLDER_IBC = 4;
+  HOLDER_BENEFICIARY = 5;
+  HOLDER_RECOVERY = 6;
+  // HOLDER_UNPROVEN means that a refund was due and did not arrive.
+  HOLDER_UNPROVEN = 7;
+}
+
+// Burn is a reported burn.
+message Burn {
+  string source_tx = 1;
+  uint32 log_index = 2;
+  uint64 source_height = 3;
+}
+
+// Attestation is a CCTP message whose signatures were checked.
+message Attestation {
+  // message_hash is the Keccak-256 that the attesters signed.
+  bytes message_hash = 1;
+  bytes nonce = 2;
+  string fee = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 finality = 4;
+}
+
+// Mint is a finalized mint on this domain.
+message Mint {
+  // id is "<source domain>-<nonce in hex>".
+  string id = 1;
+  string adapter = 2;
+  // simulated means that no CCTP contract was involved.
+  bool simulated = 3;
+  uint32 source_domain = 4;
+  uint32 destination_domain = 5;
+  bytes nonce = 6;
+  bytes message_hash = 7;
+  string recipient = 8 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string denom = 9;
+  // amount is what arrived, after the fee.
+  string amount = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 11;
+}
+
+// Packet identifies the one ICS-20 packet of a request.
+message Packet {
+  string port = 1;
+  string channel = 2;
+  uint64 sequence = 3;
+  string counterparty_port = 4;
+  string counterparty_channel = 5;
+  // timeout_nanos is when the destination stops accepting the packet, by its
+  // own clock. That it has passed proves nothing.
+  uint64 timeout_nanos = 6;
+  // data_hash is the SHA-256 of the packet data.
+  bytes data_hash = 7;
+  string destination_trace = 8;
+  // destination_denom is the asset the beneficiary is credited with.
+  string destination_denom = 9;
+  pledge.common.v1.EffectRef effect = 10 [(gogoproto.nullable) = false];
+}
+
+// Leg is one step of a request.
+message Leg {
+  string request = 1;
+  uint32 index = 2;
+  LegKind kind = 3;
+  LegState state = 4;
+  string adapter = 5;
+  // simulated means that the leg's evidence comes from a local simulation.
+  bool simulated = 6;
+  string amount = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  Holder holder = 8;
+  Burn burn = 9;
+  Attestation attestation = 10;
+  // mint is the ID of the mint that ended a CCTP leg.
+  string mint = 11;
+  Packet packet = 12;
+  // last_evidence is the latest evidence that was used for the leg.
+  string last_evidence = 13;
+  int64 updated_height = 14;
+}
+
+// Outcome is how a request ended.
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  // OUTCOME_DELIVERED means that the destination chain's acknowledgement
+  // proved the beneficiary was credited.
+  OUTCOME_DELIVERED = 1;
+  // OUTCOME_RECOVERED means that the beneficiary got nothing and the money
+  // went to the recovery destination.
+  OUTCOME_RECOVERED = 2;
+}
+
+// Receipt is the one final result of a request.
+message Receipt {
+  string request = 1;
+  string route = 2;
+  uint64 route_version = 3;
+  Outcome outcome = 4;
+  // recipient is the beneficiary or the recovery destination.
+  string recipient = 5;
+  // denom is the asset as the recipient holds it.
+  string denom = 6;
+  string amount = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // simulated means that a leg of the request was simulated.
+  bool simulated = 8;
+  string evidence = 9;
+  pledge.common.v1.EffectRef effect = 10 [(gogoproto.nullable) = false];
+}
+
+// DispatchCommand is the body for topic handler "routes.dispatch".
+message DispatchCommand {
+  string request = 1;
+}
+
+// SimulatedToken maps a token on a source domain to a denom here.
+message SimulatedToken {
+  uint32 source_domain = 1;
+  bytes burn_token = 2;
+  string denom = 3;
+}
+
+// SimulatedCCTP configures the local stand-in for the CCTP contracts.
+message SimulatedCCTP {
+  // domain is the number this chain has in the simulation.
+  uint32 domain = 1;
+  // attesters are 20-byte Ethereum addresses.
+  repeated bytes attesters = 2;
+  uint32 threshold = 3;
+  repeated SimulatedToken tokens = 4 [(gogoproto.nullable) = false];
+}
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_list_length = 2;
+  uint32 max_page_size = 3;
+  // max_samples is how many samples each account keeps of an asset.
+  uint32 max_samples = 4;
+  // checks_per_block is how many balances each block compares.
+  uint32 checks_per_block = 5;
+  // max_sample_age_blocks is how old a sample may be to resume spending.
+  uint64 max_sample_age_blocks = 6;
+  SimulatedCCTP simulated_cctp = 7;
+}

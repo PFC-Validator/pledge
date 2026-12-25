@@ -1,0 +1,18 @@
+syntax = "proto3";
+package pledge.priceoracle.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/priceoracle/v1/priceoracle.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/priceoracle/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Feed feeds = 2 [(gogoproto.nullable) = false];
+  // prices holds the retained history of every feed.
+  repeated Price prices = 3 [(gogoproto.nullable) = false];
+
+  reserved 4;
+  reserved "held";
+}

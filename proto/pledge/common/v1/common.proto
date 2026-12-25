@@ -1,0 +1,40 @@
+syntax = "proto3";
+package pledge.common.v1;
+
+import "cosmos_proto/cosmos.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/pledgeway";
+
+// Deadline is a height, a consensus time or both. It is reached when either
+// value is reached, so an action at the exact deadline is already too late.
+message Deadline {
+  // height is a block height. Zero means no height limit.
+  int64 height = 1;
+  // unix_time is a consensus time in seconds. Zero means no time limit.
+  int64 unix_time = 2;
+}
+
+// EffectRef identifies one committed effect, such as a bank transfer.
+message EffectRef {
+  // module owns the effect.
+  string module = 1;
+  // kind names the effect within the module.
+  string kind = 2;
+  // id is unique within the module and kind.
+  string id = 3;
+  int64 height = 4;
+  // tx_hash is the upper-case hex hash of the transaction, when there is one.
+  string tx_hash = 5;
+}
+
+// OperationRecord binds an operation ID to the request that used it and to
+// the response that request received.
+message OperationRecord {
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  // digest is the SHA-256 of the canonical request.
+  bytes digest = 3;
+  // response is the encoded response, returned again to an exact retry.
+  bytes response = 4;
+  int64 height = 5;
+}

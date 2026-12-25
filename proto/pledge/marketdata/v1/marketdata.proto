@@ -1,0 +1,333 @@
+syntax = "proto3";
+package pledge.marketdata.v1;
+
+import "amino/amino.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketdata/types";
+
+// AssetKind is what an asset's reference names.
+enum AssetKind {
+  ASSET_KIND_UNSPECIFIED = 0;
+  // ASSET_KIND_BANK is an exact denom of a chain's bank.
+  ASSET_KIND_BANK = 1;
+  // ASSET_KIND_CONTRACT is a token contract's address, such as a CW20's.
+  ASSET_KIND_CONTRACT = 2;
+  // ASSET_KIND_UNIT is a unit of account that nobody can hold, such as "USD".
+  ASSET_KIND_UNIT = 3;
+}
+
+// Asset is one version of a description. Its chain, kind, reference and
+// decimals never change. Being listed says nothing about its quality: it makes
+// no asset eligible as collateral or interchangeable with another, and gives
+// nobody a right to mint.
+message Asset {
+  // id is the SHA-256 of the chain, kind and reference, in hex.
+  string id = 1;
+  uint64 version = 2;
+  // chain_id is where the reference is meant. It is empty for a unit.
+  string chain_id = 3;
+  AssetKind kind = 4;
+  string reference = 5;
+  uint32 decimals = 6;
+  // symbol and name are for display. Other assets may have the same ones.
+  string symbol = 7;
+  string name = 8;
+  Origin origin = 9 [(gogoproto.nullable) = false];
+  repeated Claim claims = 10 [(gogoproto.nullable) = false];
+  int64 height = 11;
+}
+
+// Origin is where an asset comes from.
+message Origin {
+  // ibc_path and base_denom are the transfer trace of an "ibc/HASH" denom, such
+  // as "transfer/channel-1" and "uusdc". The denom is the trace's hash.
+  string ibc_path = 1;
+  string base_denom = 2;
+  // chain_id is the chain that issued the asset.
+  string chain_id = 3;
+  string mint_authority = 4;
+  string redemption_authority = 5;
+}
+
+// Claim is something somebody says about an asset. The chain does not check it.
+message Claim {
+  // kind is a code, such as "issuer" or "redemption".
+  string kind = 1;
+  string statement = 2;
+  // source says who claims it, and digest is the SHA-256 of the document.
+  string source = 3;
+  bytes digest = 4;
+}
+
+// AssetBinding is what a signer puts in a payload to mean exactly one
+// description. The digest covers all of it but the height, under the domain
+// "pledge.marketdata.v1.Asset".
+message AssetBinding {
+  string id = 1;
+  uint64 version = 2;
+  bytes digest = 3;
+}
+
+// Ref names one version of an asset, source or calendar.
+message Ref {
+  string id = 1;
+  uint64 version = 2;
+}
+
+// Source is one version of a way to value an asset. It never changes. A new
+// version can be read next to the one in use before an app moves to it.
+message Source {
+  string id = 1;
+  uint64 version = 2;
+  Ref base = 3 [(gogoproto.nullable) = false];
+  Ref quote = 4 [(gogoproto.nullable) = false];
+  // decimals is the scale of the value: units of quote for one whole unit of
+  // base, times 10^decimals. A quote has none.
+  uint32 decimals = 5;
+  oneof input {
+    Reference reference = 6 [(amino.oneof_name) = "marketdata/Reference"];
+    Redemption redemption = 7 [(amino.oneof_name) = "marketdata/Redemption"];
+    Executable executable = 8 [(amino.oneof_name) = "marketdata/Executable"];
+  }
+  // max_age_seconds is the oldest observation that is not stale.
+  uint32 max_age_seconds = 9;
+  // min_value and max_value are the band outside which the value is not to be
+  // used, such as a stablecoin's peg. Zero means no limit.
+  string min_value = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string max_value = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // compare is another source of the same pair that has to agree within
+  // max_divergence_bps. It is a reference without a comparison of its own.
+  Ref compare = 12;
+  uint32 max_divergence_bps = 13;
+  // calendar tells when the market is open. Without one it always is.
+  Ref calendar = 14;
+  // lineage names what the data rests on, such as an exchange or issuer, so
+  // that a reader sees when two sources are not independent. The feed and
+  // provider are added to it.
+  repeated string lineage = 15;
+  // shadow marks a source that nobody may move money by yet.
+  bool shadow = 16;
+  bool retired = 17;
+  int64 height = 18;
+}
+
+// Reference reads a feed of x/priceoracle.
+message Reference {
+  string feed = 1;
+  uint64 feed_version = 2;
+  // base and quote are the names that the feed must have.
+  string base = 3;
+  string quote = 4;
+}
+
+// Redemption multiplies another source's value by the committed rate at which
+// a receipt can be redeemed. Leaving can take time, so it is not a market
+// price.
+message Redemption {
+  // provider is a rate the application wired in, and subject what it is asked
+  // about.
+  string provider = 1;
+  string subject = 2;
+  uint32 max_age_blocks = 3;
+  // underlying values what the receipt is redeemed for.
+  Ref underlying = 4 [(gogoproto.nullable) = false];
+}
+
+// Executable asks a venue what an exact size would bring.
+message Executable {
+  string provider = 1;
+  string pool = 2;
+  // max_impact_bps is how much worse than the venue's marginal price a quote
+  // may be before the venue counts as too shallow for the size.
+  uint32 max_impact_bps = 3;
+}
+
+// Status is the first of the reasons why a value may not be used, in this
+// order, or VALID.
+enum Status {
+  STATUS_UNSPECIFIED = 0;
+  STATUS_VALID = 1;
+  // STATUS_HALTED means that the calendar's authority declared a halt.
+  STATUS_HALTED = 2;
+  // STATUS_SESSION_CLOSED means that the market is closed by its calendar.
+  STATUS_SESSION_CLOSED = 3;
+  // STATUS_UNINITIALIZED means that nothing was ever observed.
+  STATUS_UNINITIALIZED = 4;
+  // STATUS_UNAVAILABLE means that an input does not exist, is of another
+  // version than the pinned one, or did not answer.
+  STATUS_UNAVAILABLE = 5;
+  STATUS_STALE = 6;
+  STATUS_OUT_OF_BAND = 7;
+  STATUS_DIVERGENT = 8;
+  STATUS_INSUFFICIENT_DEPTH = 9;
+}
+
+// Observation is a source's value now, and whether it may be used.
+message Observation {
+  Ref source = 1 [(gogoproto.nullable) = false];
+  Status status = 2;
+  // reasons are codes for everything that is wrong, in the order of Status.
+  repeated string reasons = 3;
+  // value is the last one, even if it may not be used. Zero means none.
+  string value = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 decimals = 5;
+  Ref base = 6 [(gogoproto.nullable) = false];
+  Ref quote = 7 [(gogoproto.nullable) = false];
+  // observed_at is Unix seconds, of the oldest input. Reading or committing a
+  // value again does not make it younger.
+  int64 observed_at = 8;
+  // signed_height, applied_height, power and total_power are x/priceoracle's.
+  int64 signed_height = 9;
+  int64 applied_height = 10;
+  int64 power = 11;
+  int64 total_power = 12;
+  bool simulated = 13;
+  bool shadow = 14;
+  repeated string lineage = 15;
+  // shared_lineage is what the value and its comparison both rest on.
+  repeated string shared_lineage = 16;
+  repeated Input inputs = 17 [(gogoproto.nullable) = false];
+  // height is the block that this was computed in.
+  int64 height = 18;
+  // halt_revision is the last halt or resumption of the calendar.
+  uint64 halt_revision = 19;
+}
+
+// Input is one thing an observation used.
+message Input {
+  // kind is "feed", "rate", "underlying" or "comparison".
+  string kind = 1;
+  string id = 2;
+  uint64 version = 3;
+  string value = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 decimals = 5;
+  Status status = 6;
+  // observed_at is Unix seconds, and height a block, when the input has them.
+  int64 observed_at = 7;
+  int64 height = 8;
+}
+
+// Quote is what a venue would give for an exact size now. It is an estimate.
+// Whoever trades checks what really arrived.
+message Quote {
+  Ref source = 1 [(gogoproto.nullable) = false];
+  Status status = 2;
+  repeated string reasons = 3;
+  // sell_base is the direction: base for quote, or quote for base.
+  bool sell_base = 4;
+  // amount_in, fee and amount_out are smallest units. The fee is a part of
+  // amount_in.
+  string amount_in = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string amount_out = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 impact_bps = 8;
+  Ref base = 9 [(gogoproto.nullable) = false];
+  Ref quote = 10 [(gogoproto.nullable) = false];
+  // route is the provider and pool.
+  string route = 11;
+  int64 height = 12;
+  bool simulated = 13;
+  bool shadow = 14;
+  repeated string lineage = 15;
+}
+
+// Calendar is one version of a market's opening hours.
+message Calendar {
+  string id = 1;
+  uint64 version = 2;
+  // authority can declare a halt and end it.
+  string authority = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // sessions are in ascending order and do not overlap.
+  repeated Session sessions = 4 [(gogoproto.nullable) = false];
+  // closures are the days on which no session counts, in ascending order.
+  repeated Closure closures = 5 [(gogoproto.nullable) = false];
+  int64 height = 6;
+}
+
+// Session is open from the first second to before the last, counted from Monday
+// 00:00 UTC.
+message Session {
+  uint32 opens = 1;
+  uint32 closes = 2;
+}
+
+// Closure is a time in Unix seconds, from the first to before the last.
+message Closure {
+  int64 from = 1;
+  int64 until = 2;
+}
+
+// Halt is the last halt or resumption of a calendar, in all its versions.
+message Halt {
+  string calendar = 1;
+  uint64 revision = 2;
+  bool halted = 3;
+  string reason = 4;
+  string signer = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 6;
+}
+
+// Pin is the source that prices one bank denom of this chain in another for
+// the modules that ask by denom.
+message Pin {
+  string base_denom = 1;
+  string quote_denom = 2;
+  Ref source = 3 [(gogoproto.nullable) = false];
+}
+
+// SimulatedPool is a constant-product pool that exists only here. It holds no
+// coins, and every quote from it is marked as simulated.
+message SimulatedPool {
+  string id = 1;
+  string base_reserve = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string quote_reserve = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 fee_bps = 4;
+}
+
+// Params are the module's limits.
+message Params {
+  uint32 max_page_size = 1;
+  // max_depth is how many redemptions can rest on each other.
+  uint32 max_depth = 2;
+  // allow_simulated lets money move by simulated data. Only a test network
+  // sets it.
+  bool allow_simulated = 3;
+}

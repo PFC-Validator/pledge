@@ -1,0 +1,166 @@
+syntax = "proto3";
+package pledge.fees.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/fees/v1/allocation.proto";
+import "pledge/fees/v1/fees.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/fees/types";
+
+// Msg is the fee transaction service. Fees themselves are collected by the
+// modules that own the effects.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // SetSchedule schedules the next revision of the prices. Governance only.
+  rpc SetSchedule(MsgSetSchedule) returns (MsgSetScheduleResponse);
+  // CancelSchedule withdraws a revision before it takes effect. Governance
+  // only.
+  rpc CancelSchedule(MsgCancelSchedule) returns (MsgCancelScheduleResponse);
+  // SetPolicy schedules the next allocation policy. Governance only.
+  rpc SetPolicy(MsgSetPolicy) returns (MsgSetPolicyResponse);
+  // CancelPolicy withdraws a policy before its first period. Governance only.
+  rpc CancelPolicy(MsgCancelPolicy) returns (MsgCancelPolicyResponse);
+  // ClosePeriod seals the next period. Governance only.
+  rpc ClosePeriod(MsgClosePeriod) returns (MsgClosePeriodResponse);
+  // ReleaseAward gives part of an award back to the budget. Governance only.
+  rpc ReleaseAward(MsgReleaseAward) returns (MsgReleaseAwardResponse);
+  // SetPaused stops or resumes the allocation. The guardian can only stop it.
+  rpc SetPaused(MsgSetPaused) returns (MsgSetPausedResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgSetSchedule replaces every price at a later height.
+message MsgSetSchedule {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgSetSchedule";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // schedule has no revision, which the module assigns.
+  Schedule schedule = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgSetScheduleResponse returns the assigned revision.
+message MsgSetScheduleResponse {
+  uint64 revision = 1;
+}
+
+// MsgCancelSchedule names the pending revision.
+message MsgCancelSchedule {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgCancelSchedule";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 revision = 2;
+}
+
+// MsgCancelScheduleResponse is the response to MsgCancelSchedule.
+message MsgCancelScheduleResponse {}
+
+// MsgSetPolicy sets the next allocation policy.
+message MsgSetPolicy {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgSetPolicy";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // policy has no revision, which the module assigns.
+  AllocationPolicy policy = 2 [(gogoproto.nullable) = false];
+  // calendar comes with the first policy and never again.
+  Calendar calendar = 3;
+}
+
+// MsgSetPolicyResponse returns the assigned revision.
+message MsgSetPolicyResponse {
+  uint64 revision = 1;
+}
+
+// MsgCancelPolicy names the pending revision.
+message MsgCancelPolicy {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgCancelPolicy";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 revision = 2;
+}
+
+// MsgCancelPolicyResponse is the response to MsgCancelPolicy.
+message MsgCancelPolicyResponse {}
+
+// MsgClosePeriod closes the period after the last closed one. The same
+// request again returns the first result.
+message MsgClosePeriod {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgClosePeriod";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 period = 2;
+  // previous_id is the ID of the close before, or empty for the first.
+  string previous_id = 3;
+  // statements are in ascending order of denom. Every denom with a limit, a
+  // carry, a fee, a release or an open award needs one.
+  repeated Statement statements = 4 [(gogoproto.nullable) = false];
+  // source_digest is the SHA-256 of the published receipts and obligations.
+  bytes source_digest = 5;
+  string reference = 6;
+}
+
+// MsgClosePeriodResponse returns the sealed close.
+message MsgClosePeriodResponse {
+  Close close = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgReleaseAward releases an exact amount. The same operation ID with the
+// same terms releases it once.
+message MsgReleaseAward {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgReleaseAward";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  uint64 period = 3;
+  string denom = 4;
+  Leg leg = 5;
+  string amount = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgReleaseAwardResponse is the response to MsgReleaseAward.
+message MsgReleaseAwardResponse {
+  // open is what is left of the award.
+  string open = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSetPaused changes the pause.
+message MsgSetPaused {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "fees/MsgSetPaused";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  bool paused = 2;
+}
+
+// MsgSetPausedResponse is the response to MsgSetPaused.
+message MsgSetPausedResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "fees/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

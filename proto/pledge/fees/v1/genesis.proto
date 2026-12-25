@@ -1,0 +1,27 @@
+syntax = "proto3";
+package pledge.fees.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+import "pledge/fees/v1/allocation.proto";
+import "pledge/fees/v1/fees.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/fees/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Schedule schedules = 2 [(gogoproto.nullable) = false];
+  // last_revision is the highest revision that was ever assigned.
+  uint64 last_revision = 3;
+  repeated Receipt receipts = 4 [(gogoproto.nullable) = false];
+  repeated Series series = 5 [(gogoproto.nullable) = false];
+  // reservations are backed by the balance of the module's account.
+  repeated Reservation reservations = 6 [(gogoproto.nullable) = false];
+  AllocationState allocation = 7 [(gogoproto.nullable) = false];
+  // credits are the fees of the periods that are not closed yet.
+  repeated PeriodAmount credits = 8 [(gogoproto.nullable) = false];
+  // releases are the released awards of the periods that are not closed yet.
+  repeated PeriodAmount releases = 9 [(gogoproto.nullable) = false];
+  repeated pledge.common.v1.OperationRecord operations = 10 [(gogoproto.nullable) = false];
+}

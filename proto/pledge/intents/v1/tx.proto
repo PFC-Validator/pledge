@@ -1,0 +1,145 @@
+syntax = "proto3";
+package pledge.intents.v1;
+
+import "amino/amino.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/intents/v1/intents.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/intents/types";
+
+// Msg is the intents transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // RegisterType publishes an immutable type version.
+  rpc RegisterType(MsgRegisterType) returns (MsgRegisterTypeResponse);
+  // DeprecateType stops new intents of a type version.
+  rpc DeprecateType(MsgDeprecateType) returns (MsgDeprecateTypeResponse);
+  // SubmitIntent accepts a signed instruction.
+  rpc SubmitIntent(MsgSubmitIntent) returns (MsgSubmitIntentResponse);
+  // Fill performs an intent.
+  rpc Fill(MsgFill) returns (MsgFillResponse);
+  // CancelIntent withdraws what is left of an intent.
+  rpc CancelIntent(MsgCancelIntent) returns (MsgCancelIntentResponse);
+  // ExpireIntent closes an intent past its deadline. Anyone may.
+  rpc ExpireIntent(MsgExpireIntent) returns (MsgExpireIntentResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgRegisterType is signed by the namespace owner.
+message MsgRegisterType {
+  option (cosmos.msg.v1.signer) = "publisher";
+  option (amino.name) = "intents/MsgRegisterType";
+
+  string publisher = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string name = 2;
+  uint32 version = 3;
+  string schema = 4;
+  string handler = 5;
+  FillRule fill_rule = 6;
+}
+
+// MsgRegisterTypeResponse is the response to MsgRegisterType.
+message MsgRegisterTypeResponse {
+  bytes schema_hash = 1;
+}
+
+// MsgDeprecateType is signed by the namespace owner.
+message MsgDeprecateType {
+  option (cosmos.msg.v1.signer) = "publisher";
+  option (amino.name) = "intents/MsgDeprecateType";
+
+  string publisher = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string name = 2;
+  uint32 version = 3;
+}
+
+// MsgDeprecateTypeResponse is the response to MsgDeprecateType.
+message MsgDeprecateTypeResponse {}
+
+// MsgSubmitIntent carries the principal's signature. When the submitter is
+// the principal, the transaction's own signature is enough and the two
+// signature fields may be left empty.
+message MsgSubmitIntent {
+  option (cosmos.msg.v1.signer) = "submitter";
+  option (amino.name) = "intents/MsgSubmitIntent";
+
+  string submitter = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  IntentDoc doc = 2 [(gogoproto.nullable) = false];
+  // public_key is a 33-byte secp256k1 key whose address is the principal.
+  bytes public_key = 3;
+  // signature is 64 bytes, low-s, over the SHA-256 of the signing bytes.
+  bytes signature = 4;
+}
+
+// MsgSubmitIntentResponse is the response to MsgSubmitIntent.
+message MsgSubmitIntentResponse {
+  string intent_id = 1;
+  bool existing = 2;
+}
+
+// MsgFill performs an intent directly, without a queue.
+message MsgFill {
+  option (cosmos.msg.v1.signer) = "executor";
+  option (amino.name) = "intents/MsgFill";
+
+  string executor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string intent_id = 2;
+  string fill_id = 3;
+  string quantity = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgFillResponse is the response to MsgFill.
+message MsgFillResponse {
+  Fill fill = 1 [(gogoproto.nullable) = false];
+  bool existing = 2;
+}
+
+// MsgCancelIntent is signed by the principal.
+message MsgCancelIntent {
+  option (cosmos.msg.v1.signer) = "principal";
+  option (amino.name) = "intents/MsgCancelIntent";
+
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string intent_id = 2;
+}
+
+// MsgCancelIntentResponse is the response to MsgCancelIntent.
+message MsgCancelIntentResponse {
+  string released = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgExpireIntent closes an expired intent.
+message MsgExpireIntent {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "intents/MsgExpireIntent";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string intent_id = 2;
+}
+
+// MsgExpireIntentResponse is the response to MsgExpireIntent.
+message MsgExpireIntentResponse {}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "intents/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

@@ -1,0 +1,99 @@
+syntax = "proto3";
+package pledge.topics.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/topics/v1/topics.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/topics/types";
+
+// Query is the topics query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/topics/v1/params";
+  }
+  // Topic answers from committed state.
+  rpc Topic(QueryTopicRequest) returns (QueryTopicResponse) {
+    option (google.api.http).get = "/pledge/topics/v1/topic";
+  }
+  // Entries answers from committed state.
+  rpc Entries(QueryEntriesRequest) returns (QueryEntriesResponse) {
+    option (google.api.http).get = "/pledge/topics/v1/entries";
+  }
+  // Command answers from committed state.
+  rpc Command(QueryCommandRequest) returns (QueryCommandResponse) {
+    option (google.api.http).get = "/pledge/topics/v1/command";
+  }
+  // Commands answers from committed state.
+  rpc Commands(QueryCommandsRequest) returns (QueryCommandsResponse) {
+    option (google.api.http).get = "/pledge/topics/v1/commands";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryTopicRequest is the request of Query/Topic.
+message QueryTopicRequest {
+  string id = 1;
+}
+
+// QueryTopicResponse is the response of Query/Topic.
+message QueryTopicResponse {
+  Topic topic = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryEntriesRequest is the request of Query/Entries.
+message QueryEntriesRequest {
+  string topic = 1;
+  // after is the last sequence the consumer has. Zero reads from the start.
+  uint64 after = 2;
+  // limit is at most max_page_size, which zero also means.
+  uint32 limit = 3;
+}
+
+// QueryEntriesResponse is the response of Query/Entries.
+message QueryEntriesResponse {
+  repeated Entry entries = 1 [(gogoproto.nullable) = false];
+  // cursor is the after of the next request.
+  uint64 cursor = 2;
+  uint64 first_available = 3;
+  // gap means entries after the cursor were pruned. Then no entries are
+  // returned and the cursor does not move: read the missing ones from the
+  // archive, or skip them by asking after first_available - 1.
+  bool gap = 4;
+  string archive = 5;
+}
+
+// QueryCommandRequest is the request of Query/Command.
+message QueryCommandRequest {
+  string topic = 1;
+  string command_id = 2;
+}
+
+// QueryCommandResponse is the response of Query/Command.
+message QueryCommandResponse {
+  Command command = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryCommandsRequest is the request of Query/Commands.
+message QueryCommandsRequest {
+  string topic = 1;
+  // state limits the answer to one state, oldest command first.
+  CommandState state = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryCommandsResponse is the response of Query/Commands.
+message QueryCommandsResponse {
+  repeated Command commands = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

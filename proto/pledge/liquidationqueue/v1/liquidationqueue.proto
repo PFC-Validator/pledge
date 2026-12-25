@@ -1,0 +1,294 @@
+syntax = "proto3";
+package pledge.liquidationqueue.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/liquidationqueue/types";
+
+// Terms never change. New terms are a new queue, and the old one keeps its
+// bids, claims and records.
+message Terms {
+  // market is the object the queue belongs to, "namespace/name", in the
+  // module that handler names. Nobody else can fill the queue.
+  string market = 1;
+  string handler = 2;
+  string collateral_denom = 3;
+  // settlement_denom is what bids are made in.
+  string settlement_denom = 4;
+  // discounts_bps are the slots, in ascending order. A slot buys at the price
+  // less its discount, and the smallest discount buys first.
+  repeated uint32 discounts_bps = 5;
+  // activation_delay_seconds is how long a bid waits. It cannot be zero.
+  int64 activation_delay_seconds = 6;
+  string min_bid = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_slots_per_fill bounds the slots that one fill buys from.
+  uint32 max_slots_per_fill = 8;
+  // liquidator_fee_bps and reserve_fee_bps are taken out of the proceeds.
+  uint32 liquidator_fee_bps = 9;
+  uint32 reserve_fee_bps = 10;
+}
+
+// Queue is a market's prefunded bids. Its amounts are its own record, so coins
+// sent to its custody unasked change nothing.
+message Queue {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // custody is the address that holds the queue's coins and nothing else.
+  string custody = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // waiting bids cannot be filled yet. active ones can.
+  string waiting = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string active = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // residual is what was left unspent in rounds that are over.
+  string residual = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // collateral is bought and not yet paid to bidders.
+  string collateral = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // The dust is what rounding left when the last bidder of a round was paid.
+  // It stays in custody.
+  string settlement_dust = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string collateral_dust = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // The totals since creation. deposited = waiting + active + residual + spent
+  // + returned + settlement_dust, and received = collateral + paid +
+  // collateral_dust.
+  string deposited = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string spent = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string returned = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string received = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string paid = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 last_bid = 16;
+  // last_round numbers the rounds of all slots.
+  uint64 last_round = 17;
+  uint64 fills = 18;
+  int64 created_height = 19;
+}
+
+// Round is one life of a slot's pool, from its first bid until it is used up.
+// Bids that were in it keep their claims on it when the next one starts.
+message Round {
+  string queue = 1;
+  uint32 slot = 2;
+  uint64 round = 3;
+  // over means that nothing more is bought or added.
+  bool over = 4;
+  // funds is what the round's bids have left.
+  string funds = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string shares = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // collateral is bought and not yet paid.
+  string collateral = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // index is the collateral bought for each share, times 2^116.
+  string index = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // remainder is the part that index could not hold, for the next purchase.
+  string remainder = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // minted counts every share there ever was.
+  string minted = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// BidState is where a bid stands.
+enum BidState {
+  BID_STATE_UNSPECIFIED = 0;
+  BID_STATE_WAITING = 1;
+  BID_STATE_ACTIVE = 2;
+  // BID_STATE_CLOSED has nothing left to spend or to claim.
+  BID_STATE_CLOSED = 3;
+}
+
+// Bid is one bidder's order in one slot.
+message Bid {
+  string queue = 1;
+  uint64 id = 2;
+  string bidder = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint32 slot = 4;
+  BidState state = 5;
+  // amount is what was put in. returned is what came back unspent.
+  string amount = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string returned = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // waiting is what becomes active at active_unix_time.
+  string waiting = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 active_unix_time = 9;
+  // round and shares are the bid's part of an active slot. It has earned from
+  // index on, and settled is what was set apart of that.
+  uint64 round = 10;
+  string shares = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string index = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string settled = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claimable is set apart and not paid.
+  string claimable = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // paid is the collateral the bidder received.
+  string paid = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// FillPart is what one slot bought.
+message FillPart {
+  uint32 slot = 1;
+  uint64 round = 2;
+  string collateral = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string cost = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Fill is the record of one sale. It is kept for ever.
+message Fill {
+  string queue = 1;
+  // liquidation is the market's ID for it.
+  string liquidation = 2;
+  string collateral = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // proceeds is what the bids paid, fees included.
+  string proceeds = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string liquidator_fee = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserve_fee = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string liquidator = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // price_num and price_den are the price before discounts.
+  string price_num = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string price_den = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  repeated FillPart parts = 10 [(gogoproto.nullable) = false];
+  int64 height = 11;
+}
+
+// Params bound the module's work and storage.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  uint32 max_slots = 3;
+  // max_open_bids bounds what one bidder can have open in one queue.
+  uint32 max_open_bids = 4;
+  // max_block_activations bounds the start of a block. Bids beyond it are
+  // activated in the next blocks, or by anyone's message.
+  uint32 max_block_activations = 5;
+}

@@ -1,0 +1,441 @@
+syntax = "proto3";
+package pledge.vaults.v1;
+
+import "amino/amino.proto";
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos/msg/v1/msg.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/vaults/v1/vaults.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/vaults/types";
+
+// Msg is the vaults transaction service.
+service Msg {
+  option (cosmos.msg.v1.service) = true;
+
+  // CreatePool opens an empty pool with terms that never change.
+  rpc CreatePool(MsgCreatePool) returns (MsgCreatePoolResponse);
+  // Deposit buys shares, now or at the next price.
+  rpc Deposit(MsgDeposit) returns (MsgDepositResponse);
+  // Redeem asks for coins for shares.
+  rpc Redeem(MsgRedeem) returns (MsgRedeemResponse);
+  // RedeemInKind gives up shares for their part of every asset, at no price.
+  rpc RedeemInKind(MsgRedeemInKind) returns (MsgRedeemInKindResponse);
+  // CancelRequest withdraws what has not settled of a request.
+  rpc CancelRequest(MsgCancelRequest) returns (MsgCancelRequestResponse);
+  // Claim pays the owner what a request left owing. Anyone may send it.
+  rpc Claim(MsgClaim) returns (MsgClaimResponse);
+  // SetLine opens, changes or ends a borrower's credit.
+  rpc SetLine(MsgSetLine) returns (MsgSetLineResponse);
+  // Draw borrows from a pool.
+  rpc Draw(MsgDraw) returns (MsgDrawResponse);
+  // Repay pays a loan back, interest first.
+  rpc Repay(MsgRepay) returns (MsgRepayResponse);
+  // WriteOff recognizes the loss of an overdue loan.
+  rpc WriteOff(MsgWriteOff) returns (MsgWriteOffResponse);
+  // FundReserve gives funds for a pool's subsidy.
+  rpc FundReserve(MsgFundReserve) returns (MsgFundReserveResponse);
+  // Trade exchanges the pool's assets with a counterparty.
+  rpc Trade(MsgTrade) returns (MsgTradeResponse);
+  // CloseDeposits stops or allows new deposits.
+  rpc CloseDeposits(MsgCloseDeposits) returns (MsgCloseDepositsResponse);
+  // CreateIssuer opens a denom with a ceiling.
+  rpc CreateIssuer(MsgCreateIssuer) returns (MsgCreateIssuerResponse);
+  // SetMinter sets how much an account may mint.
+  rpc SetMinter(MsgSetMinter) returns (MsgSetMinterResponse);
+  // Mint creates coins against the minter's debt.
+  rpc Mint(MsgMint) returns (MsgMintResponse);
+  // Burn destroys coins and lowers the minter's debt.
+  rpc Burn(MsgBurn) returns (MsgBurnResponse);
+  // UpdateParams replaces the parameters. Governance only.
+  rpc UpdateParams(MsgUpdateParams) returns (MsgUpdateParamsResponse);
+}
+
+// MsgCreatePool is signed by the manager, who also owns the namespace.
+message MsgCreatePool {
+  option (cosmos.msg.v1.signer) = "manager";
+  option (amino.name) = "vaults/MsgCreatePool";
+
+  string manager = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+}
+
+// MsgCreatePoolResponse is the response to MsgCreatePool.
+message MsgCreatePoolResponse {
+  string custody = 1;
+}
+
+// MsgDeposit is refused when it would settle now for fewer than min_shares.
+// One that waits for a price comes back instead.
+message MsgDeposit {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "vaults/MsgDeposit";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  cosmos.base.v1beta1.Coin amount = 4 [(gogoproto.nullable) = false];
+  string min_shares = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgDepositResponse is the response to MsgDeposit.
+message MsgDepositResponse {
+  uint64 request = 1;
+  // shares is zero while the request waits.
+  string shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRedeem is for shares that no other request has locked.
+message MsgRedeem {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "vaults/MsgRedeem";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  string shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_amount is for all of the shares, also when they settle in parts.
+  string min_amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRedeemResponse is the response to MsgRedeem.
+message MsgRedeemResponse {
+  uint64 request = 1;
+  string settled_shares = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // amount is what the settled shares were priced at.
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRedeemInKind needs no price, so it works while a feed is down. The pool
+// may not have loans. Exits that are due and can be settled are settled first.
+message MsgRedeemInKind {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "vaults/MsgRedeemInKind";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  string shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_amounts lists the least the owner accepts of an asset.
+  repeated cosmos.base.v1beta1.Coin min_amounts = 5 [(gogoproto.nullable) = false];
+}
+
+// MsgRedeemInKindResponse is the response to MsgRedeemInKind.
+message MsgRedeemInKindResponse {
+  repeated cosmos.base.v1beta1.Coin amounts = 1 [(gogoproto.nullable) = false];
+}
+
+// MsgCancelRequest is refused for a request that is about to settle, because
+// its owner could then choose after seeing the price.
+message MsgCancelRequest {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "vaults/MsgCancelRequest";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  uint64 request = 3;
+}
+
+// MsgCancelRequestResponse is the response to MsgCancelRequest.
+message MsgCancelRequestResponse {
+  // returned is what went back, in the request's unit.
+  string returned = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgClaim always pays the request's owner.
+message MsgClaim {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "vaults/MsgClaim";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  uint64 request = 3;
+}
+
+// MsgClaimResponse is the response to MsgClaim.
+message MsgClaimResponse {
+  string paid = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSetLine is signed by the manager. A higher ceiling or a later date starts
+// after the pool's exit delay. An earlier date must leave as much notice.
+message MsgSetLine {
+  option (cosmos.msg.v1.signer) = "manager";
+  option (amino.name) = "vaults/MsgSetLine";
+
+  string manager = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  string borrower = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string ceiling = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 repay_by_unix_time = 5;
+}
+
+// MsgSetLineResponse is the response to MsgSetLine.
+message MsgSetLineResponse {}
+
+// MsgDraw is signed by the borrower.
+message MsgDraw {
+  option (cosmos.msg.v1.signer) = "borrower";
+  option (amino.name) = "vaults/MsgDraw";
+
+  string borrower = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgDrawResponse is the response to MsgDraw.
+message MsgDrawResponse {
+  string principal = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRepay may be sent by anyone for a borrower. After a write-off it pays
+// towards the recognized loss.
+message MsgRepay {
+  option (cosmos.msg.v1.signer) = "payer";
+  option (amino.name) = "vaults/MsgRepay";
+
+  string payer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  string borrower = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgRepayResponse is the response to MsgRepay.
+message MsgRepayResponse {
+  // owed is what remains, rounded up to whole units.
+  string owed = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgWriteOff is signed by the manager, or after the grace period by anyone.
+message MsgWriteOff {
+  option (cosmos.msg.v1.signer) = "signer";
+  option (amino.name) = "vaults/MsgWriteOff";
+
+  string signer = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  string borrower = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// MsgWriteOffResponse is the response to MsgWriteOff.
+message MsgWriteOffResponse {
+  string loss = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgFundReserve is a gift: the reserve only ever pays the subsidy.
+message MsgFundReserve {
+  option (cosmos.msg.v1.signer) = "sponsor";
+  option (amino.name) = "vaults/MsgFundReserve";
+
+  string sponsor = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string pool = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgFundReserveResponse is the response to MsgFundReserve.
+message MsgFundReserveResponse {
+  string reserve = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgTrade is signed by both sides. One of the coins is in the pool's denom
+// and the other is a holding.
+message MsgTrade {
+  option (cosmos.msg.v1.signer) = "manager";
+  option (amino.name) = "vaults/MsgTrade";
+
+  option (cosmos.msg.v1.signer) = "counterparty";
+  string manager = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string counterparty = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // operation_id is the manager's.
+  string operation_id = 3;
+  string pool = 4;
+  // pay is what the pool gives.
+  cosmos.base.v1beta1.Coin pay = 5 [(gogoproto.nullable) = false];
+  cosmos.base.v1beta1.Coin receive = 6 [(gogoproto.nullable) = false];
+}
+
+// MsgTradeResponse is the response to MsgTrade.
+message MsgTradeResponse {}
+
+// MsgCloseDeposits is signed by the manager.
+message MsgCloseDeposits {
+  option (cosmos.msg.v1.signer) = "manager";
+  option (amino.name) = "vaults/MsgCloseDeposits";
+
+  string manager = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string pool = 2;
+  bool closed = 3;
+}
+
+// MsgCloseDepositsResponse is the response to MsgCloseDeposits.
+message MsgCloseDepositsResponse {}
+
+// MsgCreateIssuer is signed by the owner, who also owns the namespace.
+message MsgCreateIssuer {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "vaults/MsgCreateIssuer";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string id = 2;
+  string ceiling = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgCreateIssuerResponse is the response to MsgCreateIssuer.
+message MsgCreateIssuerResponse {
+  string denom = 1;
+}
+
+// MsgSetMinter is signed by the issuer's owner. A ceiling below the debt only
+// stops new coins.
+message MsgSetMinter {
+  option (cosmos.msg.v1.signer) = "owner";
+  option (amino.name) = "vaults/MsgSetMinter";
+
+  string owner = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string issuer = 2;
+  string minter = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string ceiling = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgSetMinterResponse is the response to MsgSetMinter.
+message MsgSetMinterResponse {}
+
+// MsgMint is signed by the minter, who receives the coins.
+message MsgMint {
+  option (cosmos.msg.v1.signer) = "minter";
+  option (amino.name) = "vaults/MsgMint";
+
+  string minter = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string issuer = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgMintResponse is the response to MsgMint.
+message MsgMintResponse {
+  string outstanding = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgBurn takes the coins from the minter.
+message MsgBurn {
+  option (cosmos.msg.v1.signer) = "minter";
+  option (amino.name) = "vaults/MsgBurn";
+
+  string minter = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation_id = 2;
+  string issuer = 3;
+  string amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgBurnResponse is the response to MsgBurn.
+message MsgBurnResponse {
+  string outstanding = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// MsgUpdateParams replaces every parameter.
+message MsgUpdateParams {
+  option (cosmos.msg.v1.signer) = "authority";
+  option (amino.name) = "vaults/MsgUpdateParams";
+
+  string authority = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Params params = 2 [(gogoproto.nullable) = false];
+}
+
+// MsgUpdateParamsResponse is the response to MsgUpdateParams.
+message MsgUpdateParamsResponse {}

@@ -1,0 +1,556 @@
+syntax = "proto3";
+package pledge.perpetuals.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/perpetuals/types";
+
+// Terms are fixed when a market is created. Sizes are whole lots and prices
+// whole ticks, so lots times price times tick is exact and no trade is rounded.
+message Terms {
+  // quote_denom is the only asset of the market: margin, payments and claims.
+  string quote_denom = 1;
+  // index_denom is priced in quote_denom by the market data. Nothing of it is
+  // ever held or delivered.
+  string index_denom = 2;
+  // lot is how many base units of the index one lot stands for.
+  string lot = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // tick is how many quote units one step of the price adds for one lot.
+  string tick = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // risk_authority approves every new config.
+  string risk_authority = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // settlement_authority can end the market, and sets the final price only
+  // when none was observed in time.
+  string settlement_authority = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // notice_blocks is the least time between a config's approval and its effect.
+  uint64 notice_blocks = 7;
+  // final_price_seconds is how long an ending market waits for a price.
+  int64 final_price_seconds = 8;
+}
+
+// Config is one version of a market's rules. It applies to open positions from
+// its height on. An order is good for the version it was signed for.
+message Config {
+  uint64 version = 1;
+  // initial_margin_bps is the part of a position's value that has to be there
+  // in coins, without unrealized profit, to open it or to withdraw.
+  uint32 initial_margin_bps = 2;
+  // A position that is below maintenance_margin_bps at the index and at the mark
+  // may be liquidated by anyone, in parts, and from full_margin_bps down all of
+  // it at once. full_margin_bps is liquidation_band_bps + liquidation_fee_bps,
+  // where selling in parts stops helping. If it were more, it would pay to push
+  // a position below it.
+  uint32 maintenance_margin_bps = 3;
+  uint32 full_margin_bps = 4;
+  // close_factor_bps is the part of a position that one liquidation closes. It
+  // is at least 1,000, so that a few in one block are enough.
+  uint32 close_factor_bps = 5;
+  // liquidation_band_bps is how far from the index a liquidation may trade, to
+  // the disadvantage of the position. Together with the fee this is never more
+  // than what the position lacks of its maintenance margin, so that nobody gains
+  // from making it fail.
+  uint32 liquidation_band_bps = 6;
+  // liquidation_fee_bps is taken from what margin is left, for the insurance.
+  // liquidator_share_bps of it goes to the liquidator.
+  uint32 liquidation_fee_bps = 7;
+  uint32 liquidator_share_bps = 8;
+  // fill_band_bps is how far from the index any other trade may be.
+  uint32 fill_band_bps = 9;
+  uint64 max_open_lots = 10;
+  uint64 max_position_lots = 11;
+  // With less than min_insurance the market is reduce-only.
+  string min_insurance = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_price_age_seconds is how old an index observation may be.
+  int64 max_price_age_seconds = 13;
+  // max_basis_bps bounds the distance of the mark from the index, and is at most
+  // a quarter of maintenance_margin_bps. While the trades are further away, the
+  // mark counts as unreliable. The mark can only delay a liquidation.
+  uint32 max_basis_bps = 14;
+  int64 funding_period_seconds = 15;
+  // A window that could not be used funding_grace_seconds after its end is
+  // skipped for good.
+  int64 funding_grace_seconds = 16;
+  // funding_share_bps of a window's premium is paid, and at most
+  // max_funding_bps of the index, which is at most a quarter of
+  // maintenance_margin_bps.
+  uint32 funding_share_bps = 17;
+  uint32 max_funding_bps = 18;
+  // A market in which no trade counted for premium_max_age_seconds is reported
+  // as one without recent trades.
+  int64 premium_max_age_seconds = 19;
+  // A window has a premium only for the volume beyond min_premium_lots and
+  // beyond min_volume_bps of its largest open interest.
+  uint64 min_premium_lots = 20;
+  uint32 min_volume_bps = 21;
+  // A trade and a liquidation leave a position with no lots or with at least
+  // min_position_lots. While the market refuses to open lots, a trade that only
+  // closes them may leave fewer, because it can be the only way out. Only a taker without a position may get fewer, when they
+  // are all that one liquidation may sell. Nobody liquidates a position in time
+  // that does not pay for the transaction, so a market goes live only if the
+  // smallest sale pays the liquidator liquidation_cost, also at half the index.
+  uint64 min_position_lots = 22;
+  // liquidation_cost is what the gas of one liquidation costs, in the quote
+  // denom.
+  string liquidation_cost = 23 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Lifecycle is where a market stands. A pause is not a lifecycle: it is the
+// state of the market's scope in x/operationalrisk.
+enum Lifecycle {
+  LIFECYCLE_UNSPECIFIED = 0;
+  // LIFECYCLE_INACTIVE is a new market. Only governance can activate it.
+  LIFECYCLE_INACTIVE = 1;
+  LIFECYCLE_ACTIVE = 2;
+  // LIFECYCLE_SETTLEMENT_ONLY waits for the final price. There is no way back.
+  LIFECYCLE_SETTLEMENT_ONLY = 3;
+  // LIFECYCLE_FINALIZING closes the positions at the final price, some in
+  // every block.
+  LIFECYCLE_FINALIZING = 4;
+  // LIFECYCLE_SETTLED has no positions, and pays every claim the same part.
+  LIFECYCLE_SETTLED = 5;
+}
+
+// Market is one isolated market. Its amounts are its own record, so coins sent
+// to its custody unasked change nothing.
+//
+// Custody holds margin + pool + insurance. The pool is what losers paid in and
+// winners have not received. No profit is paid from anything else.
+message Market {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // config is the current one.
+  Config config = 4 [(gogoproto.nullable) = false];
+  // custody is the address that holds the market's coins and nothing else.
+  string custody = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Lifecycle lifecycle = 6;
+  // reason is why the market is ending.
+  string reason = 7;
+  uint64 long_lots = 8;
+  // short_lots always equals long_lots.
+  uint64 short_lots = 9;
+  // margin and claims are the sums over the positions.
+  string margin = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string claims = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string pool = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string insurance = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // deficit is the loss that neither a margin nor the insurance covered.
+  string deficit = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // haircut is what settled claims did not get, and dust what the rounding of
+  // their parts left, which went to the insurance.
+  string haircut = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string dust = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // insurance_drawn is a total since creation.
+  string insurance_drawn = 17 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // funding_index is what one long lot has paid since activation, in quote
+  // units. It is whole, so that payments always add up to zero.
+  string funding_index = 18 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // funding_carry is the fraction that was not paid yet, times 10^12.
+  string funding_carry = 19 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // epoch is the last one that ended.
+  uint64 epoch = 20;
+  // epoch_unix_time is when the current window began.
+  int64 epoch_unix_time = 21;
+  // basis is the last window's premium for each of basis_lots, in quote units.
+  // With more open lots there is less of it for each.
+  string basis = 22 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 basis_lots = 23;
+  // premium_unix_time is when a trade counted last.
+  int64 premium_unix_time = 24;
+  // window_premium adds up what the current window's trades were worth above the
+  // index, each within a quarter of its smaller fee. Whoever trades with
+  // themselves pays more in fees than the premium can move.
+  string window_premium = 25 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // window_value is the value that these trades paid a fee for.
+  string window_value = 26 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // window_lots is the largest open interest of the window.
+  uint64 window_lots = 35;
+  // window_distance is window_premium without the bound of the fees. When it is
+  // on average beyond max_basis_bps, unreliable is set for the next window.
+  string window_distance = 36 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  bool unreliable = 37;
+  uint64 last_price = 27;
+  uint64 last_config = 28;
+  uint64 last_liquidation = 29;
+  int64 created_height = 30;
+  // ended_unix_time is when the market became settlement-only.
+  int64 ended_unix_time = 31;
+  FinalPrice final_price = 32;
+  // settled_pool / settled_claims is the part of each claim that is paid.
+  string settled_pool = 33 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string settled_claims = 34 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// FinalPrice never changes.
+message FinalPrice {
+  // price is in ticks.
+  uint64 price = 1;
+  int64 observed_unix_time = 2;
+  // by_authority means that no price was observed in time.
+  bool by_authority = 3;
+}
+
+// PendingConfig waits for its approval and its height. A market has at most one.
+message PendingConfig {
+  string market = 1;
+  Config config = 2 [(gogoproto.nullable) = false];
+  // commitment is the SHA-256 that the approval names.
+  bytes commitment = 3;
+  bool approved = 4;
+  int64 effective_height = 5;
+}
+
+// ConfigRecord is a config that has applied to a market.
+message ConfigRecord {
+  string market = 1;
+  Config config = 2 [(gogoproto.nullable) = false];
+}
+
+// MarketBinding is what a commitment to a market's rules hashes, under domain
+// "pledge.perpetuals.v1.MarketBinding".
+message MarketBinding {
+  string chain_id = 1;
+  string market = 2;
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  Config config = 4 [(gogoproto.nullable) = false];
+}
+
+// Position is one trader's account in one market.
+message Position {
+  string market = 1;
+  string trader = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // lots is positive for a long position and negative for a short one.
+  int64 lots = 3;
+  // cost is what the lots cost, negative when they were sold, plus the funding
+  // paid for them. Closing at a price realizes the difference.
+  string cost = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // margin is coins: deposits, and profits that were paid.
+  string margin = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claim is realized profit that the pool could not pay yet.
+  string claim = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // funding_index is the market's when the position's funding was settled last.
+  string funding_index = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // realized, funding and fees are totals for information: profit less loss,
+  // funding paid less received, and trading and liquidation fees.
+  string realized = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string funding = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fees = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Side is what an order does.
+enum Side {
+  SIDE_UNSPECIFIED = 0;
+  SIDE_BUY = 1;
+  SIDE_SELL = 2;
+}
+
+// FeeTerms is the community fee an order was signed with. An order is not
+// filled at another rate.
+message FeeTerms {
+  uint64 revision = 1;
+  uint32 bps = 2;
+}
+
+// OrderPayload is the intent payload for handler "perpetuals.order". The type's
+// fill rule is partial. The intent's quantity is the number of lots and its
+// denom is "perp/" and the market's ID, which is no coin. The intent's
+// executors are the matchers that may fill it.
+message OrderPayload {
+  string market = 1;
+  // market_version is the config the trader agreed to.
+  uint64 market_version = 2;
+  Side side = 3;
+  // price is the limit in ticks.
+  uint64 price = 4;
+  // reduce_only refuses any lot that would open or turn the position.
+  bool reduce_only = 5;
+  FeeTerms fee = 6 [(gogoproto.nullable) = false];
+}
+
+// Order is an accepted order and what it has done. x/intents keeps its state.
+message Order {
+  // id is the intent's.
+  string id = 1;
+  string trader = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  OrderPayload terms = 3 [(gogoproto.nullable) = false];
+  uint64 lots = 4;
+  uint64 filled = 5;
+  // value is lots times price of all fills, and fee what they paid on it.
+  string value = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // waived is the part of value on which no fee could be taken.
+  string waived = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Leg is one side of a fill.
+message Leg {
+  string order_id = 1;
+  string trader = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // closed of the lots reduced a position and opened added to one.
+  uint64 closed = 3;
+  uint64 opened = 4;
+  string realized = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Fill is the kept receipt of a match.
+message Fill {
+  string market = 1;
+  string id = 2;
+  uint64 lots = 3;
+  // price is in ticks. index and mark are zero when no price could be used,
+  // and then both sides only reduced.
+  uint64 price = 4;
+  uint64 index = 5;
+  uint64 mark = 6;
+  uint64 config_version = 7;
+  Leg buy = 8 [(gogoproto.nullable) = false];
+  Leg sell = 9 [(gogoproto.nullable) = false];
+  string executor = 10 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 11;
+}
+
+// FundingEpoch is what became of one window, or of several that were missed in
+// a row. Each is recorded once.
+message FundingEpoch {
+  string market = 1;
+  uint64 first = 2;
+  uint64 last = 3;
+  // end_unix_time is the end of the last window.
+  int64 end_unix_time = 4;
+  // reason is set for windows that pay nothing: those that were missed, and
+  // those with too little volume.
+  string reason = 5;
+  uint64 index = 6;
+  // premium is the basis that the window left, in quote units for a lot.
+  string premium = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // payment is what each long lot pays to each short lot.
+  string payment = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string funding_index = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 config_version = 10;
+  int64 height = 11;
+}
+
+// Liquidation is the kept receipt of a liquidation, or of a position that the
+// final price closed with a loss beyond its margin.
+message Liquidation {
+  string market = 1;
+  uint64 id = 2;
+  string trader = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // liquidator, order_id and counterparty are empty at the final price.
+  string liquidator = 4;
+  string order_id = 5;
+  string counterparty = 6;
+  uint64 lots = 7;
+  uint64 price = 8;
+  uint64 mark = 9;
+  // equity is the position's before, at the index.
+  string equity = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string realized = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // shortfall is the loss beyond the margin. It is always insurance_draw +
+  // deficit.
+  string shortfall = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string insurance_draw = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string deficit = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // insurance_fee and liquidator_fee came out of the margin.
+  string insurance_fee = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string liquidator_fee = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 config_version = 17;
+  int64 height = 18;
+  uint64 index = 19;
+}
+
+// CancelMark keeps an order that was cancelled before it arrived from ever
+// being accepted.
+message CancelMark {
+  string trader = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string order_id = 2;
+  int64 height = 3;
+}
+
+// Params bound the module's work and storage. The number of liquidations in a
+// block has no bound but its gas: whoever used up such a bound with positions of
+// one lot could hold up the liquidation of a large one, and gain from the other
+// side of it. A bound on value is a budget in x/operationalrisk.
+message Params {
+  reserved 5, 8;
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  uint64 max_notice_blocks = 3;
+  // max_fills bounds the fills of one message.
+  uint32 max_fills = 4;
+  // max_block_markets and max_block_closes bound what the start of a block
+  // does: markets looked at, and positions closed at a final price.
+  uint32 max_block_markets = 6;
+  uint32 max_block_closes = 7;
+}

@@ -1,0 +1,197 @@
+syntax = "proto3";
+package pledge.dispatch.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/dispatch/types";
+
+// Runtime is what executes a side of a call.
+enum Runtime {
+  RUNTIME_UNSPECIFIED = 0;
+  // RUNTIME_NATIVE is the chain's own modules, and the accounts that sign.
+  RUNTIME_NATIVE = 1;
+  // RUNTIME_WASM is a CosmWasm contract.
+  RUNTIME_WASM = 2;
+  // RUNTIME_EVM is a Solidity contract. This chain has no EVM, so every
+  // binding that names it is refused.
+  RUNTIME_EVM = 3;
+}
+
+// BindingState is the state of a binding.
+enum BindingState {
+  BINDING_STATE_UNSPECIFIED = 0;
+  // BINDING_STATE_PROPOSED waits for the contract or account to accept.
+  BINDING_STATE_PROPOSED = 1;
+  BINDING_STATE_ACTIVE = 2;
+  // BINDING_STATE_DISABLED is final. A replacement needs another ID.
+  BINDING_STATE_DISABLED = 3;
+}
+
+// Binding names one side of a call and limits what may be asked of it. Its
+// terms never change, so a queued call keeps the terms it was sent under.
+message Binding {
+  // id is "namespace/name". It is also the binding's scope in x/policy.
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Runtime runtime = 3;
+  // chain_id must be this chain. No adapter reaches another one.
+  string chain_id = 4;
+  // address is the contract, or for a native origin the account that signs.
+  // It is empty when handler is set.
+  string address = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // handler names the native handler that receives calls. A binding with a
+  // handler is only a target.
+  string handler = 6;
+  // interface is the versioned interface, "name/version". A caller must name
+  // the same one.
+  string interface = 7;
+  // methods may be called, or on an origin may receive a reply.
+  repeated string methods = 8;
+  // topic is the x/topics queue of what is delivered to this binding: calls
+  // to a target and replies to an origin. Its publishers are who may call, and
+  // x/dispatch's own address must be one of them for replies. A native origin
+  // has none, because the receipt is its reply.
+  string topic = 9;
+  // max_args_bytes bounds the arguments of a call. A reply is bounded by the
+  // target's max_result_bytes instead.
+  uint32 max_args_bytes = 10;
+  uint32 max_result_bytes = 11;
+  // max_gas bounds one delivery to this binding.
+  uint64 max_gas = 12;
+
+  // The module assigns the fields below.
+  BindingState state = 13;
+  // code_id is the contract's code when the binding was accepted. After a
+  // migration the binding is held until it is accepted again.
+  uint64 code_id = 14;
+  // accepted_by is the contract, its admin or the account.
+  string accepted_by = 15 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 created_height = 16;
+}
+
+// CallTerms are everything a caller commits to. The call's ID is the hash of
+// these terms, so different terms are always a different call.
+message CallTerms {
+  string chain_id = 1;
+  // origin is the binding of the caller.
+  string origin = 2;
+  Runtime origin_runtime = 3;
+  // origin_address is the verified signer of MsgSendCall. For a contract the
+  // wasm runtime vouches for it. Nobody supplies it.
+  string origin_address = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string target = 5;
+  string interface = 6;
+  string method = 7;
+  // args_hash is the SHA-256 of the arguments.
+  bytes args_hash = 8;
+  pledge.common.v1.Deadline deadline = 9 [(gogoproto.nullable) = false];
+  uint64 gas_limit = 10;
+  // reply_method of the origin gets the result. Empty means that the receipt
+  // is the reply.
+  string reply_method = 11;
+  uint64 reply_gas_limit = 12;
+  string operation_id = 13;
+  // parent is the call whose delivery sent this one, and depth how many such
+  // calls came before it.
+  string parent = 14;
+  uint32 depth = 15;
+}
+
+// CallState is what happened at the destination.
+enum CallState {
+  CALL_STATE_UNSPECIFIED = 0;
+  // CALL_STATE_QUEUED means that the destination has not run. Delivery is
+  // local, so there is no state in which it might have.
+  CALL_STATE_QUEUED = 1;
+  CALL_STATE_SUCCEEDED = 2;
+  // CALL_STATE_FAILED means that the destination refused for good and kept
+  // no effect.
+  CALL_STATE_FAILED = 3;
+  // CALL_STATE_EXPIRED means that the deadline came before the first run.
+  CALL_STATE_EXPIRED = 4;
+  // CALL_STATE_CANCELLED means that the origin withdrew it before a run.
+  CALL_STATE_CANCELLED = 5;
+}
+
+// ReplyState is what happened to the reply.
+enum ReplyState {
+  REPLY_STATE_UNSPECIFIED = 0;
+  // REPLY_STATE_RECEIPT means that no callback was asked for.
+  REPLY_STATE_RECEIPT = 1;
+  // REPLY_STATE_PENDING means that the outcome is final and the callback has
+  // not succeeded yet.
+  REPLY_STATE_PENDING = 2;
+  REPLY_STATE_DELIVERED = 3;
+}
+
+// Receipt is the final outcome at the destination.
+message Receipt {
+  string call = 1;
+  CallState state = 2;
+  // result is what the destination returned.
+  bytes result = 3;
+  // error is the registered error, with the contract's own text when that is
+  // equal on every node.
+  string error = 4;
+  uint64 gas_used = 5;
+  repeated pledge.common.v1.EffectRef effects = 6 [(gogoproto.nullable) = false];
+  // executor carried the call. It has no say in the content.
+  string executor = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 8;
+  // command is the x/topics command that ran.
+  string command = 9;
+  // authentication tells how the origin was proved to the destination.
+  string authentication = 10;
+}
+
+// Call is one request and everything that is known about it.
+message Call {
+  // id is the hex SHA-256 of the terms.
+  string id = 1;
+  CallTerms terms = 2 [(gogoproto.nullable) = false];
+  // args are a JSON object for a contract, and a message in canonical protobuf
+  // for a native handler.
+  bytes args = 3;
+  CallState state = 4;
+  ReplyState reply_state = 5;
+  Receipt receipt = 6;
+  // command and reply_command are the current x/topics commands. They run in
+  // the topics of the target and of the origin.
+  string command = 7;
+  // reply_command is empty while the reply could not be queued.
+  string reply_command = 8;
+  // commands counts the commands made for this call.
+  uint32 commands = 9;
+  int64 sent_height = 10;
+  int64 replied_height = 11;
+}
+
+// DeliverCall is the body for topic handler "dispatch.call".
+message DeliverCall {
+  string call = 1;
+}
+
+// DeliverResult is the body for topic handler "dispatch.reply".
+message DeliverResult {
+  string call = 1;
+  // receipt is the hash of the receipt.
+  bytes receipt = 2;
+}
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_list_length = 2;
+  uint32 max_page_size = 3;
+  uint32 max_args_bytes = 4;
+  uint32 max_result_bytes = 5;
+  uint64 max_gas = 6;
+  // max_depth bounds how many calls in a row can each be sent during the
+  // delivery of the one before.
+  uint32 max_depth = 7;
+  // stall_blocks is how long a reply may take before Query/Call reports that
+  // the call awaits confirmation.
+  uint64 stall_blocks = 8;
+}

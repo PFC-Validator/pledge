@@ -1,0 +1,109 @@
+syntax = "proto3";
+package pledge.listoracle.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/listoracle/v1/listoracle.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/listoracle/types";
+
+// Query is the wallet list oracle query service. Every query is also a GET
+// request whose fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/listoracle/v1/params";
+  }
+  // Sources answers from committed state. There are at most eight.
+  rpc Sources(QuerySourcesRequest) returns (QuerySourcesResponse) {
+    option (google.api.http).get = "/pledge/listoracle/v1/sources";
+  }
+  // LookupWallet says which sources list a wallet, and which could not tell.
+  rpc LookupWallet(QueryLookupWalletRequest) returns (QueryLookupWalletResponse) {
+    option (google.api.http).get = "/pledge/listoracle/v1/wallet";
+  }
+  // GetSourceStatus answers from committed state.
+  rpc GetSourceStatus(QueryGetSourceStatusRequest) returns (QueryGetSourceStatusResponse) {
+    option (google.api.http).get = "/pledge/listoracle/v1/source_status";
+  }
+  // Memberships lists a source's accepted changes, removals included.
+  rpc Memberships(QueryMembershipsRequest) returns (QueryMembershipsResponse) {
+    option (google.api.http).get = "/pledge/listoracle/v1/memberships";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QuerySourcesRequest is the request of Query/Sources.
+message QuerySourcesRequest {}
+
+// QuerySourcesResponse is the response of Query/Sources.
+message QuerySourcesResponse {
+  repeated Source sources = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryLookupWalletRequest is the request of Query/LookupWallet.
+message QueryLookupWalletRequest {
+  string network = 1;
+  // address is the wallet's canonical bytes, in hex with an optional "0x".
+  // A wallet on the local network may also be given in bech32.
+  string address = 2;
+  // height asks for the answer after that block. Zero asks for now. The time
+  // of a past block is not known, so its coverage does not judge seconds.
+  int64 height = 3;
+}
+
+// QueryLookupWalletResponse is the response of Query/LookupWallet.
+message QueryLookupWalletResponse {
+  // matches are the records that list the wallet.
+  repeated Membership matches = 1 [(gogoproto.nullable) = false];
+  // sources has the coverage of every source. No match means that the wallet
+  // is not listed only for a source with COVERAGE_COMPLETE.
+  repeated SourceCoverage sources = 2 [(gogoproto.nullable) = false];
+  int64 height = 3;
+}
+
+// SourceCoverage is one source's coverage of a network.
+message SourceCoverage {
+  string source = 1;
+  Coverage coverage = 2;
+  bool simulated = 3;
+  bool shadow = 4;
+}
+
+// QueryGetSourceStatusRequest is the request of Query/GetSourceStatus.
+message QueryGetSourceStatusRequest {
+  string source = 1;
+}
+
+// QueryGetSourceStatusResponse is the response of Query/GetSourceStatus.
+message QueryGetSourceStatusResponse {
+  Source source = 1 [(gogoproto.nullable) = false];
+  Coverage coverage = 2;
+  // last_complete is empty until the list is confirmed for the first time.
+  Checkpoint last_complete = 3;
+  // stored counts what is listed now. Its index differs from last_complete
+  // while a newer publication is being applied.
+  SourceIndex stored = 4 [(gogoproto.nullable) = false];
+  // load is the agreed batch that is being stored, if there is one.
+  Load load = 5;
+}
+
+// QueryMembershipsRequest is the request of Query/Memberships.
+message QueryMembershipsRequest {
+  string source = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryMembershipsResponse is the response of Query/Memberships.
+message QueryMembershipsResponse {
+  repeated Membership memberships = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

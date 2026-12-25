@@ -1,0 +1,19 @@
+syntax = "proto3";
+package pledge.listoracle.v1;
+
+import "gogoproto/gogo.proto";
+import "pledge/listoracle/v1/listoracle.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/listoracle/types";
+
+// GenesisState is the module's whole state.
+message GenesisState {
+  Params params = 1 [(gogoproto.nullable) = false];
+  repeated Source sources = 2 [(gogoproto.nullable) = false];
+  // memberships holds every accepted change.
+  repeated Membership memberships = 3 [(gogoproto.nullable) = false];
+  repeated SourceIndex indexes = 4 [(gogoproto.nullable) = false];
+  // checkpoints holds the retained confirmations of every source.
+  repeated Checkpoint checkpoints = 5 [(gogoproto.nullable) = false];
+  repeated Load loads = 6 [(gogoproto.nullable) = false];
+}

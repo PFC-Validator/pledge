@@ -1,0 +1,157 @@
+syntax = "proto3";
+package pledge.vaults.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/vaults/v1/vaults.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/vaults/types";
+
+// Query is the vaults query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/params";
+  }
+  // Pool answers from committed state.
+  rpc Pool(QueryPoolRequest) returns (QueryPoolResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/pool";
+  }
+  // Pools answers from committed state.
+  rpc Pools(QueryPoolsRequest) returns (QueryPoolsResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/pools";
+  }
+  // Shares answers from committed state.
+  rpc Shares(QuerySharesRequest) returns (QuerySharesResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/shares";
+  }
+  // Request answers from committed state.
+  rpc Request(QueryRequestRequest) returns (QueryRequestResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/request";
+  }
+  // Requests answers from committed state.
+  rpc Requests(QueryRequestsRequest) returns (QueryRequestsResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/requests";
+  }
+  // Lines answers from committed state.
+  rpc Lines(QueryLinesRequest) returns (QueryLinesResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/lines";
+  }
+  // Issuer answers from committed state.
+  rpc Issuer(QueryIssuerRequest) returns (QueryIssuerResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/issuer";
+  }
+  // Minters answers from committed state.
+  rpc Minters(QueryMintersRequest) returns (QueryMintersResponse) {
+    option (google.api.http).get = "/pledge/vaults/v1/minters";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPoolRequest is the request of Query/Pool.
+message QueryPoolRequest {
+  string id = 1;
+}
+
+// QueryPoolResponse is the response of Query/Pool.
+message QueryPoolResponse {
+  Pool pool = 1 [(gogoproto.nullable) = false];
+  Valuation valuation = 2 [(gogoproto.nullable) = false];
+  Limits limits = 3 [(gogoproto.nullable) = false];
+  Rates rates = 4 [(gogoproto.nullable) = false];
+}
+
+// QueryPoolsRequest is the request of Query/Pools.
+message QueryPoolsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryPoolsResponse is the response of Query/Pools.
+message QueryPoolsResponse {
+  repeated Pool pools = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QuerySharesRequest is the request of Query/Shares.
+message QuerySharesRequest {
+  string pool = 1;
+  string owner = 2;
+}
+
+// QuerySharesResponse is the response of Query/Shares.
+message QuerySharesResponse {
+  Shares shares = 1 [(gogoproto.nullable) = false];
+  string value = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QueryRequestRequest is the request of Query/Request.
+message QueryRequestRequest {
+  string pool = 1;
+  uint64 id = 2;
+}
+
+// QueryRequestResponse is the response of Query/Request.
+message QueryRequestResponse {
+  Request request = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryRequestsRequest is the request of Query/Requests.
+message QueryRequestsRequest {
+  string pool = 1;
+  string owner = 2;
+  cosmos.base.query.v1beta1.PageRequest pagination = 3;
+}
+
+// QueryRequestsResponse is the response of Query/Requests.
+message QueryRequestsResponse {
+  repeated Request requests = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryLinesRequest is the request of Query/Lines.
+message QueryLinesRequest {
+  string pool = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryLinesResponse is the response of Query/Lines.
+message QueryLinesResponse {
+  repeated Line lines = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryIssuerRequest is the request of Query/Issuer.
+message QueryIssuerRequest {
+  string id = 1;
+}
+
+// QueryIssuerResponse is the response of Query/Issuer.
+message QueryIssuerResponse {
+  Issuer issuer = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryMintersRequest is the request of Query/Minters.
+message QueryMintersRequest {
+  string issuer = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryMintersResponse is the response of Query/Minters.
+message QueryMintersResponse {
+  repeated Minter minters = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}

@@ -1,0 +1,202 @@
+syntax = "proto3";
+package pledge.fees.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "pledge/common/v1/common.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/fees/types";
+
+// Formula is how a rule turns an effect into a fee. None of them uses gas.
+enum Formula {
+  FORMULA_UNSPECIFIED = 0;
+  // FORMULA_ZERO charges nothing.
+  FORMULA_ZERO = 1;
+  // FORMULA_FIXED charges an exact amount once for an operation.
+  FORMULA_FIXED = 2;
+  // FORMULA_SHARE charges basis points of the basis, in its own denom and on
+  // top of it. Fractions of an atom are not charged. For an operation in
+  // several fills the fee of all of them is that of their sum.
+  FORMULA_SHARE = 3;
+}
+
+// Share sends part of a fee to one destination.
+message Share {
+  // destination is an account, or empty for the community pool.
+  string destination = 1;
+  uint32 bps = 2;
+}
+
+// Rule prices one action. An action without a rule is free.
+message Rule {
+  string module = 1;
+  string action = 2;
+  // instance limits the rule to one registered object, such as a venue. Empty
+  // is the module's default, which holds for every instance without a rule.
+  string instance = 3;
+  Formula formula = 4;
+  // rate_bps is for FORMULA_SHARE.
+  uint32 rate_bps = 5;
+  // fixed is for FORMULA_FIXED: the price in each denom that can pay it. The
+  // payer uses one of them.
+  repeated cosmos.base.v1beta1.Coin fixed = 6 [(gogoproto.nullable) = false];
+  // denoms is for FORMULA_SHARE: the exact denoms that can be charged. An
+  // effect in any other is refused.
+  repeated string denoms = 7;
+  // shares say where the fee goes and add up to 10,000. None means all of it
+  // to the community pool. Atoms that do not divide go to the largest
+  // remainders, and to the earlier share on a tie.
+  repeated Share shares = 8 [(gogoproto.nullable) = false];
+}
+
+// Schedule is one revision of every price. Revision 0 is the state before the
+// first schedule, in which everything is free.
+message Schedule {
+  // revision rises with every schedule. A cancelled one is not used again.
+  uint64 revision = 1;
+  // predecessor is the revision this one was written against.
+  uint64 predecessor = 2;
+  int64 effective_height = 3;
+  repeated Rule rules = 4 [(gogoproto.nullable) = false];
+  // reference names the decision, such as a proposal.
+  string reference = 5;
+}
+
+// Terms are what a payer signed about the fee, as part of the authorization
+// for the effect.
+message Terms {
+  uint64 revision = 1;
+  string action = 2;
+  string instance = 3;
+  // max_fee bounds the fee of the whole operation and names its denom.
+  cosmos.base.v1beta1.Coin max_fee = 4 [(gogoproto.nullable) = false];
+  // max_total bounds the basis and the fee together, in the basis denom. Zero
+  // means that only max_fee applies.
+  string max_total = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // expires is reached at equality.
+  pledge.common.v1.Deadline expires = 6 [(gogoproto.nullable) = false];
+}
+
+// Charge asks for the fee of one billable effect.
+message Charge {
+  string module = 1;
+  string action = 2;
+  string instance = 3;
+  // operation is unique in the module, and fill in the operation.
+  string operation = 4;
+  string fill = 5;
+  string payer = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // basis is what this fill settled. For a reservation it is the most that
+  // can settle. It can be empty under FORMULA_FIXED.
+  cosmos.base.v1beta1.Coin basis = 7 [(gogoproto.nullable) = false];
+  // terms are required when there is a price.
+  Terms terms = 8;
+  // protected is how much of the payer's balance in the fee denom belongs to
+  // someone else or to another commitment. The fee never touches it.
+  string protected = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Quote is the price of an effect.
+message Quote {
+  uint64 revision = 1;
+  Rule rule = 2 [(gogoproto.nullable) = false];
+  cosmos.base.v1beta1.Coin fee = 3 [(gogoproto.nullable) = false];
+}
+
+// Credit is one part of a fee as it was paid out.
+message Credit {
+  // destination is empty for the community pool.
+  string destination = 1;
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Outcome is how a charge ended.
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_COLLECTED = 1;
+  // OUTCOME_RELEASED returned a reserved fee because the effect failed.
+  OUTCOME_RELEASED = 2;
+}
+
+// Receipt is the result of a charge. It never changes.
+message Receipt {
+  string module = 1;
+  string action = 2;
+  string instance = 3;
+  string operation = 4;
+  string fill = 5;
+  string payer = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 revision = 7;
+  cosmos.base.v1beta1.Coin basis = 8 [(gogoproto.nullable) = false];
+  cosmos.base.v1beta1.Coin fee = 9 [(gogoproto.nullable) = false];
+  // credits add up to the fee.
+  repeated Credit credits = 10 [(gogoproto.nullable) = false];
+  // refunded is the part of a reservation that went back.
+  string refunded = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  Outcome outcome = 12;
+  int64 height = 13;
+  // digest binds the receipt to the request.
+  bytes digest = 14;
+}
+
+// Series is the running total of an operation that has several fills.
+message Series {
+  string module = 1;
+  string operation = 2;
+  string payer = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string action = 4;
+  string instance = 5;
+  // terms is empty for a trade: x/marketexecution checked the signature.
+  Terms terms = 6;
+  cosmos.base.v1beta1.Coin basis = 7 [(gogoproto.nullable) = false];
+  cosmos.base.v1beta1.Coin fee = 8 [(gogoproto.nullable) = false];
+  uint64 revision = 9;
+}
+
+// Reservation holds the fee of an effect whose outcome comes later. It keeps
+// the rule that the payer signed, whatever is scheduled in the meantime.
+message Reservation {
+  Charge charge = 1 [(gogoproto.nullable) = false];
+  Rule rule = 2 [(gogoproto.nullable) = false];
+  uint64 revision = 3;
+  cosmos.base.v1beta1.Coin held = 4 [(gogoproto.nullable) = false];
+  int64 height = 5;
+}
+
+// PeriodAmount is a sum of one denom in one period.
+message PeriodAmount {
+  uint64 period = 1;
+  string denom = 2;
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Params are the module's limits.
+message Params {
+  uint32 max_rules = 1;
+  uint32 max_page_size = 2;
+  // notice_blocks is how long a schedule is public before it takes effect.
+  uint64 notice_blocks = 3;
+  // guardian may pause the allocation of revenue. It can do nothing else.
+  string guardian = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}

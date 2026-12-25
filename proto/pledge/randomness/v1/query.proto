@@ -1,0 +1,113 @@
+syntax = "proto3";
+package pledge.randomness.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/randomness/v1/randomness.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/randomness/types";
+
+// Query is the randomness query service. Every query is also a GET request
+// whose fields are URL parameters, and answers from committed state.
+service Query {
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/randomness/v1/params";
+  }
+  // Epochs lists every epoch, past and future, in order.
+  rpc Epochs(QueryEpochsRequest) returns (QueryEpochsResponse) {
+    option (google.api.http).get = "/pledge/randomness/v1/epochs";
+  }
+  rpc GetRound(QueryGetRoundRequest) returns (QueryGetRoundResponse) {
+    option (google.api.http).get = "/pledge/randomness/v1/round";
+  }
+  // PendingRounds lists the backlog, oldest first.
+  rpc PendingRounds(QueryPendingRoundsRequest) returns (QueryPendingRoundsResponse) {
+    option (google.api.http).get = "/pledge/randomness/v1/pending_rounds";
+  }
+  rpc GetDraw(QueryGetDrawRequest) returns (QueryGetDrawResponse) {
+    option (google.api.http).get = "/pledge/randomness/v1/draw";
+  }
+  // Proof returns what cmd/draw-verify needs. It fails until the round is
+  // ready.
+  rpc Proof(QueryProofRequest) returns (QueryProofResponse) {
+    option (google.api.http).get = "/pledge/randomness/v1/proof";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryEpochsRequest is the request of Query/Epochs.
+message QueryEpochsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryEpochsResponse is the response of Query/Epochs.
+message QueryEpochsResponse {
+  repeated Epoch epochs = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryGetRoundRequest is the request of Query/GetRound.
+message QueryGetRoundRequest {
+  uint64 epoch = 1;
+  uint64 round = 2;
+}
+
+// QueryGetRoundResponse is the response of Query/GetRound.
+message QueryGetRoundResponse {
+  Round round = 1 [(gogoproto.nullable) = false];
+  // received are the indices whose shares are stored while the round is
+  // pending.
+  repeated uint32 received = 2;
+  uint32 threshold = 3;
+  // simulated is that of the epoch's key.
+  bool simulated = 4;
+}
+
+// QueryPendingRoundsRequest is the request of Query/PendingRounds.
+message QueryPendingRoundsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryPendingRoundsResponse is the response of Query/PendingRounds.
+message QueryPendingRoundsResponse {
+  repeated Round rounds = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryGetDrawRequest is the request of Query/GetDraw.
+message QueryGetDrawRequest {
+  string draw = 1;
+}
+
+// QueryGetDrawResponse is the response of Query/GetDraw.
+message QueryGetDrawResponse {
+  Draw draw = 1 [(gogoproto.nullable) = false];
+  RoundStatus status = 2;
+  // reason explains an unavailable round.
+  string reason = 3;
+  // seed and sample are empty until the round is ready.
+  bytes seed = 4;
+  // population is set for an audit.
+  Population population = 5;
+  repeated string sample = 6;
+  // simulated is that of the epoch's key.
+  bool simulated = 7;
+}
+
+// QueryProofRequest is the request of Query/Proof.
+message QueryProofRequest {
+  string draw = 1;
+}
+
+// QueryProofResponse is the response of Query/Proof.
+message QueryProofResponse {
+  DrawProof proof = 1 [(gogoproto.nullable) = false];
+}

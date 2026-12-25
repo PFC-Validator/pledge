@@ -44,9 +44,13 @@ import (
 	transfertypes "github.com/cosmos/ibc-go/v11/modules/apps/transfer/types"
 	channeltypes "github.com/cosmos/ibc-go/v11/modules/core/04-channel/types"
 	alliancetypes "github.com/terra-money/core/v2/x/alliance/types"
+	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
 	feesharetypes "github.com/terra-money/core/v2/x/feeshare/types"
+	intentstypes "github.com/terra-money/core/v2/x/intents/types"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
+	obligationstypes "github.com/terra-money/core/v2/x/obligations/types"
 	tokenfactorytypes "github.com/terra-money/core/v2/x/tokenfactory/types"
+	topicstypes "github.com/terra-money/core/v2/x/topics/types"
 
 	"github.com/stretchr/testify/require"
 
@@ -196,6 +200,8 @@ func testRecoveryLockSignedTransactions(t *testing.T, chainID string) {
 	wrappedAllowance := &wasmtypes.MsgExecuteContract{Sender: other.String(), Contract: vault.String(),
 		Msg: []byte(fmt.Sprintf(`{"transfer_from":{"owner":%q,"recipient":%q,"amount":"1"}}`, listed.String(), other.String()))}
 	rejected = append(rejected, sign(wrapAuthz(wrappedAllowance, 3), nil, otherKey))
+	wrappedTransfer := &obligationstypes.MsgTransfer{Payer: wallet, OperationId: "recovery-test", Beneficiary: recipient, Amount: amount}
+	rejected = append(rejected, sign(wrapAuthz(wrappedTransfer, 1), nil, otherKey))
 	listedGrant, err := authz.NewMsgGrant(listed, other, authz.NewGenericAuthorization(sdk.MsgTypeURL(&banktypes.MsgSend{})), &expiration)
 	require.NoError(t, err)
 	listedExec := authz.NewMsgExec(listed, []sdk.Msg{&banktypes.MsgSend{FromAddress: other.String(), ToAddress: listed.String(), Amount: sdk.NewCoins(sdk.NewInt64Coin(config.BondDenom, 1))}})
@@ -264,6 +270,11 @@ func testRecoveryLockSignedTransactions(t *testing.T, chainID string) {
 		&icacontroller.MsgSendTx{Owner: wallet, ConnectionId: "connection-0", RelativeTimeout: 1,
 			PacketData: icatypes.InterchainAccountPacketData{Type: icatypes.EXECUTE_TX, Data: []byte{1}}},
 		&slashingtypes.MsgUnjail{ValidatorAddr: sdk.ValAddress(listed).String()},
+		&collateraltypes.MsgDeposit{Depositor: wallet, OperationId: "recovery-test", Vault: "desk/vault", Amount: amount},
+		&collateraltypes.MsgWithdraw{Signer: wallet, OperationId: "recovery-test", Vault: "desk/vault", Recipient: recipient, Amount: amount},
+		&obligationstypes.MsgTransfer{Payer: wallet, OperationId: "recovery-test", Beneficiary: recipient, Amount: amount},
+		&intentstypes.MsgFill{Executor: wallet, IntentId: "intent", FillId: "fill", Quantity: math.OneInt()},
+		&topicstypes.MsgExecute{Executor: wallet, Topic: "desk/topic", CommandId: "command"},
 	} {
 		rejected = append(rejected, sign(msg, payer, listedKey, payerKey))
 	}

@@ -1,0 +1,433 @@
+syntax = "proto3";
+package pledge.marketrisk.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/marketrisk/types";
+
+// Config is one version of a market's rules. The owner proposes it, the risk
+// authority approves it, and it applies to open positions once its notice is
+// over.
+message Config {
+  uint64 version = 1;
+  // queue is the x/liquidationqueue that liquidations sell to.
+  string queue = 2;
+  // borrow_ltv_bps bounds a loan's part of its collateral's value when it is
+  // taken. Above liquidation_ltv_bps anyone may liquidate, and from
+  // full_ltv_bps on all of the debt at once. A sale at the deepest discount,
+  // less the queue's fees, must bring in at least full_ltv_bps of the
+  // collateral's value, so that a smaller sale always improves the position.
+  uint32 borrow_ltv_bps = 3;
+  uint32 liquidation_ltv_bps = 4;
+  uint32 full_ltv_bps = 5;
+  // close_factor_bps is the part of a debt that one liquidation repays, at
+  // least a tenth.
+  uint32 close_factor_bps = 6;
+  // max_discount_bps is the deepest slot that a liquidation may sell to.
+  uint32 max_discount_bps = 7;
+  // min_debt is the least that a position may owe, except nothing.
+  string min_debt = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string debt_ceiling = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // min_partial_repay is the least that a liquidation repays when the queue
+  // cannot buy enough for all it should, or the liquidator sells less. It is
+  // at least a tenth of min_debt.
+  string min_partial_repay = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // max_price_age_seconds is how old an observation may be when it is used.
+  int64 max_price_age_seconds = 11;
+  // max_reserve_draw bounds what one liquidation takes from the reserve.
+  string max_reserve_draw = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Terms are fixed when a market is created.
+message Terms {
+  string collateral_denom = 1;
+  // debt_denom is what is lent, repaid and bid.
+  string debt_denom = 2;
+  // lender funds the loans and bears every loss that the reserve does not
+  // cover. It can be a contract or module that pools other people's funds.
+  string lender = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // risk_authority approves every new config.
+  string risk_authority = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // settlement_authority approves events, and sets a final price only when the
+  // declared algorithm found none.
+  string settlement_authority = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // notice_blocks is the least time between an approval and its effect.
+  uint64 notice_blocks = 6;
+  LossRule loss_rule = 7;
+  // final_price_seconds is how long a delisting waits for a price.
+  int64 final_price_seconds = 8;
+  // exit_seconds is how long only the borrower may settle a position after the
+  // final price is known.
+  int64 exit_seconds = 9;
+}
+
+// LossRule is what happens to a loss that the reserve does not cover.
+enum LossRule {
+  LOSS_RULE_UNSPECIFIED = 0;
+  // LOSS_RULE_LENDER_BEARS lowers the lender's claim. New loans stop until
+  // someone covers the deficit.
+  LOSS_RULE_LENDER_BEARS = 1;
+}
+
+// Lifecycle is where a market stands. Being restricted is not a lifecycle: it
+// is the state of the market's scope in x/operationalrisk.
+enum Lifecycle {
+  LIFECYCLE_UNSPECIFIED = 0;
+  LIFECYCLE_ACTIVE = 1;
+  // LIFECYCLE_SETTLEMENT_ONLY allows no new exposure and waits for the final
+  // price.
+  LIFECYCLE_SETTLEMENT_ONLY = 2;
+  // LIFECYCLE_SETTLED has a final price, which never changes.
+  LIFECYCLE_SETTLED = 3;
+}
+
+// Price is a price between base units: an amount of the collateral is worth
+// itself times mantissa / 10^scale in the debt's denom.
+message Price {
+  string mantissa = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 scale = 2;
+  int64 observed_unix_time = 3;
+}
+
+// Market is one isolated pair. Its amounts are its own record, so coins sent
+// to its custody unasked change nothing.
+message Market {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Terms terms = 3 [(gogoproto.nullable) = false];
+  // config is the current one.
+  Config config = 4 [(gogoproto.nullable) = false];
+  // custody is the address that holds the market's coins and nothing else.
+  string custody = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Lifecycle lifecycle = 6;
+  // cash can be lent or withdrawn by the lender.
+  string cash = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // debt is the sum of the positions' debts.
+  string debt = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // collateral is the sum of the positions' collateral.
+  string collateral = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // credits is the sum of the positions' credits.
+  string credits = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // reserve covers losses first.
+  string reserve = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // supplied is what the lender put in and has not taken out. It is always
+  // cash + debt + deficit + inventory_value.
+  string supplied = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // deficit is what the lender has lost and nobody covered.
+  string deficit = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // inventory is collateral that settled debts worth inventory_value.
+  string inventory = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string inventory_value = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // impaired is the sum of the positions' impaired amounts.
+  string impaired = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // unit_num / unit_den is how many of the priced units one unit of the
+  // collateral stands for. Corporate actions change it.
+  string unit_num = 17 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string unit_den = 18 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // price_after_unix_time refuses observations from before the last event.
+  int64 price_after_unix_time = 19;
+  Price final_price = 20;
+  int64 settled_unix_time = 21;
+  uint64 last_event = 22;
+  uint64 last_liquidation = 23;
+  uint64 last_config = 24;
+  int64 observed_height = 25;
+  int64 created_height = 26;
+  // reserve_drawn and deficit_total are totals since creation.
+  string reserve_drawn = 27 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string deficit_total = 28 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  reserved 29, 30;
+}
+
+// PendingConfig waits for its approval and its height. A market has at most one.
+message PendingConfig {
+  string market = 1;
+  Config config = 2 [(gogoproto.nullable) = false];
+  // commitment is the SHA-256 that the approval names.
+  bytes commitment = 3;
+  bool approved = 4;
+  // effective_height is set by the approval.
+  int64 effective_height = 5;
+}
+
+// Position is one borrower's account in one market.
+message Position {
+  string market = 1;
+  string borrower = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string collateral = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string debt = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // credit is what a liquidation brought in beyond the debt. The borrower can
+  // withdraw it at any time.
+  string credit = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // impaired is the part of the debt that the collateral was not worth when
+  // someone last looked. It is an expected loss and not a realized one.
+  string impaired = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // liquidated_height is the last block in which the position was liquidated,
+  // and block_repaid is what that repaid in all.
+  int64 liquidated_height = 7;
+  string block_repaid = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Liquidation is the record of one liquidation or settlement of a position.
+// It is kept for ever.
+message Liquidation {
+  string market = 1;
+  uint64 id = 2;
+  string borrower = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string liquidator = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // settlement means that the final price was used and nothing was sold.
+  bool settlement = 5;
+  Price price = 6 [(gogoproto.nullable) = false];
+  uint64 config_version = 7;
+  string debt_before = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string collateral_before = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // seized is the collateral that was sold, or kept in a settlement.
+  string seized = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // proceeds is what the bids paid, and the fees are part of it.
+  string proceeds = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string liquidator_fee = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserve_fee = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // repaid is what lowered the debt, without the reserve.
+  string repaid = 14 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // surplus went to the borrower's credit.
+  string surplus = 15 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // shortfall is the debt that was left without collateral. It is always
+  // reserve_draw + deficit.
+  string shortfall = 16 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserve_draw = 17 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string deficit = 18 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 19;
+}
+
+// EventKind is what a market event does.
+enum EventKind {
+  EVENT_KIND_UNSPECIFIED = 0;
+  // EVENT_KIND_ADJUST multiplies the priced units of the collateral by num /
+  // den, as a split does.
+  EVENT_KIND_ADJUST = 1;
+  // EVENT_KIND_DELIST ends the market. The final price is the first usable one
+  // that was observed at the event's time or later.
+  EVENT_KIND_DELIST = 2;
+}
+
+// EventState is the state of a market event.
+enum EventState {
+  EVENT_STATE_UNSPECIFIED = 0;
+  EVENT_STATE_PROPOSED = 1;
+  EVENT_STATE_APPROVED = 2;
+  EVENT_STATE_APPLIED = 3;
+  EVENT_STATE_CANCELLED = 4;
+}
+
+// MarketEvent is applied once, at the first use of the market from its time on.
+message MarketEvent {
+  string market = 1;
+  uint64 id = 2;
+  EventKind kind = 3;
+  uint64 num = 4;
+  uint64 den = 5;
+  int64 effective_unix_time = 6;
+  // reference identifies the announcement.
+  string reference = 7;
+  EventState state = 8;
+  // commitment is the SHA-256 that the approval names.
+  bytes commitment = 9;
+  // The units before the event are its snapshot.
+  string prior_num = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string prior_den = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 applied_height = 12;
+}
+
+// ConfigBinding is what a config's commitment hashes.
+message ConfigBinding {
+  string chain_id = 1;
+  string market = 2;
+  Config config = 3 [(gogoproto.nullable) = false];
+}
+
+// EventBinding is what an event's commitment hashes. Its state is left out.
+message EventBinding {
+  string chain_id = 1;
+  MarketEvent event = 2 [(gogoproto.nullable) = false];
+}
+
+// SnapshotBinding is what a reconciliation's commitment hashes.
+message SnapshotBinding {
+  string chain_id = 1;
+  int64 height = 2;
+  Market market = 3 [(gogoproto.nullable) = false];
+  string collateral_held = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string debt_held = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Params bound the module's work and storage.
+message Params {
+  uint32 max_id_length = 1;
+  uint32 max_page_size = 2;
+  uint32 max_reference_length = 3;
+  uint64 max_notice_blocks = 4;
+  // Liquidations are not counted: a number of them would let small loans keep a
+  // large one waiting. Each pays for its own bounded work with gas. A budget in
+  // x/operationalrisk records and can trip on them, but never stops one.
+  reserved 5;
+  // max_block_markets bounds the markets looked at when a block begins.
+  uint32 max_block_markets = 6;
+}

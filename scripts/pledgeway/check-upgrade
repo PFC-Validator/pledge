@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Vote a v2.23 chain up to v2.24, vote in the servicing fee, run the invoice
+demo and turn the oracles on.
+
+  check-upgrade OLD_TERRAD NEW_TERRAD
+
+The same bank payment is sent before and after. It must cost the same gas and
+move the same coins, because the new modules are none of its business. A
+governance vote must also last as many blocks as before. The upgrade leaves
+the oracles off, and a later vote starts them on observerd's made-up price.
+"""
+import argparse
+import json
+from pathlib import Path
+import subprocess
+import tempfile
+import time
+from urllib.request import urlopen
+
+parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+parser.add_argument("old", type=Path)
+parser.add_argument("new", type=Path)
+options = parser.parse_args()
+old, new = options.old.resolve(), options.new.resolve()
+here = Path(__file__).resolve().parent
+modules = ["agents", "attestation", "collateral", "dispatch", "fees", "incentives", "intents", "jobs",
+           "liquidationqueue", "liquidity", "listoracle", "lpbook", "marketapps", "marketdata", "marketexecution",
+           "marketprivacy", "marketrisk", "obligations", "operationalrisk", "payments", "perpetuals", "policy",
+           "poolguard", "priceoracle", "randomness", "routes", "scoring", "ticker", "topics", "vaults", "voteext"]
+governance = "terra10d07y265gmmuvt4z0w9aw880jnsr700juxf95n"
+treasury = "terra1jv65s3grqf6v6jl3dp4t6c9t9rk99cd8pm7utl"  # the community pool
+
+
+def run(*argv):
+    call = subprocess.run([str(a) for a in argv], capture_output=True, text=True)
+    if call.returncode:
+        raise SystemExit(f"{argv[0]} {argv[1]} failed: {(call.stderr or call.stdout)[-2000:]}")
+    return call.stdout.strip()
+
+
+def wait(check):
+    for _ in range(240):
+        result = check()
+        if result:
+            return result
+        time.sleep(0.25)
+    raise SystemExit("gave up waiting")
+
+
+with tempfile.TemporaryDirectory(prefix="pledgeway-upgrade-") as directory:
+    home = Path(directory) / "home"
+
+    def localnet(command, *argv):
+        return run(here / "localnet", command, "--home", home, *argv)
+
+    def query(binary, *argv):
+        return json.loads(run(binary, "q", *argv, "--node", rpc, "--output", "json"))
+
+    def send(binary, *argv, signer="validator"):
+        sent = json.loads(run(binary, "tx", *argv, "--from", signer, "--keyring-backend", "test", "--home", home,
+                              "--node", rpc, "--chain-id", node["chain_id"], "--gas", "1000000", "--fees", "15000uluna",
+                              "-y", "--output", "json"))
+        assert sent["code"] == 0, sent["raw_log"]
+
+        def result():
+            call = subprocess.run([binary, "q", "tx", sent["txhash"], "--node", rpc, "--output", "json"],
+                                  capture_output=True, text=True)
+            return call.returncode == 0 and json.loads(call.stdout)
+        done = wait(result)
+        assert done["code"] == 0, done["raw_log"]
+        return done
+
+    def height():
+        return int(json.loads(run(old, "status", "--node", rpc))["sync_info"]["latest_block_height"])
+
+    def propose(binary, number, title, messages):
+        proposal = Path(directory) / f"proposal-{number}.json"
+        proposal.write_text(json.dumps(dict(title=title, summary=title, metadata="", deposit="10000000uluna",
+                                            expedited=False, messages=messages)))
+        send(binary, "gov", "submit-proposal", proposal)
+        send(binary, "gov", "vote", number, "yes")
+
+    def blocks_in_vote(binary, number):
+        """How many blocks have a time inside the proposal's voting period."""
+        def closed():
+            found = query(binary, "gov", "proposal", number)["proposal"]
+            return found["status"] == "PROPOSAL_STATUS_PASSED" and found
+        vote = wait(closed)
+        first, last = (vote[f"voting_{edge}_time"][:19] for edge in ("start", "end"))
+        count, top = 0, height()
+        while top > 0:
+            with urlopen(f"{node['rpc']}/blockchain?minHeight=1&maxHeight={top}") as response:
+                times = [meta["header"]["time"][:19] for meta in json.load(response)["result"]["block_metas"]]
+            count += sum(first <= t < last for t in times)
+            if times[-1] < first:
+                break
+            top -= len(times)
+        return count
+
+    observerd = None
+
+    def obligations_params():
+        with urlopen(node["rest"] + "/pledge/obligations/v1/params", timeout=5) as response:
+            return json.load(response)["params"]
+
+    try:
+        localnet("up", "--binary", old, "--port-offset", "400")
+        node = json.loads((home / "localnet.json").read_text())
+        rpc = node["rpc"].replace("http:", "tcp:")
+        pay = ("bank", "send", "validator", node["accounts"]["guardian"], "5uluna")
+        send(old, *pay)  # the first send stores the signer's public key
+        before = send(old, *pay)
+        versions = {m["name"]: m.get("version", "0") for m in query(old, "upgrade", "module-versions")["module_versions"]}
+        assert not set(modules) & set(versions)
+
+        plan = height() + 60
+        propose(old, "1", "Add the invoice modules", [
+            {"@type": "/cosmos.upgrade.v1beta1.MsgSoftwareUpgrade", "authority": governance,
+             "plan": dict(name="v2.24", height=str(plan), info="rehearsal")}])
+        pace = blocks_in_vote(old, "1")
+        wait((home / "data/upgrade-info.json").exists)
+        localnet("stop")
+        socket = f"unix://{directory}/observerd.sock"
+        with (home / "config/app.toml").open("a") as file:
+            file.write(f'\n[observations]\nsidecar = "{socket}"\n')
+        prices, config = Path(directory) / "prices.json", Path(directory) / "observerd.json"
+        prices.write_text(json.dumps(dict(quotes=[dict(base="LUNA", quote="USD", price="0.5", observed_at="now")])))
+        config.write_text(json.dumps(dict(listen=socket, interval_seconds=1,
+                                          prices=[dict(source="fixture/1", file=str(prices))])))
+        subprocess.run(["go", "build", "-o", Path(directory) / "observerd", "./cmd/observerd"], cwd=here.parents[1], check=True)
+        observerd = subprocess.Popen([Path(directory) / "observerd", "-config", config], stderr=subprocess.DEVNULL)
+        localnet("start", "--binary", new)
+
+        assert int(query(new, "upgrade", "applied", "v2.24")["height"]) == plan
+        after = {m["name"]: m.get("version", "0") for m in query(new, "upgrade", "module-versions")["module_versions"]}
+        assert {name: after.pop(name) for name in modules} == dict.fromkeys(modules, "1")
+        assert after == versions, "the upgrade changed the version of another module"
+        again = send(new, *pay)
+        assert again["gas_used"] == before["gas_used"], (before["gas_used"], again["gas_used"])
+        strip = [[e for e in tx["events"] if e["type"] in ("transfer", "coin_spent", "coin_received")] for tx in (before, again)]
+        assert strip[0] == strip[1]
+
+        # The upgrade sets no fee. Governance turns it on, as on the live chain.
+        params = obligations_params()
+        assert params["servicing_fee_bps"] == 0 and params["servicing_fee_recipient"] == treasury
+        params.update(servicing_fee_bps=10)
+        propose(new, "2", "Pay the community treasury 0.10% of what is collected on new invoices", [
+            {"@type": "/pledge.obligations.v1.MsgUpdateParams", "authority": governance, "params": params}])
+        wait(lambda: obligations_params() == params)
+
+        demo = subprocess.run(["go", "run", "./scripts/pledgeway/demo", "--home", home, "--out", Path(directory) / "evidence.json"],
+                              cwd=here.parents[1], capture_output=True, text=True)
+        assert demo.returncode == 0, demo.stdout + demo.stderr
+        print(f"upgraded at height {plan}; the same payment used {again['gas_used']} gas before and after")
+        print("the servicing fee of 10 basis points was voted in")
+        print(demo.stdout.strip().splitlines()[-1])
+
+        # The oracles are installed and off, although the sidecar already runs.
+        params = query(new, "consensus", "params")["params"]
+        assert params.get("abci", {}).get("vote_extensions_enable_height", "0") == "0"
+        status = query(new, "voteext", "status")["status"]
+        assert status.get("absent_blocks", "0") == "0" and not status.get("last", {}).get("bytes"), status
+        enable = height() + 60
+        propose(new, "3", "Turn the oracles on", [
+            {"@type": "/cosmos.consensus.v1.MsgUpdateParams", "authority": governance, "block": params["block"],
+             "evidence": params["evidence"], "validator": params["validator"],
+             "abci": dict(vote_extensions_enable_height=str(enable))},
+            {"@type": "/pledge.priceoracle.v1.MsgSetFeed", "authority": governance, "feed": dict(
+                id="luna-usd", version="1", base="LUNA", quote="USD", decimals=6, min_value="1", max_value="10000000",
+                max_age_seconds=60, max_ahead_seconds=5, stale_after_blocks=20, stale_after_seconds=60,
+                activation_height=str(enable), source="fixture/1", simulated=True)}])
+        paces = pace, blocks_in_vote(new, "3")
+        assert abs(paces[0] - paces[1]) <= 0.1 * paces[0], paces
+        print(f"a vote of ten seconds took {paces[0]} blocks before and {paces[1]} after")
+        wait(lambda: height() > enable + 5)
+        price = query(new, "priceoracle", "get-price", "--feed", "luna-usd")
+        assert price["price"]["value"] == "500000" and price["state"] == "PRICE_STATE_FRESH", price
+        last = send(new, *pay)
+        assert last["gas_used"] == before["gas_used"], (before["gas_used"], last["gas_used"])
+        assert query(new, "voteext", "status")["status"]["last"]["verified"] == 1
+        print(f"the oracles were off until governance started them at height {enable}")
+    finally:
+        if observerd:
+            observerd.terminate()
+            observerd.wait()
+        if home.exists():
+            localnet("stop")

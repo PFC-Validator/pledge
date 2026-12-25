@@ -1,0 +1,218 @@
+syntax = "proto3";
+package pledge.jobs.v1;
+
+import "cosmos/base/query/v1beta1/pagination.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+import "google/api/annotations.proto";
+import "pledge/jobs/v1/jobs.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/jobs/types";
+
+// Query is the jobs query service. Every query is also a GET request whose
+// fields are URL parameters.
+service Query {
+  // Params answers from committed state.
+  rpc Params(QueryParamsRequest) returns (QueryParamsResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/params";
+  }
+  // Clock answers from committed state, with the epoch of now.
+  rpc Clock(QueryClockRequest) returns (QueryClockResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/clock";
+  }
+  // Ledger answers from committed state, with the total of now.
+  rpc Ledger(QueryLedgerRequest) returns (QueryLedgerResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/ledger";
+  }
+  // Weights lists the snapshot of an epoch, members without weight
+  // included.
+  rpc Weights(QueryWeightsRequest) returns (QueryWeightsResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/weights";
+  }
+  // Job answers from committed state, with what is due.
+  rpc Job(QueryJobRequest) returns (QueryJobResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/job";
+  }
+  // Jobs answers from committed state.
+  rpc Jobs(QueryJobsRequest) returns (QueryJobsResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/jobs";
+  }
+  // Execution tells what became of an epoch.
+  rpc Execution(QueryExecutionRequest) returns (QueryExecutionResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/execution";
+  }
+  // Executions lists a job's epochs.
+  rpc Executions(QueryExecutionsRequest) returns (QueryExecutionsResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/executions";
+  }
+  // Vote answers from committed state.
+  rpc Vote(QueryVoteRequest) returns (QueryVoteResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/vote";
+  }
+  // Pool answers from committed state.
+  rpc Pool(QueryPoolRequest) returns (QueryPoolResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/pool";
+  }
+  // Share tells what a member can claim or has claimed.
+  rpc Share(QueryShareRequest) returns (QueryShareResponse) {
+    option (google.api.http).get = "/pledge/jobs/v1/share";
+  }
+}
+
+// QueryParamsRequest is the request of Query/Params.
+message QueryParamsRequest {}
+
+// QueryParamsResponse is the response of Query/Params.
+message QueryParamsResponse {
+  Params params = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryClockRequest is the request of Query/Clock.
+message QueryClockRequest {
+  string id = 1;
+}
+
+// QueryClockResponse is the response of Query/Clock.
+message QueryClockResponse {
+  Clock clock = 1 [(gogoproto.nullable) = false];
+  // epoch is the current one. It is zero before the clock starts.
+  uint64 epoch = 2;
+  // position is the committed height or time.
+  int64 position = 3;
+}
+
+// QueryLedgerRequest is the request of Query/Ledger.
+message QueryLedgerRequest {
+  string id = 1;
+}
+
+// QueryLedgerResponse is the response of Query/Ledger.
+message QueryLedgerResponse {
+  Ledger ledger = 1 [(gogoproto.nullable) = false];
+  string total = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// QueryWeightsRequest is the request of Query/Weights.
+message QueryWeightsRequest {
+  string ledger = 1;
+  uint64 epoch = 2;
+  // member asks for one member only. It is optional.
+  string member = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  cosmos.base.query.v1beta1.PageRequest pagination = 4;
+}
+
+// QueryWeightsResponse is the response of Query/Weights.
+message QueryWeightsResponse {
+  // cutoff is the position before which a change counts.
+  int64 cutoff = 1;
+  // final means that the cutoff has passed. Until then the snapshot can still
+  // change.
+  bool final = 2;
+  string total = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // weights have the position at which each last changed before the cutoff.
+  repeated WeightEntry weights = 4 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 5;
+}
+
+// QueryJobRequest is the request of Query/Job.
+message QueryJobRequest {
+  string id = 1;
+}
+
+// QueryJobResponse is the response of Query/Job.
+message QueryJobResponse {
+  Job job = 1 [(gogoproto.nullable) = false];
+  // runnable means that the next epoch can be worked on now.
+  bool runnable = 2;
+  // opens and closes are the positions of the next epoch's window.
+  int64 opens = 3;
+  int64 closes = 4;
+  int64 position = 5;
+}
+
+// QueryJobsRequest is the request of Query/Jobs.
+message QueryJobsRequest {
+  cosmos.base.query.v1beta1.PageRequest pagination = 1;
+}
+
+// QueryJobsResponse is the response of Query/Jobs.
+message QueryJobsResponse {
+  repeated Job jobs = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryExecutionRequest is the request of Query/Execution.
+message QueryExecutionRequest {
+  string job = 1;
+  uint64 epoch = 2;
+}
+
+// QueryExecutionResponse is the response of Query/Execution.
+message QueryExecutionResponse {
+  Execution execution = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryExecutionsRequest is the request of Query/Executions.
+message QueryExecutionsRequest {
+  string job = 1;
+  cosmos.base.query.v1beta1.PageRequest pagination = 2;
+}
+
+// QueryExecutionsResponse is the response of Query/Executions.
+message QueryExecutionsResponse {
+  repeated Execution executions = 1 [(gogoproto.nullable) = false];
+  cosmos.base.query.v1beta1.PageResponse pagination = 2;
+}
+
+// QueryVoteRequest is the request of Query/Vote.
+message QueryVoteRequest {
+  string job = 1;
+  uint64 epoch = 2;
+}
+
+// QueryVoteResponse is the response of Query/Vote.
+message QueryVoteResponse {
+  Vote vote = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryPoolRequest is the request of Query/Pool.
+message QueryPoolRequest {
+  string job = 1;
+  uint64 epoch = 2;
+}
+
+// QueryPoolResponse is the response of Query/Pool.
+message QueryPoolResponse {
+  Pool pool = 1 [(gogoproto.nullable) = false];
+}
+
+// QueryShareRequest is the request of Query/Share.
+message QueryShareRequest {
+  string job = 1;
+  uint64 epoch = 2;
+  string member = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+}
+
+// QueryShareResponse is the response of Query/Share.
+message QueryShareResponse {
+  string weight = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string amount = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claim is set once the share was paid.
+  Claim claim = 3;
+}

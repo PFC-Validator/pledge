@@ -1,0 +1,379 @@
+syntax = "proto3";
+package pledge.alliancelp.v1;
+
+import "cosmos/base/v1beta1/coin.proto";
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/alliancelp/types";
+
+// FeeMode tells how a venue's trading fees can be collected.
+enum FeeMode {
+  FEE_MODE_UNSPECIFIED = 0;
+  // FEE_MODE_CLAIMABLE venues pay fees out on a claim. Shares do not change.
+  FEE_MODE_CLAIMABLE = 1;
+  // FEE_MODE_EMBEDDED venues keep fees in the reserves and keep a record of
+  // how much of a share's growth came from fees. Only that much is burned.
+  FEE_MODE_EMBEDDED = 2;
+  // FEE_MODE_NONE venues cannot tell fees apart. Whatever they return is
+  // capital, and there is nothing to collect.
+  FEE_MODE_NONE = 3;
+}
+
+// VenueState is the state of a registered venue.
+enum VenueState {
+  VENUE_STATE_UNSPECIFIED = 0;
+  VENUE_STATE_ACTIVE = 1;
+  // VENUE_STATE_RETIRED takes no new liquidity and no conversions. Exits and
+  // collections go on.
+  VENUE_STATE_RETIRED = 2;
+}
+
+// Venue is a two-asset pool that governance approved. Its terms never change.
+message Venue {
+  // id is "namespace/name".
+  string id = 1;
+  // kind names the adapter that reaches the pool.
+  string kind = 2;
+  // pool is the adapter's own name for it.
+  string pool = 3;
+  // denoms are the two assets, in ascending order.
+  repeated string denoms = 4;
+  // address receives what is sent to the pool. Policies list it as the
+  // beneficiary.
+  string address = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // share_denom is the bank denom of the shares, when they have one.
+  string share_denom = 6;
+  FeeMode fee_mode = 7;
+  // simulated marks a pool that is a local test fixture and no real market.
+  bool simulated = 8;
+  VenueState state = 9;
+  int64 registered_height = 10;
+}
+
+// AccountState is the state of a book account.
+enum AccountState {
+  ACCOUNT_STATE_UNSPECIFIED = 0;
+  ACCOUNT_STATE_OPEN = 1;
+  // ACCOUNT_STATE_WINDING_DOWN takes no new exposure, for good. Anyone may
+  // unwind what is left, and everything goes to return_to.
+  ACCOUNT_STATE_WINDING_DOWN = 2;
+}
+
+// Terms say what happens to an account's money. Every version is kept, and
+// each lot and harvest names the one it was made under.
+message Terms {
+  uint64 version = 1;
+  // return_to receives unwound capital and the treasury's share of fees. Empty
+  // means the community pool.
+  string return_to = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // The three shares of each harvest, in basis points, add up to 10,000.
+  uint32 treasury_bps = 3;
+  uint32 retained_bps = 4;
+  uint32 incentive_bps = 5;
+  // incentive_program is the x/incentives program that gets incentive_bps.
+  string incentive_program = 6;
+  int64 height = 7;
+}
+
+// Account is one provider's part of the book. Its funds are in an address of
+// its own, for which no key exists.
+message Account {
+  // id is "namespace/name".
+  string id = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // admin may unwind and start a wind-down, and nothing else here.
+  string admin = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // funders may put funds in, like the owner. Nobody gets a claim by it.
+  repeated string funders = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // custody holds the assets and the shares.
+  string custody = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  AccountState state = 6;
+  uint64 terms_version = 7;
+  int64 created_height = 8;
+  // next_harvest numbers the harvests.
+  uint64 next_harvest = 9;
+}
+
+// AccountTerms is one version of an account's terms.
+message AccountTerms {
+  string account = 1;
+  Terms terms = 2 [(gogoproto.nullable) = false];
+}
+
+// Balance is what an account holds of one denom besides its positions.
+message Balance {
+  string account = 1;
+  string denom = 2;
+  // idle can be deployed or returned.
+  string idle = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // pending is collected fees that have not reached their destination yet.
+  string pending = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // The rest are running totals. idle is always funded + bought + the capital
+  // withdrawn from positions + the retained fees - returned - sold - the
+  // capital provided to positions.
+  string funded = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string returned = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string sold = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string bought = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Funding is one payment into an account. It is kept for ever.
+message Funding {
+  string account = 1;
+  string operation_id = 2;
+  string funder = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // community_pool means that governance spent it from the community pool.
+  bool community_pool = 4;
+  repeated cosmos.base.v1beta1.Coin amount = 5 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  int64 height = 6;
+}
+
+// Position is an account's share of one venue.
+message Position {
+  string account = 1;
+  string venue = 2;
+  // scope is the x/policy scope whose budgets cap what is in the position.
+  string scope = 3;
+  string shares = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // next_lot numbers the deposits.
+  uint64 next_lot = 5;
+  // provided and withdrawn are running totals of capital.
+  repeated cosmos.base.v1beta1.Coin provided = 6 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  repeated cosmos.base.v1beta1.Coin withdrawn = 7 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  // fees_owed is set when shares were withdrawn and the venue did not pay the
+  // fees with them. The next collection that works clears it.
+  bool fees_owed = 8;
+}
+
+// Lot is one deposit: who provided what, on which venue, under which terms.
+// Withdrawals use up the oldest lot first. A closed lot stays on record.
+message Lot {
+  string account = 1;
+  string venue = 2;
+  uint64 lot = 3;
+  uint64 terms_version = 4;
+  // principal is whose authority deployed it, and operation the step it did.
+  string principal = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string operation = 6;
+  repeated cosmos.base.v1beta1.Coin provided = 7 [
+    (gogoproto.castrepeated) = "github.com/cosmos/cosmos-sdk/types.Coins",
+    (gogoproto.nullable) = false
+  ];
+  string initial_shares = 8 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // shares is what is left. It is zero once the lot is closed.
+  string shares = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // protected is the capital in the venue's invariant units, scaled by 10^18.
+  // Collecting fees never lowers it.
+  string protected = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // fees is proven and uncollected fee growth in the same units, up to
+  // fee_index, which is the venue's fee record at the last checkpoint.
+  string fees = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string fee_index = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // holds are the x/policy reservations that end when the lot closes.
+  repeated string holds = 13;
+  int64 height = 14;
+  int64 closed_height = 15;
+}
+
+// LegState is the state of one part of a harvest.
+enum LegState {
+  LEG_STATE_UNSPECIFIED = 0;
+  LEG_STATE_PENDING = 1;
+  LEG_STATE_SETTLED = 2;
+}
+
+// Leg is one destination's part of a harvest. A leg of zero is settled from
+// the start.
+message Leg {
+  string amount = 1 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  LegState state = 2;
+  int64 settled_height = 3;
+}
+
+// Harvest is the fees of one denom from one collection. The split and the
+// destinations are those of terms_version, whatever the terms are later.
+message Harvest {
+  string account = 1;
+  uint64 sequence = 2;
+  string venue = 3;
+  string denom = 4;
+  string amount = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint64 terms_version = 6;
+  Leg treasury = 7 [(gogoproto.nullable) = false];
+  Leg retained = 8 [(gogoproto.nullable) = false];
+  Leg incentive = 9 [(gogoproto.nullable) = false];
+  int64 height = 10;
+}
+
+// SimulatedPoolState limits what a simulated pool accepts.
+enum SimulatedPoolState {
+  SIMULATED_POOL_STATE_UNSPECIFIED = 0;
+  SIMULATED_POOL_STATE_ACTIVE = 1;
+  // SIMULATED_POOL_STATE_EXIT_ONLY takes withdrawals and claims.
+  SIMULATED_POOL_STATE_EXIT_ONLY = 2;
+  // SIMULATED_POOL_STATE_HALTED takes nothing.
+  SIMULATED_POOL_STATE_HALTED = 3;
+}
+
+// SimulatedPool is a constant-product pool for local tests. It exists only
+// where the application enables it.
+message SimulatedPool {
+  string id = 1;
+  string denom_a = 2;
+  string denom_b = 3;
+  string reserve_a = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserve_b = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string shares = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  uint32 fee_bps = 7;
+  FeeMode fee_mode = 8;
+  // fee_index is the invariant growth per share that fees caused, scaled by
+  // 10^18.
+  string fee_index = 9 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // claim_index_a and claim_index_b are claimable fees per share, scaled.
+  string claim_index_a = 10 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string claim_index_b = 11 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // unclaimed_a and unclaimed_b are held for claims.
+  string unclaimed_a = 12 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string unclaimed_b = 13 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  SimulatedPoolState state = 14;
+}
+
+// SimulatedHolder is a holder's shares of a claimable simulated pool. Shares
+// of the other pools are bank denoms.
+message SimulatedHolder {
+  string pool = 1;
+  string holder = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string shares = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string claim_index_a = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string claim_index_b = 5 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // credit_a and credit_b are scaled fees not paid out yet.
+  string credit_a = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string credit_b = 7 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Params bound the module's storage and work.
+message Params {
+  uint32 max_page_size = 1;
+  uint32 max_funders = 2;
+  // max_lots bounds the open lots of a position, so that one exit can always
+  // use up all of them.
+  uint32 max_lots = 3;
+}

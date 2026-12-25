@@ -34,6 +34,7 @@ import (
 	authtypes "github.com/cosmos/cosmos-sdk/x/auth/types"
 
 	authzkeeper "github.com/cosmos/cosmos-sdk/x/authz/keeper"
+	bankkeeper "github.com/cosmos/cosmos-sdk/x/bank/keeper"
 	banktypes "github.com/cosmos/cosmos-sdk/x/bank/types"
 	crisiskeeper "github.com/cosmos/cosmos-sdk/x/crisis/keeper"
 	crisistypes "github.com/cosmos/cosmos-sdk/x/crisis/types"
@@ -109,6 +110,46 @@ import (
 	liquidstakingkeeper "github.com/terra-money/core/v2/x/liquidstaking/keeper"
 	liquidstakingtypes "github.com/terra-money/core/v2/x/liquidstaking/types"
 
+	agentskeeper "github.com/terra-money/core/v2/x/agents/keeper"
+	alliancelpkeeper "github.com/terra-money/core/v2/x/alliancelp/keeper"
+	alliancelptypes "github.com/terra-money/core/v2/x/alliancelp/types"
+	attestationkeeper "github.com/terra-money/core/v2/x/attestation/keeper"
+	collateralkeeper "github.com/terra-money/core/v2/x/collateral/keeper"
+	collateraltypes "github.com/terra-money/core/v2/x/collateral/types"
+	dispatchkeeper "github.com/terra-money/core/v2/x/dispatch/keeper"
+	feeskeeper "github.com/terra-money/core/v2/x/fees/keeper"
+	feestypes "github.com/terra-money/core/v2/x/fees/types"
+	incentiveskeeper "github.com/terra-money/core/v2/x/incentives/keeper"
+	incentivestypes "github.com/terra-money/core/v2/x/incentives/types"
+	intentskeeper "github.com/terra-money/core/v2/x/intents/keeper"
+	jobskeeper "github.com/terra-money/core/v2/x/jobs/keeper"
+	jobstypes "github.com/terra-money/core/v2/x/jobs/types"
+	liquidationqueuekeeper "github.com/terra-money/core/v2/x/liquidationqueue/keeper"
+	liquiditykeeper "github.com/terra-money/core/v2/x/liquidity/keeper"
+	listoraclekeeper "github.com/terra-money/core/v2/x/listoracle/keeper"
+	marketappskeeper "github.com/terra-money/core/v2/x/marketapps/keeper"
+	marketdatakeeper "github.com/terra-money/core/v2/x/marketdata/keeper"
+	marketexecutionkeeper "github.com/terra-money/core/v2/x/marketexecution/keeper"
+	marketprivacykeeper "github.com/terra-money/core/v2/x/marketprivacy/keeper"
+	marketriskkeeper "github.com/terra-money/core/v2/x/marketrisk/keeper"
+	obligationskeeper "github.com/terra-money/core/v2/x/obligations/keeper"
+	operationalriskkeeper "github.com/terra-money/core/v2/x/operationalrisk/keeper"
+	paymentskeeper "github.com/terra-money/core/v2/x/payments/keeper"
+	perpetualskeeper "github.com/terra-money/core/v2/x/perpetuals/keeper"
+	policykeeper "github.com/terra-money/core/v2/x/policy/keeper"
+	poolguardkeeper "github.com/terra-money/core/v2/x/poolguard/keeper"
+	priceoraclekeeper "github.com/terra-money/core/v2/x/priceoracle/keeper"
+	randomnesskeeper "github.com/terra-money/core/v2/x/randomness/keeper"
+	"github.com/terra-money/core/v2/x/routes"
+	routeskeeper "github.com/terra-money/core/v2/x/routes/keeper"
+	scoringkeeper "github.com/terra-money/core/v2/x/scoring/keeper"
+	scoringtypes "github.com/terra-money/core/v2/x/scoring/types"
+	tickerkeeper "github.com/terra-money/core/v2/x/ticker/keeper"
+	topicskeeper "github.com/terra-money/core/v2/x/topics/keeper"
+	vaultskeeper "github.com/terra-money/core/v2/x/vaults/keeper"
+	vaultstypes "github.com/terra-money/core/v2/x/vaults/types"
+	voteextkeeper "github.com/terra-money/core/v2/x/voteext/keeper"
+
 	terraappconfig "github.com/terra-money/core/v2/app/config"
 	"github.com/terra-money/core/v2/app/recoverylock"
 	// unnamed import of statik for swagger UI support
@@ -122,6 +163,20 @@ var maccPerms = map[string][]string{
 	liquidstakingtypes.DelegatorAccount: {authtypes.Minter, authtypes.Burner},
 	liquidstakingtypes.RewardsAccount:   nil,
 	liquidstakingtypes.ClaimsAccount:    nil,
+	// The escrow account only holds deposits. It stays blocked, because coins
+	// sent to it directly would belong to no vault.
+	collateraltypes.ModuleName: nil,
+	// Reserved fees. It stays blocked, for the same reason.
+	feestypes.ModuleName: nil,
+	// It mints and burns the denoms of issuers. It stays blocked.
+	vaultstypes.ModuleName: {authtypes.Minter, authtypes.Burner},
+	// It issues the shares of simulated pools, on test chains only.
+	alliancelptypes.SimulatedAccount: {authtypes.Minter, authtypes.Burner},
+	// The budgets of reward programs. It stays blocked, because coins sent to
+	// it directly would belong to none of them.
+	incentivestypes.ModuleName: nil,
+	// Payments of a job pass through its account within one message.
+	jobstypes.ModuleName:                nil,
 	ibcfeetypes.ModuleName:              nil,
 	authtypes.FeeCollectorName:          nil,
 	distrtypes.ModuleName:               nil,
@@ -157,30 +212,61 @@ type TerraAppKeepers struct {
 	memKeys map[string]*storetypes.MemoryStoreKey
 
 	// keepers
-	AccountKeeper         authkeeper.AccountKeeper
-	BankKeeper            custombankkeeper.Keeper
-	StakingKeeper         *stakingkeeper.Keeper
-	SlashingKeeper        slashingkeeper.Keeper
-	MintKeeper            mintkeeper.Keeper
-	DistrKeeper           distrkeeper.Keeper
-	GovKeeper             govkeeper.Keeper
-	CrisisKeeper          crisiskeeper.Keeper
-	UpgradeKeeper         *upgradekeeper.Keeper
-	ParamsKeeper          paramskeeper.Keeper
-	ConsensusParamsKeeper consensusparamkeeper.Keeper
-	IBCKeeper             *ibckeeper.Keeper // IBC Keeper must be a pointer in the app, so we can SetRouter on it correctly
-	EvidenceKeeper        evidencekeeper.Keeper
-	TransferKeeper        *ibctransferkeeper.Keeper
-	AuthzKeeper           authzkeeper.Keeper
-	FeeGrantKeeper        feegrantkeeper.Keeper
-	ICAControllerKeeper   *icacontrollerkeeper.Keeper
-	ICAHostKeeper         *icahostkeeper.Keeper
-	PacketForwardKeeper   *packetforwardkeeper.Keeper
-	RatelimitKeeper       *ratelimitkeeper.Keeper
-	TokenFactoryKeeper    tokenfactorykeeper.Keeper
-	AllianceKeeper        alliancekeeper.Keeper
-	FeeShareKeeper        feesharekeeper.Keeper
-	LiquidStakingKeeper   *liquidstakingkeeper.Keeper
+	AccountKeeper          authkeeper.AccountKeeper
+	BankKeeper             custombankkeeper.Keeper
+	StakingKeeper          *stakingkeeper.Keeper
+	SlashingKeeper         slashingkeeper.Keeper
+	MintKeeper             mintkeeper.Keeper
+	DistrKeeper            distrkeeper.Keeper
+	GovKeeper              govkeeper.Keeper
+	CrisisKeeper           crisiskeeper.Keeper
+	UpgradeKeeper          *upgradekeeper.Keeper
+	ParamsKeeper           paramskeeper.Keeper
+	ConsensusParamsKeeper  consensusparamkeeper.Keeper
+	IBCKeeper              *ibckeeper.Keeper // IBC Keeper must be a pointer in the app, so we can SetRouter on it correctly
+	EvidenceKeeper         evidencekeeper.Keeper
+	TransferKeeper         *ibctransferkeeper.Keeper
+	AuthzKeeper            authzkeeper.Keeper
+	FeeGrantKeeper         feegrantkeeper.Keeper
+	ICAControllerKeeper    *icacontrollerkeeper.Keeper
+	ICAHostKeeper          *icahostkeeper.Keeper
+	PacketForwardKeeper    *packetforwardkeeper.Keeper
+	RatelimitKeeper        *ratelimitkeeper.Keeper
+	TokenFactoryKeeper     tokenfactorykeeper.Keeper
+	AllianceKeeper         alliancekeeper.Keeper
+	FeeShareKeeper         feesharekeeper.Keeper
+	LiquidStakingKeeper    *liquidstakingkeeper.Keeper
+	PolicyKeeper           *policykeeper.Keeper
+	LiquidationQueueKeeper *liquidationqueuekeeper.Keeper
+	MarketRiskKeeper       *marketriskkeeper.Keeper
+	PoolGuardKeeper        *poolguardkeeper.Keeper
+	PerpetualsKeeper       *perpetualskeeper.Keeper
+	AllianceLPKeeper       *alliancelpkeeper.Keeper
+	IncentivesKeeper       *incentiveskeeper.Keeper
+	LiquidityKeeper        *liquiditykeeper.Keeper
+	MarketAppsKeeper       *marketappskeeper.Keeper
+	MarketPrivacyKeeper    *marketprivacykeeper.Keeper
+	VaultsKeeper           *vaultskeeper.Keeper
+	MarketExecutionKeeper  *marketexecutionkeeper.Keeper
+	FeesKeeper             *feeskeeper.Keeper
+	MarketDataKeeper       *marketdatakeeper.Keeper
+	TickerKeeper           *tickerkeeper.Keeper
+	ScoringKeeper          *scoringkeeper.Keeper
+	RoutesKeeper           *routeskeeper.Keeper
+	OperationalRiskKeeper  *operationalriskkeeper.Keeper
+	VoteExtKeeper          *voteextkeeper.Keeper
+	PriceOracleKeeper      *priceoraclekeeper.Keeper
+	ListOracleKeeper       *listoraclekeeper.Keeper
+	RandomnessKeeper       *randomnesskeeper.Keeper
+	AgentsKeeper           *agentskeeper.Keeper
+	AttestationKeeper      *attestationkeeper.Keeper
+	IntentsKeeper          *intentskeeper.Keeper
+	CollateralKeeper       *collateralkeeper.Keeper
+	ObligationsKeeper      *obligationskeeper.Keeper
+	TopicsKeeper           *topicskeeper.Keeper
+	DispatchKeeper         *dispatchkeeper.Keeper
+	PaymentsKeeper         *paymentskeeper.Keeper
+	JobsKeeper             *jobskeeper.Keeper
 
 	// IBC hooks
 	IBCHooksKeeper      *ibchookskeeper.Keeper
@@ -244,6 +330,16 @@ func NewTerraAppKeepers(
 		appCodec,
 		runtime.NewKVStoreService(keys[banktypes.StoreKey]),
 		keepers.AccountKeeper,
+		keepers.ModuleAccountAddrs(),
+		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
+		logger,
+	)
+	// Before any module copies the bank keeper, so that every copy respects the
+	// funds that x/collateral holds in their owners' accounts.
+	keepers.BankKeeper.BaseKeeper = bankkeeper.NewBaseKeeper(
+		appCodec,
+		runtime.NewKVStoreService(keys[banktypes.StoreKey]),
+		collateralkeeper.HoldAccounts(keepers.AccountKeeper, runtime.NewKVStoreService(keys[collateraltypes.StoreKey])),
 		keepers.ModuleAccountAddrs(),
 		authtypes.NewModuleAddress(govtypes.ModuleName).String(),
 		logger,
@@ -342,6 +438,12 @@ func NewTerraAppKeepers(
 	// validator that is later slashed.
 	keepers.StakingKeeper.SetModuleStaker(keepers.LiquidStakingKeeper.DelegatorAddress(), keepers.LiquidStakingKeeper)
 
+	// It watches validators from the start. setMarketKeepers connects the rest
+	// of what it measures.
+	keepers.ScoringKeeper = scoringkeeper.NewKeeper(
+		appCodec, runtime.NewKVStoreService(keys[scoringtypes.StoreKey]), keepers.StakingKeeper, govModuleAddress)
+	keepers.LiquidStakingKeeper.SetScores(keepers.ScoringKeeper)
+
 	// NOTE: stakingKeeper above is passed by reference, so that it will contain these hooks
 	keepers.StakingKeeper.SetHooks(
 		stakingtypes.NewMultiStakingHooks(
@@ -350,6 +452,7 @@ func NewTerraAppKeepers(
 			keepers.SlashingKeeper.Hooks(),
 			keepers.AllianceKeeper.StakingHooks(),
 			keepers.LiquidStakingKeeper.Hooks(),
+			keepers.ScoringKeeper.Hooks(),
 		),
 	)
 	keepers.TokenFactoryKeeper = tokenfactorykeeper.NewKeeper(
@@ -381,6 +484,8 @@ func NewTerraAppKeepers(
 		keepers.AccountKeeper,
 	)
 
+	keepers.setPledgewayKeepers(appCodec, internalRouter, chainID, govModuleAddress)
+
 	// register the proposal types
 	govRouter := govtypesv1beta1.NewRouter()
 	govRouter.
@@ -408,12 +513,15 @@ func NewTerraAppKeepers(
 	keepers.PacketForwardKeeper = packetforwardkeeper.NewKeeper(appCodec, keepers.AccountKeeper.AddressCodec(),
 		runtime.NewKVStoreService(keys[packetforwardtypes.StoreKey]), keepers.TransferKeeper,
 		keepers.IBCKeeper.ChannelKeeper, keepers.BankKeeper, govModuleAddress)
+	keepers.setRoutesKeeper(appCodec, chainID, govModuleAddress)
 	transferModule := ibctransfer.NewIBCModule(keepers.TransferKeeper)
 	hooks := ibchooks.NewIBCMiddleware(transferModule, &keepers.HooksICS4Wrapper)
 	keepers.TransferStack = porttypes.NewIBCStackBuilder(keepers.IBCKeeper.ChannelKeeper).Base(transferModule).
 		Next(&transferHooks{IBCMiddleware: hooks, PacketDataUnmarshaler: transferModule}).
 		Next(packetforward.NewIBCMiddleware(keepers.PacketForwardKeeper, 5, packetforwardkeeper.DefaultForwardTransferPacketTimeoutTimestamp)).
-		Next(ratelimit.NewIBCMiddleware(keepers.RatelimitKeeper)).Build()
+		Next(ratelimit.NewIBCMiddleware(keepers.RatelimitKeeper)).
+		// Last, so that it sees the balance after every other layer has run.
+		Next(routes.NewIBCMiddleware(keepers.RoutesKeeper)).Build()
 
 	keepers.ICAControllerKeeper = icacontrollerkeeper.NewKeeper(
 		appCodec,
@@ -476,7 +584,7 @@ func NewTerraAppKeepers(
 	}
 	wasmOpts = append(wasmOpts, wasmkeeper.WithMessageHandlerDecorator(func(next wasmkeeper.Messenger) wasmkeeper.Messenger {
 		return recoverylock.WasmMessenger{Next: next, Lock: lock}
-	}))
+	}), wasmkeeper.WithMessageHandlerDecorator(dispatchkeeper.GuardMessenger))
 	keepers.WasmKeeper = customwasmkeeper.NewKeeper(
 		appCodec,
 		runtime.NewKVStoreService(keys[wasmtypes.StoreKey]),
@@ -557,9 +665,7 @@ func NewTerraAppKeepers(
 	// Set legacy router for backwards compatibility with gov v1beta1
 	govKeeper.SetLegacyRouter(govRouter)
 	keepers.GovKeeper = *govKeeper.SetHooks(
-		govtypes.NewMultiGovHooks(
-		// register the governance hooks
-		),
+		govtypes.NewMultiGovHooks(keepers.ScoringKeeper.GovHooks()),
 	)
 
 	clientKeeper := keepers.IBCKeeper.ClientKeeper
@@ -588,6 +694,8 @@ func (app *TerraAppKeepers) ModuleAccountAddrs() map[string]bool {
 	// rejects a blocked recipient, so the rewards account stays open. The
 	// delegator and claims accounts stay blocked.
 	delete(modAccAddrs, authtypes.NewModuleAddress(liquidstakingtypes.RewardsAccount).String())
+	// x/collateral pays no blocked beneficiary, and a job's is this account.
+	delete(modAccAddrs, authtypes.NewModuleAddress(jobstypes.ModuleName).String())
 
 	return modAccAddrs
 }
@@ -640,6 +748,8 @@ func ModuleAccountAddrs() map[string]bool {
 	delete(dupMaccPerms, authtypes.NewModuleAddress(alliancetypes.ModuleName).String())
 	// See TerraAppKeepers.ModuleAccountAddrs.
 	delete(dupMaccPerms, authtypes.NewModuleAddress(liquidstakingtypes.RewardsAccount).String())
+	// x/collateral pays no blocked beneficiary, and a job's is this account.
+	delete(dupMaccPerms, authtypes.NewModuleAddress(jobstypes.ModuleName).String())
 
 	return dupMaccPerms
 }

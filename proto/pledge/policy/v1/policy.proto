@@ -1,0 +1,285 @@
+syntax = "proto3";
+package pledge.policy.v1;
+
+import "cosmos_proto/cosmos.proto";
+import "gogoproto/gogo.proto";
+
+option go_package = "github.com/terra-money/core/v2/x/policy/types";
+
+// Namespace is a name that one account administers across the modules.
+message Namespace {
+  string name = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 created_height = 3;
+}
+
+// ScopeClaim records who owns the object behind a scope. The module that
+// creates the object makes the claim, once.
+message ScopeClaim {
+  string scope = 1;
+  string owner = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 3;
+}
+
+// Grant lets a principal perform actions in a scope.
+message Grant {
+  string principal = 1 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // actions are action names, such as "collateral.consume".
+  repeated string actions = 2;
+  // denom limits the grant to one asset. Empty means every asset.
+  string denom = 3;
+  // max_amount bounds one operation. Zero means no bound.
+  string max_amount = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Budget is a gross outflow limit. Inflows never refill it.
+message Budget {
+  string denom = 1;
+  string capacity = 2 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // refill_per_block is restored each block, up to the capacity.
+  string refill_per_block = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+}
+
+// Rules govern one scope: "*" for the chain, a namespace, or a vault or
+// other object named "namespace/id". Every scope that applies must allow.
+message Rules {
+  string scope = 1;
+  uint64 version = 2;
+  int64 effective_height = 3;
+  // admin administers the scope. It may tighten the rules at once.
+  string admin = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // guardian may pause and block at once. It can neither relax nor redirect.
+  // It needs recovery members, who alone can undo what it did, and only a
+  // relaxation can name or replace it.
+  string guardian = 5 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // recovery members approve every relaxation. They, their threshold and the
+  // delay change only by a relaxation, in either direction. Rules without
+  // them can never be relaxed.
+  repeated string recovery = 6 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint32 recovery_threshold = 7;
+  uint64 relaxation_delay_blocks = 8;
+  repeated Grant grants = 9 [(gogoproto.nullable) = false];
+  repeated Budget budgets = 10 [(gogoproto.nullable) = false];
+  // require_beneficiary limits outflows to beneficiaries that were added to
+  // the scope and have finished their cooldown.
+  bool require_beneficiary = 11;
+  uint64 beneficiary_cooldown_blocks = 12;
+  // required_feeds are wallet feeds, "namespace/id", that must be fresh.
+  repeated string required_feeds = 13;
+  string reason = 14;
+}
+
+// Pause stops an outbound action in a scope.
+message Pause {
+  string scope = 1;
+  // action is an action name, or "*" for every outbound action.
+  string action = 2;
+  string paused_by = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 4;
+  string reason = 5;
+}
+
+// Direction tells which side of a transfer an entry applies to.
+enum Direction {
+  DIRECTION_UNSPECIFIED = 0;
+  // DIRECTION_SOURCE stops the wallet from spending or initiating.
+  DIRECTION_SOURCE = 1;
+  // DIRECTION_DESTINATION stops the wallet from being paid.
+  DIRECTION_DESTINATION = 2;
+}
+
+// BlockedWallet is one freeze or destination block.
+message BlockedWallet {
+  string scope = 1;
+  string address = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Direction direction = 3;
+  string blocked_by = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 height = 5;
+  string reason = 6;
+  // review_unix_time is when someone should look at the entry again.
+  int64 review_unix_time = 7;
+}
+
+// Beneficiary may be paid from a scope once its cooldown is over.
+message Beneficiary {
+  string scope = 1;
+  string address = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 added_height = 3;
+  int64 eligible_height = 4;
+  // generation changes when an address is removed and added again.
+  uint64 generation = 5;
+  // removed keeps the generation of an address that may no longer be paid.
+  bool removed = 6;
+}
+
+// Relaxation is a loosening that waits for the recovery quorum and a delay.
+message Relaxation {
+  // rules replace the scope's rules, when set.
+  Rules rules = 1;
+  // lift_pauses names the paused actions to resume.
+  repeated string lift_pauses = 2;
+  repeated BlockedWallet unblock = 3 [(gogoproto.nullable) = false];
+}
+
+// ChangeState is the state of a pending change.
+enum ChangeState {
+  CHANGE_STATE_UNSPECIFIED = 0;
+  CHANGE_STATE_PENDING = 1;
+  CHANGE_STATE_APPLIED = 2;
+  CHANGE_STATE_CANCELLED = 3;
+}
+
+// PendingChange is a requested relaxation.
+message PendingChange {
+  uint64 id = 1;
+  string scope = 2;
+  Relaxation relaxation = 3 [(gogoproto.nullable) = false];
+  string requested_by = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  int64 requested_height = 5;
+  int64 eligible_height = 6;
+  repeated string approvals = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  ChangeState state = 8;
+  // rules_version is the version the change was written against. A change the
+  // admin requested cannot apply over later rules. One a recovery member
+  // requested can, as long as the admin alone made them.
+  uint64 rules_version = 9;
+}
+
+// Verdict is a wallet feed's finding.
+enum Verdict {
+  VERDICT_UNSPECIFIED = 0;
+  VERDICT_BLOCK = 1;
+  VERDICT_REVIEW = 2;
+}
+
+// Feed is a published wallet list.
+message Feed {
+  string id = 1;
+  string publisher = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  uint64 stale_after_blocks = 3;
+  int64 updated_height = 4;
+  uint64 sequence = 5;
+}
+
+// FeedEntry is one wallet on a feed.
+message FeedEntry {
+  string feed = 1;
+  string address = 2 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  Verdict verdict = 3;
+  string reason = 4;
+}
+
+// BudgetState is what is left of a budget.
+message BudgetState {
+  string scope = 1;
+  string denom = 2;
+  // available excludes what pending operations have reserved.
+  string available = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string reserved = 4 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  int64 updated_height = 5;
+}
+
+// HoldState is the state of an operation's budget charge.
+enum HoldState {
+  HOLD_STATE_UNSPECIFIED = 0;
+  // HOLD_STATE_RESERVED means the operation is still pending.
+  HOLD_STATE_RESERVED = 1;
+  // HOLD_STATE_COMMITTED means the capacity is spent.
+  HOLD_STATE_COMMITTED = 2;
+  // HOLD_STATE_RELEASED means the capacity went back.
+  HOLD_STATE_RELEASED = 3;
+}
+
+// BudgetHold is what one operation charged. It is kept for ever, so that the
+// operation is charged once.
+message BudgetHold {
+  string operation = 1;
+  string denom = 2;
+  string amount = 3 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  // scopes are those whose budgets were charged.
+  repeated string scopes = 4;
+  HoldState state = 5;
+  // digest is the SHA-256 of the action without its signer.
+  bytes digest = 6;
+}
+
+// Outcome is what a decision allows.
+enum Outcome {
+  OUTCOME_UNSPECIFIED = 0;
+  OUTCOME_ALLOW = 1;
+  // OUTCOME_HOLD means not now: a pause, cooldown, stale feed, review or an
+  // empty budget stands in the way.
+  OUTCOME_HOLD = 2;
+  // OUTCOME_DENY means no: a block or a missing grant.
+  OUTCOME_DENY = 3;
+}
+
+// RuleRef names the rules a decision used.
+message RuleRef {
+  string scope = 1;
+  uint64 version = 2;
+}
+
+// Decision answers whether an action may run.
+message Decision {
+  Outcome outcome = 1;
+  repeated string reasons = 2;
+  repeated RuleRef rules = 3 [(gogoproto.nullable) = false];
+  // granted reports that the rules of the action's own scope grant it to the
+  // principal, and that no broader scope's grants leave the principal out. An
+  // allowed action without it only means that no rule objects: the caller must
+  // then have its own proof of authority, such as the vault's ownership.
+  bool granted = 4;
+}
+
+// Action describes one outbound effect for a decision.
+message Action {
+  // scope is the most specific scope, normally a vault "namespace/id".
+  string scope = 1;
+  string action = 2;
+  // principal is whose authority is used. signer is who actually signed.
+  string principal = 3 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string signer = 4 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  string denom = 5;
+  string amount = 6 [
+    (cosmos_proto.scalar) = "cosmos.Int",
+    (gogoproto.customtype) = "cosmossdk.io/math.Int",
+    (gogoproto.nullable) = false
+  ];
+  string recipient = 7 [(cosmos_proto.scalar) = "cosmos.AddressString"];
+  // operation identifies the effect, so capacity is charged once.
+  string operation = 8;
+}
+
+// Params bound the module's storage.
+message Params {
+  uint32 max_list_length = 1;
+  uint32 max_reason_length = 2;
+  uint32 max_page_size = 3;
+  // max_relaxation_delay_blocks bounds a delay when it is set.
+  uint64 max_relaxation_delay_blocks = 4;
+}
