@@ -139,7 +139,7 @@ def each(function, items):
 def write(path, document):
     """Replace a file in one step, because its reader may look at any time."""
     draft = path.with_suffix(".draft")
-    draft.write_text(document if isinstance(document, str) else json.dumps(document, indent=1))
+    draft.write_text(document if isinstance(document, str) else json.dumps(document, indent=1, default=str))
     draft.replace(path)
     return path
 
