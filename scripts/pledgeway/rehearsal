@@ -1241,7 +1241,7 @@ class Rehearsal:
         _, found = published("validators")
         operators = {v["operator_address"]: Decimal(v["commission"]["commission_rates"]["rate"])
                      for v in self.first.get("/cosmos/staking/v1beta1/validators")["validators"] if v["status"] == "BOND_STATUS_BONDED"}
-        check("Every active validator is scored", set(found), set(operators))
+        check("Every active validator is scored", sorted(found), sorted(operators))
         check("The scores have the commission rates of the validators",
               {o: Decimal(next(m["value"] for m in s["marks"] if m["metric"] == "METRIC_COMMISSION")) for o, s in found.items()}, operators)
 

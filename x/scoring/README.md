@@ -100,8 +100,23 @@ its score is, and `MsgAddValidator` lets it back in.
    `MsgSetPools`.
 2. Read the scores for some weeks: `/pledge/scoring/v1/scores?scorecard=validators`.
    `preview` answers for other weights.
-3. The steward changes weights with `MsgSetWeights` and gives ratings with
-   `MsgRate`.
+3. The steward changes weights and gives ratings. The weights name every
+   criterion once, in the scorecard's order, and add up to 10,000. A multisig
+   adds `--generate-only` and signs the result.
+
+   ```bash
+   pledged tx scoring set-weights --from STEWARD --scorecard validators \
+     --weights '{"metric":"METRIC_SIGNING","bps":3500}' \
+     --weights '{"metric":"METRIC_GOVERNANCE","bps":2500}' \
+     --weights '{"metric":"METRIC_COMMISSION","bps":1000}' \
+     --weights '{"metric":"METRIC_SLASHES","bps":1000}' \
+     --weights '{"metric":"METRIC_RATING","bps":2000}'
+   ```
+
+   ```bash
+   pledged tx scoring rate --from STEWARD --scorecard validators \
+     --subject VALIDATOR_ADDRESS --rating 4 --evidence LINK --blocks 432000
+   ```
 4. Vote for a liquid staking revision, a rewards plan, a mandate or an
    `AllianceGauge` that names the scorecard, one at a time.
 
